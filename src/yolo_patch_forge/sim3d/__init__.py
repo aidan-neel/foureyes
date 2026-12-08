@@ -1,6 +1,11 @@
 """Differentiable 3D world simulation, printer and camera ISP models, and the 2D EoT baseline."""
 
 from yolo_patch_forge.sim3d.eot2d import apply_2d_eot
+from yolo_patch_forge.sim3d.epson_matte import (
+    apply_epson_enhanced_matte,
+    compute_epson_gamut_loss,
+    epson_soft_proof_srgb,
+)
 from yolo_patch_forge.sim3d.isp import (
     apply_camera_isp,
     apply_printer_model,
@@ -14,16 +19,21 @@ from yolo_patch_forge.sim3d.mitsuba_world import (
     SceneSample,
     sample_scene_params,
 )
+from yolo_patch_forge.sim3d.physical_eot import Physical3DEoT
 
 __all__ = [
     "MeshGeometry",
     "MitsubaWorldSimulator",
+    "Physical3DEoT",
     "SceneSample",
     "apply_2d_eot",
     "apply_camera_isp",
+    "apply_epson_enhanced_matte",
     "apply_printer_model",
     "build_patch_mesh",
+    "compute_epson_gamut_loss",
     "compute_vertex_normals",
+    "epson_soft_proof_srgb",
     "kelvin_to_rgb_gains",
     "linear_to_srgb",
     "sample_scene_params",

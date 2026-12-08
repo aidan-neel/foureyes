@@ -86,6 +86,12 @@ def apply_printer_model(
     deterministic: bool = False,
 ) -> torch.Tensor:
     """Map digital sRGB patch pixels to the linear reflectance a physical print achieves."""
+    if cfg.profile == "epson_enhanced_matte":
+        # Deferred: epson_matte imports the sRGB transfer functions from this module.
+        from yolo_patch_forge.sim3d.epson_matte import apply_epson_enhanced_matte
+
+        return apply_epson_enhanced_matte(patch_srgb, rng, deterministic, return_linear=True)
+
     x = patch_srgb.clamp(0.0, 1.0)
     luma = luminance(x)
 
@@ -97,7 +103,9 @@ def apply_printer_model(
     if deterministic:
         saturation = torch.full((batch, 1, 1, 1), (low + high) / 2.0)
     else:
-        saturation = low + (high - low) * torch.rand((batch, 1, 1, 1), generator=rng)
+        device = rng.device if rng is not None else None
+        draw = torch.rand((batch, 1, 1, 1), generator=rng, device=device)
+        saturation = low + (high - low) * draw
 
     saturation = saturation.to(device=x.device, dtype=x.dtype)
     x = (luma + saturation * (x - luma)).clamp(0.0, 1.0)
@@ -166,7 +174,8 @@ def _motion_blur(img: torch.Tensor, length: int, angle_rad: float) -> torch.Tens
     return F.conv2d(padded, weight, groups=channels)
 
 
-def _tonemap(img: torch.Tensor, mode: str) -> torch.Tensor:
+def tonemap(img: torch.Tensor, mode: str) -> torch.Tensor:
+    """Compress linear HDR radiance to [0, 1] with the ACES or Reinhard curve, or clamp."""
     x = img.clamp_min(0.0)
     if mode == "aces":
         mapped = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)
@@ -257,7 +266,7 @@ def apply_camera_isp(
         angle = sample_uniform(rng, 0.0, math.pi)
         x = _motion_blur(x, max(length, 2), angle)
 
-    x = linear_to_srgb(_tonemap(x, cfg.tonemap_mode))
+    x = linear_to_srgb(tonemap(x, cfg.tonemap_mode))
 
     if deterministic:
         return x.clamp(0.0, 1.0)

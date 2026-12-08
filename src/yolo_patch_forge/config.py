@@ -10,7 +10,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PatchMode = Literal["fni", "fpi", "misclassify"]
 ParamStyle = Literal["raw", "pyramid"]
-SimBackend = Literal["3d_world", "2d_eot"]
+SimBackend = Literal["3d_world", "2d_eot", "phys3d_eot"]
+PrinterProfile = Literal["generic", "epson_enhanced_matte"]
 SurfaceType = Literal["rigid_board", "cloth_fold", "curved_panel"]
 WorldSceneType = Literal["composite_world", "outdoor_street", "indoor_office", "courtyard"]
 InitMode = Literal["uniform", "gray", "color_blocks", "spectral_noise"]
@@ -110,6 +111,7 @@ class LightingConfig(BaseModel):
 class PrinterConfig(BaseModel):
     """Physical printer gamut, ink dynamic range, and print output dimensions."""
 
+    profile: PrinterProfile = "generic"
     black_floor: float = Field(default=0.045, ge=0.0, le=0.25)
     white_ceil: float = Field(default=0.92, ge=0.5, le=1.0)
     gamut_compression: float = Field(default=0.08, ge=0.0, le=0.5)
@@ -175,6 +177,35 @@ def _default_surface_types() -> list[SurfaceType]:
     return ["rigid_board", "cloth_fold", "curved_panel"]
 
 
+class Phys3DEoTConfig(BaseModel):
+    """High-throughput batched GPU 3D physical print-to-camera EoT distribution."""
+
+    yaw_deg_range: tuple[float, float] = (-52.0, 52.0)
+    pitch_deg_range: tuple[float, float] = (-42.0, 42.0)
+    roll_deg_range: tuple[float, float] = (-35.0, 35.0)
+    fov_deg_range: tuple[float, float] = (40.0, 76.0)
+    scale_range: tuple[float, float] = (0.12, 0.70)
+    bend_amplitude_range: tuple[float, float] = (0.0, 0.14)
+    lens_k1_range: tuple[float, float] = (-0.22, 0.10)
+    chromatic_aberration_px_range: tuple[float, float] = (0.0, 1.6)
+    paper_border_prob: float = Field(default=0.55, ge=0.0, le=1.0)
+    paper_border_frac_range: tuple[float, float] = (0.04, 0.24)
+    partial_cutoff_prob: float = Field(default=0.30, ge=0.0, le=1.0)
+    occlusion_prob: float = Field(default=0.40, ge=0.0, le=1.0)
+    mixed_lighting_prob: float = Field(default=0.70, ge=0.0, le=1.0)
+    shadow_band_prob: float = Field(default=0.45, ge=0.0, le=1.0)
+    specular_glare_prob: float = Field(default=0.35, ge=0.0, le=1.0)
+    veiling_flare_range: tuple[float, float] = (0.0, 0.08)
+    defocus_sigma_range: tuple[float, float] = (0.0, 2.0)
+    motion_blur_prob: float = Field(default=0.35, ge=0.0, le=1.0)
+    motion_blur_len_range: tuple[int, int] = (3, 13)
+    exposure_ev_range: tuple[float, float] = (-1.0, 0.85)
+    wb_cast_strength: float = Field(default=0.32, ge=0.0, le=0.6)
+    jpeg_prob: float = Field(default=0.55, ge=0.0, le=1.0)
+    jpeg_quality_range: tuple[int, int] = (35, 92)
+    gamut_loss_weight: float = Field(default=0.18, ge=0.0, le=2.0)
+
+
 class Sim3DConfig(BaseModel):
     """Complete differentiable 3D world simulator configuration."""
 
@@ -226,6 +257,7 @@ class TrainConfig(BaseModel):
     decoy_weight: float = Field(default=0.0, ge=0.0, le=2.0)
     patch_scale_range: tuple[float, float] = (0.28, 0.44)
     sim3d: Sim3DConfig = Field(default_factory=Sim3DConfig)
+    phys3d: Phys3DEoTConfig = Field(default_factory=Phys3DEoTConfig)
     losses: LossWeights = Field(default_factory=LossWeights)
     output_dir: Path = Path("runs/default")
     save_every: int = Field(default=60, ge=1)

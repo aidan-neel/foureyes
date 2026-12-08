@@ -11,14 +11,12 @@ import { TopBar, type View } from "./components/top-bar";
 import { useHealth } from "./hooks/use-health";
 import { type Resource, useResource } from "./hooks/use-resource";
 
-const HERO_SUITE = "suite_v2_hero";
+const HERO_SUITE = "suite_v3_epson_matte";
 
 const loadPatches = async () => (await getPatches()).patches;
 
 function defaultPatchId(patches: readonly Patch[]): string | null {
-  const hero3d = patches.find(
-    (patch) => patch.suite === HERO_SUITE && patch.backend === "3d_world",
-  );
+  const hero3d = patches.find((patch) => patch.suite === HERO_SUITE && patch.backend !== "2d_eot");
 
   return (hero3d ?? patches[0])?.id ?? null;
 }

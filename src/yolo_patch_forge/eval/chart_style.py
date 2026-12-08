@@ -127,8 +127,13 @@ def short_model(model: str) -> str:
 
 
 def preset_names(comparison: ComparisonReport) -> tuple[str, str]:
-    name = comparison.preset_name.removesuffix(f"_{comparison.mode}").replace("_", " ")
-    role = "FPI · fake detection" if comparison.mode == "fpi" else "FNI · hide target"
+    raw = comparison.preset_name.removesuffix("_matte")
+    is_matte = raw != comparison.preset_name
+    name = raw.removesuffix(f"_{comparison.mode}").replace("_", " ")
+    if is_matte:
+        role = "FPI · Epson matte" if comparison.mode == "fpi" else "FNI · Epson matte"
+    else:
+        role = "FPI · fake detection" if comparison.mode == "fpi" else "FNI · hide target"
 
     return name.capitalize(), role
 

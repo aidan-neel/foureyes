@@ -40,11 +40,13 @@ def test_calibrate_arguments_default_to_the_runs_directory() -> None:
 def test_train_arguments_have_documented_defaults() -> None:
     args = build_parser().parse_args(["train", "--preset", "car_fni"])
 
-    assert (args.preset, args.backend, args.seed) == ("car_fni", "3d_world", 42)
-    assert (args.steps, args.batch_size) == (None, None)
-    assert args.models == ["yolo11n.pt"]
+    assert (args.preset, args.backend, args.seed) == ("car_fni", None, 42)
+    assert (args.steps, args.batch_size, args.models) == (None, None, None)
     assert args.output_dir == Path("runs")
     assert args.calibrate is True
+
+    matte_args = build_parser().parse_args(["train", "--preset", "person_fpi_matte"])
+    assert (matte_args.preset, matte_args.backend) == ("person_fpi_matte", None)
 
 
 def test_train_arguments_accept_overrides() -> None:

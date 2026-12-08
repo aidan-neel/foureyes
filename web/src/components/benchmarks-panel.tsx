@@ -11,7 +11,7 @@ import {
 } from "../lib/format";
 import { ZoomImage } from "./media";
 
-const HERO_SUITE = "suite_v2_hero";
+const HERO_SUITE = "suite_v3_epson_matte";
 
 const CHART_LABELS: Record<string, string> = {
   overview: "Overview",

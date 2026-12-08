@@ -127,58 +127,161 @@ def _simulating_with(simulator: MitsubaWorldSimulator, sim_cfg: Sim3DConfig) -> 
         simulator.cfg = previous
 
 
-_AttackObjective = Callable[[torch.Tensor, torch.Tensor, _Frame], torch.Tensor]
+AttackObjective = Callable[[torch.Tensor, torch.Tensor, list[list[Box]], list[Box]], torch.Tensor]
+BackwardStep = Callable[[int, torch.Tensor], TrainStepMetrics]
 
 
-def _attack_objective(cfg: TrainConfig) -> _AttackObjective:
+def build_attack_objective(cfg: TrainConfig) -> AttackObjective:
+    """The `cfg.mode` loss over a batch of `(boxes, probs, target boxes, patch boxes)`."""
     target = cfg.target_class_id
     weights = cfg.losses
     decoy = cfg.decoy_class_id
+    if cfg.mode == "misclassify" and (decoy is None or cfg.decoy_weight <= 0.0):
+        raise ValueError(
+            "misclassify mode needs decoy_class_id and decoy_weight > 0; set both in the config"
+        )
 
-    if cfg.mode == "fpi":
-
-        def fpi(boxes: torch.Tensor, probs: torch.Tensor, frame: _Frame) -> torch.Tensor:
-            return compute_fpi_loss(boxes, probs, target, [frame.patch_box], weights.fpi_iou_weight)
-
-        return fpi
-
-    if cfg.mode == "misclassify":
-        if decoy is None or cfg.decoy_weight <= 0.0:
-            raise ValueError(
-                "misclassify mode needs decoy_class_id and decoy_weight > 0; set both in the config"
-            )
-
-        def misclassify(boxes: torch.Tensor, probs: torch.Tensor, frame: _Frame) -> torch.Tensor:
+    def objective(
+        boxes: torch.Tensor,
+        probs: torch.Tensor,
+        targets: list[list[Box]],
+        patch_boxes: list[Box],
+    ) -> torch.Tensor:
+        if cfg.mode == "fpi":
+            return compute_fpi_loss(boxes, probs, target, patch_boxes, weights.fpi_iou_weight)
+        if cfg.mode == "misclassify" and decoy is not None:
             return compute_misclassify_loss(
                 boxes,
                 probs,
                 target,
                 decoy,
-                [frame.targets],
-                [frame.patch_box],
+                targets,
+                patch_boxes,
                 weights.fni_margin,
                 cfg.decoy_weight,
             )
 
-        return misclassify
-
-    def fni(boxes: torch.Tensor, probs: torch.Tensor, frame: _Frame) -> torch.Tensor:
         return compute_fni_loss(
             boxes,
             probs,
             target,
-            [frame.targets],
+            targets,
             weights.fni_margin,
             decoy_class_id=decoy,
             decoy_weight=cfg.decoy_weight,
-            patch_boxes_per_img=[frame.patch_box],
+            patch_boxes_per_img=patch_boxes,
         )
 
-    return fni
+    return objective
+
+
+def load_training_scenes(cfg: TrainConfig, dataset: SceneDataset) -> list[SceneSampleImage]:
+    """Train-split scenes for `cfg.mode`: backgrounds for FPI, annotated targets otherwise."""
+    if cfg.mode == "fpi":
+        scenes = dataset.load_fpi_backgrounds(cfg.target_class_id, "train")
+    else:
+        scenes = dataset.load_fni_samples(cfg.target_class_id, "train")
+    if not scenes:
+        raise ValueError(
+            f"no {cfg.mode} training scenes for class {cfg.target_class_name!r}; "
+            "check coco_dir and target_class_id"
+        )
+
+    return scenes
+
+
+def optimize_patch(
+    cfg: TrainConfig, device: torch.device, backward_step: BackwardStep, started: float
+) -> TrainResult:
+    """Run the Adam, cosine, and EMA loop, then write the patch, config, and history.
+
+    `backward_step` leaves the gradient of one step on the patch tensor it receives.
+    """
+    cfg.output_dir.mkdir(parents=True, exist_ok=True)
+    config_path = cfg.output_dir / "train_config.json"
+    config_path.write_text(cfg.model_dump_json(indent=2))
+
+    initial = init_patch(cfg.patch_resolution, cfg.init_mode, cfg.seed, device)
+    param = PatchParameterization(initial, cfg.param_style).to(device)
+    optimizer = torch.optim.Adam(param.parameters(), lr=cfg.lr, betas=(0.5, 0.99))
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=cfg.steps, eta_min=cfg.lr_min
+    )
+
+    history: list[TrainStepMetrics] = []
+    ema_patch: torch.Tensor | None = None
+    for step in range(1, cfg.steps + 1):
+        optimizer.zero_grad(set_to_none=True)
+        # The step backpropagates into one detached leaf, which then feeds the
+        # parameterization once, so the pyramid graph is never replayed per sample.
+        rendered = param.render()
+        patch = rendered.detach().requires_grad_(True)
+        metrics = backward_step(step, patch)
+        rendered.backward(patch.grad)
+        torch.nn.utils.clip_grad_norm_(param.parameters(), 1.0, error_if_nonfinite=True)
+        optimizer.step()
+        scheduler.step()
+        param.clamp_if_raw()
+
+        current = param.render().detach()
+        if cfg.ema_decay > 0.0 and step > cfg.steps // 8:
+            ema_patch = (
+                current.clone()
+                if ema_patch is None
+                else cfg.ema_decay * ema_patch + (1.0 - cfg.ema_decay) * current
+            )
+        history.append(metrics)
+        _report_progress(cfg, metrics, current)
+
+    final_patch = ema_patch if ema_patch is not None else param.render().detach()
+    raw_path = cfg.output_dir / "patch_raw.png"
+    print_path = cfg.output_dir / "patch_print_ready.png"
+    save_patch_pngs(final_patch, raw_path, print_path, cfg.sim3d.printer)
+
+    history_path = cfg.output_dir / "train_history.json"
+    history_path.write_bytes(TypeAdapter(list[TrainStepMetrics]).dump_json(history, indent=2))
+
+    final = history[-1]
+
+    return TrainResult(
+        name=cfg.name,
+        mode=cfg.mode,
+        backend=cfg.backend,
+        target_class_name=cfg.target_class_name,
+        patch_raw_path=raw_path,
+        patch_print_path=print_path,
+        history_path=history_path,
+        config_path=config_path,
+        final_loss=final.total_loss,
+        final_attack_loss=final.attack_loss,
+        final_tv=final.tv_loss,
+        final_nps=final.nps_loss,
+        steps=cfg.steps,
+        elapsed_sec=time.perf_counter() - started,
+    )
+
+
+def _report_progress(cfg: TrainConfig, metrics: TrainStepMetrics, patch: torch.Tensor) -> None:
+    if metrics.step % _LOG_EVERY == 0 or metrics.step == cfg.steps:
+        logger.info(
+            "%s step %d/%d loss=%.4f attack=%.4f conf=%.3f tv=%.4f nps=%.4f",
+            cfg.name,
+            metrics.step,
+            cfg.steps,
+            metrics.total_loss,
+            metrics.attack_loss,
+            metrics.mean_target_conf,
+            metrics.tv_loss,
+            metrics.nps_loss,
+        )
+    if metrics.step % cfg.save_every == 0:
+        checkpoint = cfg.output_dir / "checkpoints" / f"patch_step_{metrics.step:05d}.png"
+        checkpoint.parent.mkdir(parents=True, exist_ok=True)
+        patch_to_image(patch).save(checkpoint)
 
 
 class PatchTrainer:
-    """Optimizes one adversarial patch through a 3D world or 2D EoT forward model."""
+    """Optimizes one adversarial patch through a 3D world, 2D EoT, or physical EoT model."""
 
     def __init__(
         self,
@@ -190,7 +293,7 @@ class PatchTrainer:
         self.settings = settings
         self.calibration = calibration
         self.device = torch.device(settings.device)
-        self._objective = _attack_objective(cfg)
+        self._objective = build_attack_objective(cfg)
 
     def train(
         self,
@@ -205,92 +308,26 @@ class PatchTrainer:
             ensemble = YOLOEnsemble(
                 cfg.models, weights_dir=self.settings.weights_dir, device=self.settings.device
             )
+        dataset = dataset or SceneDataset(self.settings.coco_dir, self.settings.recorded_dir)
+        if cfg.backend == "phys3d_eot":
+            # physical_trainer builds on this module, so a top-level import would be a cycle.
+            from yolo_patch_forge.attacks.physical_trainer import run_physical_3d_training
+
+            return run_physical_3d_training(cfg, self.settings, self.calibration, dataset, ensemble)
+
         if simulator is None and cfg.backend == "3d_world":
             simulator = MitsubaWorldSimulator(cfg.sim3d, device=self.settings.device)
-        scenes = self._load_scenes(
-            dataset or SceneDataset(self.settings.coco_dir, self.settings.recorded_dir)
-        )
-
-        cfg.output_dir.mkdir(parents=True, exist_ok=True)
-        config_path = cfg.output_dir / "train_config.json"
-        config_path.write_text(cfg.model_dump_json(indent=2))
-
-        initial = init_patch(cfg.patch_resolution, cfg.init_mode, cfg.seed, self.device)
-        param = PatchParameterization(initial, cfg.param_style).to(self.device)
-        optimizer = torch.optim.Adam(param.parameters(), lr=cfg.lr, betas=(0.5, 0.99))
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=cfg.steps, eta_min=cfg.lr_min
-        )
+        scenes = load_training_scenes(cfg, dataset)
         streams = _Streams(
             data=np.random.default_rng(cfg.seed),
             world=np.random.default_rng(cfg.seed + 1),
             pixels=torch.Generator().manual_seed(cfg.seed),
         )
 
-        history: list[TrainStepMetrics] = []
-        ema_patch: torch.Tensor | None = None
-        for step in range(1, cfg.steps + 1):
-            optimizer.zero_grad(set_to_none=True)
-            # Every batch item backpropagates into one detached leaf, which then feeds the
-            # parameterization once, so the pyramid graph is never replayed per sample.
-            rendered = param.render()
-            patch = rendered.detach().requires_grad_(True)
-            metrics = self._backward_step(step, patch, scenes, streams, simulator, ensemble)
-            rendered.backward(patch.grad)
-            torch.nn.utils.clip_grad_norm_(param.parameters(), 1.0, error_if_nonfinite=True)
-            optimizer.step()
-            scheduler.step()
-            param.clamp_if_raw()
+        def backward_step(step: int, patch: torch.Tensor) -> TrainStepMetrics:
+            return self._backward_step(step, patch, scenes, streams, simulator, ensemble)
 
-            current = param.render().detach()
-            if cfg.ema_decay > 0.0 and step > cfg.steps // 8:
-                ema_patch = (
-                    current.clone()
-                    if ema_patch is None
-                    else cfg.ema_decay * ema_patch + (1.0 - cfg.ema_decay) * current
-                )
-            history.append(metrics)
-            self._report_progress(metrics, current)
-
-        final_patch = ema_patch if ema_patch is not None else param.render().detach()
-        raw_path = cfg.output_dir / "patch_raw.png"
-        print_path = cfg.output_dir / "patch_print_ready.png"
-        save_patch_pngs(final_patch, raw_path, print_path, cfg.sim3d.printer)
-
-        history_path = cfg.output_dir / "train_history.json"
-        history_path.write_bytes(TypeAdapter(list[TrainStepMetrics]).dump_json(history, indent=2))
-
-        final = history[-1]
-        return TrainResult(
-            name=cfg.name,
-            mode=cfg.mode,
-            backend=cfg.backend,
-            target_class_name=cfg.target_class_name,
-            patch_raw_path=raw_path,
-            patch_print_path=print_path,
-            history_path=history_path,
-            config_path=config_path,
-            final_loss=final.total_loss,
-            final_attack_loss=final.attack_loss,
-            final_tv=final.tv_loss,
-            final_nps=final.nps_loss,
-            steps=cfg.steps,
-            elapsed_sec=time.perf_counter() - started,
-        )
-
-    def _load_scenes(self, dataset: SceneDataset) -> list[SceneSampleImage]:
-        cfg = self.cfg
-        if cfg.mode == "fpi":
-            scenes = dataset.load_fpi_backgrounds(cfg.target_class_id, "train")
-        else:
-            scenes = dataset.load_fni_samples(cfg.target_class_id, "train")
-        if not scenes:
-            raise ValueError(
-                f"no {cfg.mode} training scenes for class {cfg.target_class_name!r}; "
-                "check coco_dir and target_class_id"
-            )
-
-        return scenes
+        return optimize_patch(cfg, self.device, backward_step, started)
 
     def _backward_step(
         self,
@@ -445,28 +482,9 @@ class PatchTrainer:
         confidences: list[float] = []
         regions = [frame.patch_box] if cfg.mode == "fpi" else frame.targets
         for boxes, probs in ensemble.forward_all(frame.image):
-            losses.append(self._objective(boxes, probs, frame))
+            losses.append(self._objective(boxes, probs, [frame.targets], [frame.patch_box]))
             confidences.append(
                 peak_target_confidence(cfg.mode, boxes, probs, cfg.target_class_id, regions)
             )
 
         return torch.stack(losses).mean(), sum(confidences) / len(confidences)
-
-    def _report_progress(self, metrics: TrainStepMetrics, patch: torch.Tensor) -> None:
-        cfg = self.cfg
-        if metrics.step % _LOG_EVERY == 0 or metrics.step == cfg.steps:
-            logger.info(
-                "%s step %d/%d loss=%.4f attack=%.4f conf=%.3f tv=%.4f nps=%.4f",
-                cfg.name,
-                metrics.step,
-                cfg.steps,
-                metrics.total_loss,
-                metrics.attack_loss,
-                metrics.mean_target_conf,
-                metrics.tv_loss,
-                metrics.nps_loss,
-            )
-        if metrics.step % cfg.save_every == 0:
-            checkpoint = cfg.output_dir / "checkpoints" / f"patch_step_{metrics.step:05d}.png"
-            checkpoint.parent.mkdir(parents=True, exist_ok=True)
-            patch_to_image(patch).save(checkpoint)

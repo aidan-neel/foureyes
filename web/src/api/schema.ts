@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const PATCH_MODES = ["fni", "fpi", "misclassify"] as const;
-export const BACKENDS = ["3d_world", "2d_eot"] as const;
+export const BACKENDS = ["3d_world", "phys3d_eot", "2d_eot"] as const;
 export const WORLD_SCENES = [
   "outdoor_street",
   "indoor_office",

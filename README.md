@@ -9,12 +9,15 @@ YOLO adversarial patch generator (**FNI** — False Negative Induction / hiding,
   - `meshes.py`: Procedural 3D patch geometry (`rigid_board`, wrinkled/draped `cloth_fold`, cylindrical `curved_panel`) and 3D world layouts (`outdoor_street`, `indoor_office`, `courtyard`).
   - `mitsuba_world.py`: Differentiable Mitsuba 3 Path Replay Backpropagation (`prb`) renderer with `twosided` Disney `principled` BRDF (roughness, specular, sheen, clearcoat), dynamic camera pose (`0.5m–15m`), directional sun, sky/indoor lighting, ray-traced cast-shadow occluders, and custom per-render `torch.autograd.Function` restoring scene state on backward.
   - `isp.py`: Differentiable printer ink/gamut/dynamic-range model (`sRGB <-> linear`) and camera ISP (exposure EV, Kelvin white balance, defocus + directional motion blur, ACES/Reinhard tonemapping, Poisson-Gaussian sensor noise, straight-through JPEG quantization).
+  - `epson_matte.py`: Differentiable 16-primary Yule-Nielsen CMYK-Neugebauer **Epson Enhanced Matte Paper** profile (lifted matte blacks `Dmax ≈ 1.58`, neon cyan/magenta gamut compression, ink bleed, paper grain, ±8% batch drift, gamut loss, and soft-proof PNG export).
+  - `physical_eot.py` & `physical_optics.py`: 100% GPU-batched differentiable 3D Print-to-Camera EoT engine (`phys3d_eot`) with 3D curved/bent/folded sheets, Oren-Nayar matte BRDF, dual-source warm/cool lighting, cast shadows, white paper borders, partial edge cutoffs, finger/clip occluders, Brown-Conrady radial lens distortion, chromatic aberration, FFT defocus/motion blur, auto-exposure, sensor noise, and real 4:2:0 DCT-JPEG STE.
   - `eot2d.py`: Classic 2D-EoT baseline (affine/perspective + brightness/contrast/noise) for controlled 2D-vs-3D sim-to-real ablations.
-- **`src/yolo_patch_forge/models/yolo_adapter.py`**: White-box differentiable Ultralytics YOLO wrapper (`yolo11n.pt`, `yolov8n.pt`, multi-model `YOLOEnsemble`) + batched NMS evaluation.
+- **`src/yolo_patch_forge/models/yolo_adapter.py`**: White-box differentiable Ultralytics YOLO wrapper (`yolo11n.pt`, `yolov8n.pt`, `yolo11s.pt`, `yolov8s.pt`, multi-model `YOLOEnsemble`) + batched NMS evaluation.
 - **`src/yolo_patch_forge/data/`**: Read-only COCO `val2017` + recorded session loader (`datasets.py`) and empirical real-camera ISP calibrator (`calibration.py`).
-- **`src/yolo_patch_forge/attacks/`**: Multi-scale logit pyramid parameterization + 3D EoT curriculum + EMA weights (`pyramid.py`), active-anchor BCE-to-zero FNI / top-3 FPI / `misclassify` losses + TV/NPS/print-fidelity regularizers (`losses.py`), Adam + cosine trainer (`optimizer.py`), exact `pHYs` DPI PNG export (`patch_io.py`), and presets (`person_fni`, `car_fni`, `person_fpi`, `stop_sign_fpi`).
+- **`src/yolo_patch_forge/attacks/`**: Multi-scale logit pyramid parameterization + 3D EoT curriculum + EMA weights (`pyramid.py`), active-anchor BCE-to-zero FNI / top-3 FPI / `misclassify` losses + TV/NPS/print-fidelity regularizers (`losses.py`), Adam + cosine trainer (`optimizer.py`), batched GPU physical matte trainer (`physical_trainer.py`), exact `pHYs` DPI PNG export (`patch_io.py`), and presets (`person_fni`, `car_fni`, `person_fpi`, `stop_sign_fpi`, plus physical matte presets `person_fpi_matte`, `stop_sign_fpi_matte`, `car_fpi_matte`, `bicycle_fpi_matte`, `car_fni_matte`).
 - **`src/yolo_patch_forge/eval/`**: Independent high-SPP held-out 3D physical benchmark (`bench3d.py`, `conditions.py`) and Artificial Analysis / LMArena editorial 300-DPI charts (`arena_charts.py`, `chart_style.py`, `frontier_chart.py`, `visualize.py`).
 - **`src/yolo_patch_forge/dataset_gen/`**: Idempotent multi-family, multi-class adversarial patch + 3D-rendered paired scene + binary pixel mask + hard benign negative dataset generator (`schema.py`, `benign.py`, `render.py`, `builder.py`, `cli_cmd.py`).
+- **`src/yolo_patch_forge/web/` & `web/`**: FastAPI loopback server (`127.0.0.1:8097`) + React/Vite/Tailwind `@neel-ui/react` web UI for inspecting patches, downloading print-ready PNGs, running live Mitsuba 3D renders, browsing benchmarks, and inspecting datasets.
 
 ## Quickstart
 
@@ -24,7 +27,10 @@ uv sync --locked
 # Calibrate camera ISP profile from recorded sessions
 uv run yolo-patch-forge calibrate
 
-# Train one preset (3d_world or 2d_eot)
+# Train a physical Epson Enhanced Matte FPI patch on the batched GPU 3D EoT engine
+uv run yolo-patch-forge train --preset stop_sign_fpi_matte --backend phys3d_eot --steps 900 --batch-size 12
+
+# Train a Mitsuba 3D-world preset
 uv run yolo-patch-forge train --preset person_fpi --backend 3d_world --steps 300
 
 # Run full 4-preset 2D-vs-3D training, held-out 3D benchmark, and Arena proof pack

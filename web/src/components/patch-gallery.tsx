@@ -27,12 +27,13 @@ import {
 } from "../lib/format";
 import { Stat, ZoomImage } from "./media";
 
-const HERO_SUITE = "suite_v2_hero";
+const HERO_SUITE = "suite_v3_epson_matte";
 
 type BackendFilter = "all" | Backend;
 
 const BACKEND_OPTIONS = [
   { value: "all", label: "All" },
+  { value: "phys3d_eot", label: BACKEND_LABELS.phys3d_eot },
   { value: "3d_world", label: BACKEND_LABELS["3d_world"] },
   { value: "2d_eot", label: BACKEND_LABELS["2d_eot"] },
 ] as const;
@@ -49,7 +50,7 @@ function PatchPills({ patch }: { readonly patch: Patch }) {
         </Pill>
       </li>
       <li>
-        <Pill size="sm" tone={patch.backend === "3d_world" ? "success" : "neutral"}>
+        <Pill size="sm" tone={patch.backend === "2d_eot" ? "neutral" : "success"}>
           {BACKEND_LABELS[patch.backend]}
         </Pill>
       </li>

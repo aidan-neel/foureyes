@@ -39,6 +39,7 @@ MAX_PAGE_SIZE = 60
 
 _SUITE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _SUITE_LABELS = {
+    "suite_v3_epson_matte": "v3 Epson Matte (Physical 3D)",
     "suite_v2_hero": "v2 Hero (Ensemble + Pyramid)",
     "suite_final": "v1 Baseline",
 }
@@ -176,7 +177,7 @@ def _patch_files(
         return None
 
     candidates = [raw_path.parent / "patch_print_ready.png"]
-    if train.backend == "3d_world":
+    if train.backend != "2d_eot":
         candidates.append(runs_dir / suite / "print_ready" / f"{preset}_3d_print_ready.png")
     print_path = _first_file(*candidates)
 
@@ -185,7 +186,7 @@ def _patch_files(
         "grid_url": None,
         "full_world_grid_url": None,
     }
-    if train.backend == "3d_world":
+    if train.backend != "2d_eot":
         images = _proof_images(runs_dir, suite, preset)
 
     patch_id = f"{suite}:{name}"

@@ -16,6 +16,7 @@ export const MODE_LABELS: Record<PatchMode, string> = {
 
 export const BACKEND_LABELS: Record<Backend, string> = {
   "3d_world": "3D-World",
+  phys3d_eot: "Epson 3D EoT",
   "2d_eot": "2D-EoT",
 };
 

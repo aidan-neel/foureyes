@@ -11,7 +11,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from yolo_patch_forge.attacks.optimizer import PatchTrainer, TrainResult
-from yolo_patch_forge.attacks.presets import PRESET_NAMES, build_preset_config
+from yolo_patch_forge.attacks.presets import ALL_PRESET_NAMES, PRESET_NAMES, build_preset_config
 from yolo_patch_forge.config import (
     CameraCalibrationProfile,
     EvalConfig,
@@ -79,11 +79,11 @@ def _save_profile(profile: CameraCalibrationProfile, path: Path) -> None:
 
 def _train_config(
     preset: str,
-    backend: SimBackend,
+    backend: SimBackend | None,
     *,
     steps: int | None,
     batch_size: int | None,
-    models: list[str],
+    models: list[str] | None,
     seed: int,
     output_root: Path,
 ) -> TrainConfig:
@@ -423,18 +423,18 @@ def build_parser() -> argparse.ArgumentParser:
     calibrate.set_defaults(handler=_run_calibrate)
 
     train = commands.add_parser("train", help="train one patch")
-    train.add_argument("--preset", choices=PRESET_NAMES, required=True)
-    train.add_argument("--backend", choices=("3d_world", "2d_eot"), default="3d_world")
+    train.add_argument("--preset", choices=ALL_PRESET_NAMES, required=True)
+    train.add_argument("--backend", choices=("3d_world", "2d_eot", "phys3d_eot"), default=None)
     train.add_argument("--steps", type=int)
     train.add_argument("--batch-size", type=int)
-    train.add_argument("--models", nargs="+", default=_TRAIN_MODELS)
+    train.add_argument("--models", nargs="+", default=None)
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--output-dir", type=Path, default=Path("runs"))
     train.add_argument("--calibrate", action=argparse.BooleanOptionalAction, default=True)
     train.set_defaults(handler=_run_train)
 
     evaluate = commands.add_parser("eval", help="benchmark a patch in the 3D simulator")
-    evaluate.add_argument("--preset", choices=PRESET_NAMES, required=True)
+    evaluate.add_argument("--preset", choices=ALL_PRESET_NAMES, required=True)
     evaluate.add_argument("--patch", type=Path, required=True)
     evaluate.add_argument("--baseline-patch", type=Path, help="2D-EoT patch to compare against")
     evaluate.add_argument("--num-samples", type=int, default=24)
