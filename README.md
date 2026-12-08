@@ -12,8 +12,9 @@ YOLO adversarial patch generator (**FNI** — False Negative Induction / hiding,
   - `eot2d.py`: Classic 2D-EoT baseline (affine/perspective + brightness/contrast/noise) for controlled 2D-vs-3D sim-to-real ablations.
 - **`src/yolo_patch_forge/models/yolo_adapter.py`**: White-box differentiable Ultralytics YOLO wrapper (`yolo11n.pt`, `yolov8n.pt`, multi-model `YOLOEnsemble`) + batched NMS evaluation.
 - **`src/yolo_patch_forge/data/`**: Read-only COCO `val2017` + recorded session loader (`datasets.py`) and empirical real-camera ISP calibrator (`calibration.py`).
-- **`src/yolo_patch_forge/attacks/`**: Active-anchor BCE-to-zero FNI loss, localized FPI loss, TV + 30-color NPS + print-fidelity regularizers (`losses.py`), Adam + cosine trainer with exact `pHYs` DPI print-ready PNG export (`optimizer.py`), and presets (`person_fni`, `car_fni`, `person_fpi`, `stop_sign_fpi`).
-- **`src/yolo_patch_forge/eval/`**: Independent high-SPP held-out 3D physical benchmark (`bench3d.py`, `conditions.py`) and proof-pack visualizers (`visualize.py`).
+- **`src/yolo_patch_forge/attacks/`**: Multi-scale logit pyramid parameterization + 3D EoT curriculum + EMA weights (`pyramid.py`), active-anchor BCE-to-zero FNI / top-3 FPI / `misclassify` losses + TV/NPS/print-fidelity regularizers (`losses.py`), Adam + cosine trainer (`optimizer.py`), exact `pHYs` DPI PNG export (`patch_io.py`), and presets (`person_fni`, `car_fni`, `person_fpi`, `stop_sign_fpi`).
+- **`src/yolo_patch_forge/eval/`**: Independent high-SPP held-out 3D physical benchmark (`bench3d.py`, `conditions.py`) and Artificial Analysis / LMArena editorial 300-DPI charts (`arena_charts.py`, `chart_style.py`, `frontier_chart.py`, `visualize.py`).
+- **`src/yolo_patch_forge/dataset_gen/`**: Idempotent multi-family, multi-class adversarial patch + 3D-rendered paired scene + binary pixel mask + hard benign negative dataset generator (`schema.py`, `benign.py`, `render.py`, `builder.py`, `cli_cmd.py`).
 
 ## Quickstart
 
@@ -26,8 +27,11 @@ uv run yolo-patch-forge calibrate
 # Train one preset (3d_world or 2d_eot)
 uv run yolo-patch-forge train --preset person_fpi --backend 3d_world --steps 300
 
-# Run full 4-preset 2D-vs-3D training, held-out 3D benchmark, and visual proof pack
-uv run yolo-patch-forge suite --steps 450 --batch-size 8 --eval-samples 32 --eval-spp 16
+# Run full 4-preset 2D-vs-3D training, held-out 3D benchmark, and Arena proof pack
+uv run yolo-patch-forge suite --steps 450 --batch-size 8 --eval-samples 32 --eval-spp 16 --train-models yolo11n.pt yolov8n.pt
+
+# Generate a diverse multi-family patch detector dataset with 3D pixel masks and benign negatives
+uv run yolo-patch-forge dataset --output-dir datasets/patch_forge_v1 --scenes-per-patch 8
 ```
 
 ## Verification

@@ -8,7 +8,8 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-PatchMode = Literal["fni", "fpi"]
+PatchMode = Literal["fni", "fpi", "misclassify"]
+ParamStyle = Literal["raw", "pyramid"]
 SimBackend = Literal["3d_world", "2d_eot"]
 SurfaceType = Literal["rigid_board", "cloth_fold", "curved_panel"]
 WorldSceneType = Literal["composite_world", "outdoor_street", "indoor_office", "courtyard"]
@@ -24,6 +25,15 @@ COCO_CLASS_IDS: dict[str, int] = {
     "truck": 7,
     "traffic_light": 9,
     "stop_sign": 11,
+    "bench": 13,
+    "dog": 16,
+    "backpack": 24,
+    "umbrella": 25,
+    "kite": 33,
+    "bottle": 39,
+    "chair": 56,
+    "clock": 74,
+    "teddy_bear": 77,
 }
 
 
@@ -79,10 +89,10 @@ class CameraConfig(BaseModel):
 class LightingConfig(BaseModel):
     """Directional sun, sky dome, indoor ceiling light, and cast shadow parameters."""
 
-    sun_irradiance_range: tuple[float, float] = (1.4, 4.2)
+    sun_irradiance_range: tuple[float, float] = (0.4, 4.2)
     sun_elevation_deg_range: tuple[float, float] = (15.0, 78.0)
     sun_azimuth_deg_range: tuple[float, float] = (-180.0, 180.0)
-    ambient_radiance_range: tuple[float, float] = (0.25, 0.95)
+    ambient_radiance_range: tuple[float, float] = (0.25, 1.05)
     color_temp_kelvin_range: tuple[float, float] = (3200.0, 7500.0)
     indoor_prob: float = Field(default=0.25, ge=0.0, le=1.0)
     occluder_shadow_prob: float = Field(default=0.35, ge=0.0, le=1.0)
@@ -209,6 +219,11 @@ class TrainConfig(BaseModel):
     lr_min: float = Field(default=0.004, gt=0.0, le=1.0)
     seed: int = 42
     init_mode: InitMode = "spectral_noise"
+    param_style: ParamStyle = "raw"
+    curriculum: bool = False
+    ema_decay: float = Field(default=0.0, ge=0.0, lt=1.0)
+    decoy_class_id: int | None = None
+    decoy_weight: float = Field(default=0.0, ge=0.0, le=2.0)
     patch_scale_range: tuple[float, float] = (0.28, 0.44)
     sim3d: Sim3DConfig = Field(default_factory=Sim3DConfig)
     losses: LossWeights = Field(default_factory=LossWeights)

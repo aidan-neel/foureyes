@@ -46,8 +46,11 @@ _TV_EPS = 1e-6
 _MAX_SPREAD_FRAC = 0.85
 _FNI_ROI_IOU = 0.05
 _FNI_TOPK = 16
-_FPI_TOPK = 8
+_FPI_FALLBACK_ANCHORS = 8
+_FPI_TOPK = 3
+_FPI_PEAK_SHARE = 0.55
 _FPI_ALIGN_FLOOR = 0.1
+_DECOY_IOU_WEIGHT = 0.15
 _LOG_EPS = 1e-6
 
 
@@ -121,10 +124,11 @@ def peak_target_confidence(
 ) -> float:
     """Highest target-class probability of the first image where the attack is aimed.
 
-    FNI regions are true object boxes; FPI regions are patch boxes, matched by anchor center.
+    FNI and misclassify regions are true object boxes; FPI regions are patch boxes, matched by
+    anchor center.
     """
     boxes = boxes_xyxy[0].detach()
-    if mode == "fni":
+    if mode != "fpi":
         mask = _target_roi_mask(boxes, regions)
     else:
         mask = torch.zeros(boxes.shape[0], dtype=torch.bool, device=boxes.device)
@@ -142,11 +146,15 @@ def compute_fni_loss(
     target_class_id: int,
     target_boxes_per_img: list[list[Box]],
     margin: float = 0.05,
+    decoy_class_id: int | None = None,
+    decoy_weight: float = 0.0,
+    patch_boxes_per_img: list[Box] | None = None,
 ) -> torch.Tensor:
     """False-negative induction: suppress target-class confidence on and around true objects.
 
-    Uses BCE-to-zero (`-log(1 - p)`) on the peak and above-margin ROI anchors so gradients stay
-    strong when detections are near saturation (p > 0.8), plus a light global term.
+    Uses BCE-to-zero (`-log(1 - p)`) weighted toward the strongest surviving ROI anchor, so
+    gradients stay strong when detections are near saturation (p > 0.8). With a decoy class and
+    a positive `decoy_weight`, it also induces a decoy detection on each patch box.
     """
     losses: list[torch.Tensor] = []
     for boxes, probs_all, targets in zip(
@@ -162,11 +170,43 @@ def compute_fni_loss(
         active_mean = bce_roi[active].mean() if active.any() else bce_roi.max()
         topk_mean = bce_roi.topk(min(_FNI_TOPK, bce_roi.numel())).values.mean()
         pressure = (
-            0.50 * bce_roi.max() + 0.30 * active_mean + 0.12 * topk_mean + 0.08 * bce_all.max()
+            0.60 * bce_roi.max() + 0.28 * active_mean + 0.08 * topk_mean + 0.04 * bce_all.max()
         )
         losses.append(pressure)
+    suppression = torch.stack(losses).mean()
 
-    return torch.stack(losses).mean()
+    if decoy_class_id is None or decoy_weight <= 0.0:
+        return suppression
+    if patch_boxes_per_img is None:
+        raise ValueError("a decoy term needs patch_boxes_per_img; pass the rendered patch boxes")
+    decoy = compute_fpi_loss(
+        boxes_xyxy, class_probs, decoy_class_id, patch_boxes_per_img, _DECOY_IOU_WEIGHT
+    )
+
+    return suppression + decoy_weight * decoy
+
+
+def compute_misclassify_loss(
+    boxes_xyxy: torch.Tensor,
+    class_probs: torch.Tensor,
+    target_class_id: int,
+    decoy_class_id: int,
+    target_boxes_per_img: list[list[Box]],
+    patch_boxes_per_img: list[Box],
+    margin: float = 0.05,
+    decoy_weight: float = 1.0,
+) -> torch.Tensor:
+    """Misclassification: hide the target class on true objects and show the decoy on the patch."""
+    return compute_fni_loss(
+        boxes_xyxy,
+        class_probs,
+        target_class_id,
+        target_boxes_per_img,
+        margin,
+        decoy_class_id=decoy_class_id,
+        decoy_weight=decoy_weight,
+        patch_boxes_per_img=patch_boxes_per_img,
+    )
 
 
 def compute_fpi_loss(
@@ -178,8 +218,8 @@ def compute_fpi_loss(
 ) -> torch.Tensor:
     """False-positive induction: raise confident, well-localized target detections on the patch.
 
-    Anchors are ranked by `prob * (iou + floor)` so the ones pushed are those already closest
-    to a correct detection of the patch.
+    Anchors are ranked by `prob * (iou + floor)`. The top three are pushed, with extra weight on
+    the best one, so one sharp box wins instead of several blurred ones splitting the patch.
     """
     losses: list[torch.Tensor] = []
     for boxes, probs_all, patch_box in zip(
@@ -190,7 +230,7 @@ def compute_fpi_loss(
         if not inside.any():
             nearest = box_iou_1_to_n(patch_box, boxes.detach())
             inside = torch.zeros_like(inside)
-            inside[nearest.topk(min(_FPI_TOPK, nearest.numel())).indices] = True
+            inside[nearest.topk(min(_FPI_FALLBACK_ANCHORS, nearest.numel())).indices] = True
 
         roi_probs = probs[inside]
         iou = box_iou_1_to_n(patch_box, boxes[inside])
@@ -198,7 +238,8 @@ def compute_fpi_loss(
         top = score.topk(min(_FPI_TOPK, score.numel())).indices
 
         # Offset instead of clamping so anchors below the epsilon still receive gradient.
-        confidence_loss = -torch.log(roi_probs[top].clamp(0.0, 1.0) + _LOG_EPS).mean()
+        nll = -torch.log(roi_probs[top].clamp(0.0, 1.0) + _LOG_EPS)
+        confidence_loss = _FPI_PEAK_SHARE * nll[0] + (1.0 - _FPI_PEAK_SHARE) * nll.mean()
         localization_loss = 1.0 - iou[top].mean()
         losses.append(confidence_loss + iou_weight * localization_loss)
 

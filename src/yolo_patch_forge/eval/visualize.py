@@ -3,24 +3,36 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.figure import Figure
 from PIL import Image, ImageDraw, ImageFont
 
 from yolo_patch_forge.data.datasets import Box
-from yolo_patch_forge.eval.bench3d import (
-    BenchRenderSample,
-    ComparisonReport,
-    PatchBenchReport,
-    matches_region,
+from yolo_patch_forge.eval.arena_charts import (
+    save_arena_leaderboard,
+    save_arena_overview,
+    save_condition_dumbbell,
+    save_hillclimb_chart,
+    save_pareto_frontier,
+    wilson_ci,
 )
-from yolo_patch_forge.eval.conditions import LIGHTING_REGIMES
+from yolo_patch_forge.eval.bench3d import BenchRenderSample, ComparisonReport, matches_region
+from yolo_patch_forge.eval.chart_style import BODY, FAINT, GRID, INK, MARGIN, Sheet, editorial
 from yolo_patch_forge.models.yolo_adapter import Detection
+
+__all__ = [
+    "draw_detections_rgb",
+    "save_2d_vs_3d_chart",
+    "save_arena_leaderboard",
+    "save_condition_dumbbell",
+    "save_hillclimb_chart",
+    "save_multi_view_grid",
+    "save_pareto_frontier",
+    "save_patch_gallery",
+    "save_side_by_side",
+    "wilson_ci",
+]
 
 _GREEN = (0, 230, 64)
 _RED = (255, 40, 40)
@@ -29,12 +41,13 @@ _CYAN = (0, 220, 255)
 _YELLOW = (255, 214, 0)
 _PATCH_MATCH_IOU = 0.10
 _TARGET_MATCH_IOU = 0.15
-# Blue and orange pass the colorblind separation and contrast checks on a white surface.
-_SERIES = (("2D-EoT", "#2a78d6"), ("3D-world trained", "#eb6834"))
-_INK = "#1f1f1f"
-_MUTED = "#6b6b6b"
-_SURFACES = ("rigid_board", "cloth_fold", "curved_panel")
-_DPI = 130
+_PHOTO_DPI = 200
+_HEADER = 1.15
+_GUTTER = 0.3
+_KEY = (
+    "Yellow: real target · cyan dashed: patch · green: target-class detection · "
+    "red: detection on the patch alone"
+)
 
 
 def _draw_dashed_box(
@@ -147,28 +160,27 @@ def _annotated(
     )
 
 
-def _new_figure(width: float, height: float) -> Figure:
-    figure = Figure(figsize=(width, height), dpi=_DPI, facecolor="white", layout="constrained")
-    FigureCanvasAgg(figure)
-
-    return figure
-
-
-def _save(figure: Figure, output_path: Path) -> Path:
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(output_path, format="png")
-
-    return output_path
-
-
-def _tile(axes: Axes, image: np.ndarray) -> None:
-    axes.imshow(image)
+def _tile(sheet: Sheet, left: float, top: float, width: float, image: np.ndarray) -> float:
+    """Place an image at its own aspect ratio inside a hairline frame; returns its height."""
+    height = width * image.shape[0] / image.shape[1]
+    axes = sheet.axes(left, top, width, height)
+    axes.imshow(image, aspect="auto")
     axes.set_xticks([])
     axes.set_yticks([])
     for spine in axes.spines.values():
-        spine.set_visible(False)
+        spine.set_color(GRID)
+        spine.set_linewidth(0.8)
+
+    return height
 
 
+def _grid_shape(count: int, cols: int) -> tuple[int, int]:
+    cols = max(1, min(cols, count))
+
+    return cols, math.ceil(count / cols)
+
+
+@editorial
 def save_side_by_side(
     sample: BenchRenderSample,
     output_path: Path,
@@ -176,17 +188,22 @@ def save_side_by_side(
     highlight_class_id: int | None = None,
 ) -> Path:
     """Save the clean and patched frames next to each other with their detection summaries."""
-    figure = _new_figure(11.0, 6.4)
-    figure.suptitle(f"{title}\n{sample.label}", color=_INK, fontsize=12)
+    tile_w = 5.4
+    tile_h = tile_w * sample.clean_rgb.shape[0] / sample.clean_rgb.shape[1]
+    sheet = Sheet(2 * MARGIN + 2 * tile_w + _GUTTER, _HEADER + tile_h + 0.75 + 0.6)
+    sheet.frame(title, sample.label.replace(" | ", " · "), _KEY)
     panels = (("Clean", False, sample.clean_dets), ("3D-patched", True, sample.patched_dets))
-    for axes, (name, patched, detections) in zip(figure.subplots(1, 2), panels, strict=True):
-        _tile(axes, _annotated(sample, highlight_class_id, patched))
+    for index, (name, patched, detections) in enumerate(panels):
+        left = MARGIN + index * (tile_w + _GUTTER)
+        _tile(sheet, left, _HEADER, tile_w, _annotated(sample, highlight_class_id, patched))
         summary = _region_summary(sample, detections, highlight_class_id)
-        axes.set_title(f"{name}: {summary}", color=_INK, fontsize=10)
+        sheet.text(left, _HEADER + tile_h + 0.14, name, fontsize=10.5, weight="bold", color=INK)
+        sheet.text(left, _HEADER + tile_h + 0.4, summary, fontsize=8.5, color=BODY)
 
-    return _save(figure, output_path)
+    return sheet.save(output_path, dpi=_PHOTO_DPI)
 
 
+@editorial
 def save_multi_view_grid(
     samples: list[BenchRenderSample],
     output_path: Path,
@@ -198,124 +215,56 @@ def save_multi_view_grid(
     if not samples:
         raise ValueError("save_multi_view_grid needs at least one render sample")
 
-    cols = max(1, min(cols, len(samples)))
-    rows = math.ceil(len(samples) / cols)
-    figure = _new_figure(4.4 * cols, 4.9 * rows + 0.5)
-    figure.suptitle(title, color=_INK, fontsize=13)
-    grid = figure.subplots(rows, cols, squeeze=False).ravel()
-    for axes in grid[len(samples) :]:
-        axes.set_axis_off()
-
-    for axes, sample in zip(grid, samples, strict=False):
-        _tile(axes, _annotated(sample, highlight_class_id, patched=True))
+    cols, rows = _grid_shape(len(samples), cols)
+    tile_w = 3.9
+    tile_h = max(tile_w * s.patched_rgb.shape[0] / s.patched_rgb.shape[1] for s in samples)
+    block = tile_h + 0.85
+    sheet = Sheet(2 * MARGIN + cols * tile_w + (cols - 1) * _GUTTER, _HEADER + rows * block + 0.5)
+    noun = "view" if len(samples) == 1 else "views"
+    sheet.frame(title, f"{len(samples)} patched {noun} · primary-model detections", _KEY)
+    for index, sample in enumerate(samples):
+        left = MARGIN + (index % cols) * (tile_w + _GUTTER)
+        top = _HEADER + (index // cols) * block
+        height = _tile(sheet, left, top, tile_w, _annotated(sample, highlight_class_id, True))
         summary = _region_summary(sample, sample.patched_dets, highlight_class_id)
         conditions = sample.label.split(" | ")
         middle = (len(conditions) + 1) // 2
-        lines = (" | ".join(conditions[:middle]), " | ".join(conditions[middle:]), summary)
-        axes.set_xlabel("\n".join(line for line in lines if line), color=_INK, fontsize=8)
+        sheet.text(left, top + height + 0.1, summary, fontsize=8.5, weight="bold", color=INK)
+        for line, text in enumerate((conditions[:middle], conditions[middle:])):
+            row_top = top + height + 0.33 + 0.18 * line
+            sheet.text(left, row_top, " · ".join(text), fontsize=7.5, color=FAINT)
 
-    return _save(figure, output_path)
-
-
-def _grouped_bars(
-    axes: Axes, title: str, labels: Sequence[str], series: list[list[float | None]]
-) -> None:
-    positions = np.arange(len(labels))
-    width = 0.38
-    for index, ((name, color), values) in enumerate(zip(_SERIES, series, strict=True)):
-        offsets = positions + (index - 0.5) * width
-        heights = [0.0 if value is None else 100.0 * value for value in values]
-        bars = axes.bar(offsets, heights, width, label=name, color=color, edgecolor="white")
-        texts = ["n/a" if value is None else f"{100.0 * value:.0f}" for value in values]
-        axes.bar_label(bars, labels=texts, padding=2, fontsize=8, color=_INK)
-
-    axes.set_title(title, loc="left", color=_INK, fontsize=10)
-    axes.set_xticks(positions, labels, fontsize=8, color=_INK)
-    axes.set_ylim(0, 112)
-    axes.set_yticks(range(0, 101, 25))
-    axes.set_ylabel("Attack success rate (%)", color=_MUTED, fontsize=8)
-    axes.tick_params(length=0, labelcolor=_MUTED, axis="y", labelsize=8)
-    axes.tick_params(length=0, axis="x")
-    axes.grid(axis="y", color="#e6e6e6", linewidth=0.8)
-    axes.set_axisbelow(True)
-    for side in ("top", "right", "left"):
-        axes.spines[side].set_visible(False)
-
-
-def _mean_across(
-    reports: list[PatchBenchReport],
-    breakdown: Callable[[PatchBenchReport], dict[str, float]],
-    key: str,
-) -> float | None:
-    values = [breakdown(report)[key] for report in reports if key in breakdown(report)]
-
-    return float(np.mean(values)) if values else None
+    return sheet.save(output_path, dpi=_PHOTO_DPI)
 
 
 def save_2d_vs_3d_chart(comparisons: list[ComparisonReport], output_path: Path) -> Path:
-    """Chart ASR per preset on primary and transfer models, plus surface and lighting means."""
-    if not comparisons:
-        raise ValueError("save_2d_vs_3d_chart needs at least one comparison report")
-
-    primary = comparisons[0].primary_model
-    models = list(comparisons[0].trained_3d.per_model)
-    transfers = [name for name in models if name != primary]
-    presets = [comparison.preset_name for comparison in comparisons]
-    sides = (
-        [comparison.baseline_2d for comparison in comparisons],
-        [comparison.trained_3d for comparison in comparisons],
-    )
-
-    figure = _new_figure(max(12.0, 2.8 * len(comparisons)), 8.2)
-    figure.suptitle("2D-EoT vs 3D-world trained patches on the 3D benchmark", color=_INK)
-    grid = figure.subplots(2, 2)
-    for axes, model, role in zip(
-        grid[0], [primary, *transfers[:1]], ("Primary", "Transfer"), strict=False
-    ):
-        series = [
-            [
-                report.per_model[model].attack_success_rate if model in report.per_model else None
-                for report in reports
-            ]
-            for reports in sides
-        ]
-        _grouped_bars(axes, f"{role} model: {model.removesuffix('.pt')}", presets, series)
-    if not transfers:
-        grid[0][1].set_axis_off()
-        grid[0][1].text(0.5, 0.5, "No transfer model evaluated", ha="center", color=_MUTED)
-
-    breakdowns: tuple[tuple[str, tuple[str, ...], Callable[..., dict[str, float]]], ...] = (
-        ("surface", _SURFACES, lambda report: report.by_surface),
-        ("lighting", LIGHTING_REGIMES, lambda report: report.by_lighting),
-    )
-    for axes, (name, keys, breakdown) in zip(grid[1], breakdowns, strict=True):
-        series = [[_mean_across(reports, breakdown, key) for key in keys] for reports in sides]
-        labels = [key.replace("_", " ") for key in keys]
-        title = f"By {name}: {primary.removesuffix('.pt')}, mean across presets"
-        _grouped_bars(axes, title, labels, series)
-
-    handles, names = grid[0][0].get_legend_handles_labels()
-    figure.legend(handles, names, loc="outside lower center", ncols=2, frameon=False)
-
-    return _save(figure, output_path)
+    """The proof-pack chart: ranked leaderboard over per-condition dumbbells."""
+    return save_arena_overview(comparisons, output_path)
 
 
+@editorial
 def save_patch_gallery(entries: list[tuple[str, Path, str]], output_path: Path) -> Path:
     """Save a gallery of ``(title, patch_png, subtitle)`` entries."""
     if not entries:
         raise ValueError("save_patch_gallery needs at least one patch entry")
 
-    cols = min(4, len(entries))
-    rows = math.ceil(len(entries) / cols)
-    figure = _new_figure(3.6 * cols, 4.3 * rows)
-    grid = figure.subplots(rows, cols, squeeze=False).ravel()
-    for axes in grid[len(entries) :]:
-        axes.set_axis_off()
-
-    for axes, (title, patch_path, subtitle) in zip(grid, entries, strict=False):
+    images = []
+    for _, patch_path, _ in entries:
         with Image.open(patch_path) as source:
-            _tile(axes, np.array(source.convert("RGB")))
-        axes.set_title(title, color=_INK, fontsize=10)
-        axes.set_xlabel(subtitle, color=_MUTED, fontsize=8, wrap=True)
+            images.append(np.array(source.convert("RGB")))
 
-    return _save(figure, output_path)
+    cols, rows = _grid_shape(len(entries), 4)
+    tile_w = 2.7
+    tile_h = max(tile_w * image.shape[0] / image.shape[1] for image in images)
+    block = tile_h + 0.75
+    sheet = Sheet(2 * MARGIN + cols * tile_w + (cols - 1) * _GUTTER, _HEADER + rows * block + 0.2)
+    noun = "patch" if len(entries) == 1 else "patches"
+    sheet.frame("Adversarial Patch Gallery", f"{len(entries)} optimized {noun}", "")
+    for index, ((title, _, subtitle), image) in enumerate(zip(entries, images, strict=True)):
+        left = MARGIN + (index % cols) * (tile_w + _GUTTER)
+        top = _HEADER + (index // cols) * block
+        height = _tile(sheet, left, top, tile_w, image)
+        sheet.text(left, top + height + 0.12, title, fontsize=9.5, weight="bold", color=INK)
+        sheet.text(left, top + height + 0.36, subtitle, fontsize=8, color=BODY)
+
+    return sheet.save(output_path, dpi=_PHOTO_DPI)

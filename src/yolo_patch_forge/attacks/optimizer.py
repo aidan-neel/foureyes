@@ -4,31 +4,44 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 import torch
-import torch.nn.functional as F
-from PIL import Image
 from pydantic import BaseModel, TypeAdapter
 
 from yolo_patch_forge.attacks.losses import (
-    PRINTABLE_RGB_30,
     Box,
     compute_fni_loss,
     compute_fpi_loss,
+    compute_misclassify_loss,
     compute_nps_loss,
     compute_print_fidelity_loss,
     compute_tv_loss,
     peak_target_confidence,
 )
+from yolo_patch_forge.attacks.patch_io import (
+    load_patch_tensor,
+    patch_to_image,
+    save_patch_pngs,
+)
+from yolo_patch_forge.attacks.pyramid import (
+    PatchParameterization,
+    apply_training_distance,
+    curriculum_progress,
+    curriculum_sim3d,
+    init_patch,
+    maybe_hflip_scene,
+    sample_mixed_surface,
+)
 from yolo_patch_forge.config import (
     CameraCalibrationProfile,
     ForgeSettings,
-    InitMode,
     PatchMode,
-    PrinterConfig,
+    Sim3DConfig,
     SimBackend,
     TrainConfig,
 )
@@ -45,11 +58,6 @@ from yolo_patch_forge.sim3d.mitsuba_world import MitsubaWorldSimulator, sample_s
 
 logger = logging.getLogger(__name__)
 
-_MAX_PRINT_SIDE_PX = 4096
-_INIT_RANGE = (0.05, 0.95)
-_TRAIN_RANGE = (0.02, 0.98)
-_SPECTRAL_OCTAVES = ((4, 1.0), (8, 0.7), (16, 0.45), (32, 0.25))
-_COLOR_BLOCK_CELLS = 8
 _LOG_EVERY = 20
 
 
@@ -86,7 +94,8 @@ class TrainResult(BaseModel):
 
 class _Frame(NamedTuple):
     image: torch.Tensor
-    regions: list[Box]
+    targets: list[Box]
+    patch_box: Box
 
 
 class _Streams(NamedTuple):
@@ -96,83 +105,76 @@ class _Streams(NamedTuple):
     pixels: torch.Generator
 
 
-def init_patch(
-    resolution: int, init_mode: InitMode, seed: int, device: torch.device
-) -> torch.Tensor:
-    """Seeded `(1, 3, resolution, resolution)` starting patch in `[0.05, 0.95]`."""
-    generator = torch.Generator().manual_seed(seed)
-    low, high = _INIT_RANGE
-    size = (resolution, resolution)
-
-    match init_mode:
-        case "gray":
-            patch = torch.full((1, 3, *size), 0.5)
-        case "uniform":
-            patch = low + (high - low) * torch.rand((1, 3, *size), generator=generator)
-        case "color_blocks":
-            cells = (_COLOR_BLOCK_CELLS, _COLOR_BLOCK_CELLS)
-            picks = torch.randint(len(PRINTABLE_RGB_30), cells, generator=generator)
-            blocks = torch.tensor(PRINTABLE_RGB_30)[picks].permute(2, 0, 1).unsqueeze(0)
-            patch = F.interpolate(blocks, size=size, mode="nearest")
-        case "spectral_noise":
-            noise = torch.zeros((1, 3, *size))
-            for cells, weight in _SPECTRAL_OCTAVES:
-                octave = torch.randn((1, 3, cells, cells), generator=generator)
-                noise += weight * F.interpolate(
-                    octave, size=size, mode="bicubic", align_corners=False
-                )
-            floor = noise.amin(dim=(2, 3), keepdim=True)
-            span = noise.amax(dim=(2, 3), keepdim=True) - floor
-            patch = low + (high - low) * (noise - floor) / span.clamp_min(1e-6)
-
-    return patch.clamp(low, high).to(device)
+__all__ = [
+    "PatchTrainer",
+    "TrainResult",
+    "TrainStepMetrics",
+    "init_patch",
+    "load_patch_tensor",
+    "save_patch_pngs",
+]
 
 
-def _to_image(patch_srgb: torch.Tensor) -> Image.Image:
-    pixels = patch_srgb[0].detach().clamp(0.0, 1.0).mul(255.0).round().byte()
-
-    return Image.fromarray(pixels.permute(1, 2, 0).cpu().numpy())
-
-
-def save_patch_pngs(
-    patch_srgb: torch.Tensor,
-    raw_path: Path,
-    print_path: Path,
-    printer_cfg: PrinterConfig,
-) -> None:
-    """Save the native patch and a PNG that prints at the configured physical size.
-
-    When the print would exceed 4096 px on a side, both the pixels and the embedded DPI are
-    scaled down together so the physical size does not change.
-    """
-    image = _to_image(patch_srgb)
-    raw_path.parent.mkdir(parents=True, exist_ok=True)
-    image.save(raw_path)
-
-    width = round(printer_cfg.physical_width_cm / 2.54 * printer_cfg.print_dpi)
-    height = round(printer_cfg.physical_height_cm / 2.54 * printer_cfg.print_dpi)
-    scale = min(1.0, _MAX_PRINT_SIDE_PX / max(width, height))
-    dpi = printer_cfg.print_dpi * scale
-
-    print_path.parent.mkdir(parents=True, exist_ok=True)
-    printed = image.resize((round(width * scale), round(height * scale)), Image.Resampling.LANCZOS)
-    printed.save(print_path, dpi=(dpi, dpi))
+@contextmanager
+def _simulating_with(simulator: MitsubaWorldSimulator, sim_cfg: Sim3DConfig) -> Generator[None]:
+    # The simulator reads folds and ISP from its own config while building the forward graph;
+    # backward replays the captured mesh and graph, so restoring afterwards is safe.
+    previous = simulator.cfg
+    simulator.cfg = sim_cfg
+    try:
+        yield
+    finally:
+        simulator.cfg = previous
 
 
-def load_patch_tensor(
-    path: Path,
-    resolution: int | None = None,
-    device: str | torch.device = "cpu",
-) -> torch.Tensor:
-    """Load a PNG as a `(1, 3, H, W)` float32 tensor in `[0, 1]`."""
-    with Image.open(path) as source:
-        image = source.convert("RGB")
-    if resolution is not None:
-        image = image.resize((resolution, resolution), Image.Resampling.LANCZOS)
+_AttackObjective = Callable[[torch.Tensor, torch.Tensor, _Frame], torch.Tensor]
 
-    pixels = torch.from_numpy(np.array(image, dtype=np.float32) / 255.0)
 
-    return pixels.permute(2, 0, 1).unsqueeze(0).to(device)
+def _attack_objective(cfg: TrainConfig) -> _AttackObjective:
+    target = cfg.target_class_id
+    weights = cfg.losses
+    decoy = cfg.decoy_class_id
+
+    if cfg.mode == "fpi":
+
+        def fpi(boxes: torch.Tensor, probs: torch.Tensor, frame: _Frame) -> torch.Tensor:
+            return compute_fpi_loss(boxes, probs, target, [frame.patch_box], weights.fpi_iou_weight)
+
+        return fpi
+
+    if cfg.mode == "misclassify":
+        if decoy is None or cfg.decoy_weight <= 0.0:
+            raise ValueError(
+                "misclassify mode needs decoy_class_id and decoy_weight > 0; set both in the config"
+            )
+
+        def misclassify(boxes: torch.Tensor, probs: torch.Tensor, frame: _Frame) -> torch.Tensor:
+            return compute_misclassify_loss(
+                boxes,
+                probs,
+                target,
+                decoy,
+                [frame.targets],
+                [frame.patch_box],
+                weights.fni_margin,
+                cfg.decoy_weight,
+            )
+
+        return misclassify
+
+    def fni(boxes: torch.Tensor, probs: torch.Tensor, frame: _Frame) -> torch.Tensor:
+        return compute_fni_loss(
+            boxes,
+            probs,
+            target,
+            [frame.targets],
+            weights.fni_margin,
+            decoy_class_id=decoy,
+            decoy_weight=cfg.decoy_weight,
+            patch_boxes_per_img=[frame.patch_box],
+        )
+
+    return fni
 
 
 class PatchTrainer:
@@ -188,6 +190,7 @@ class PatchTrainer:
         self.settings = settings
         self.calibration = calibration
         self.device = torch.device(settings.device)
+        self._objective = _attack_objective(cfg)
 
     def train(
         self,
@@ -212,9 +215,9 @@ class PatchTrainer:
         config_path = cfg.output_dir / "train_config.json"
         config_path.write_text(cfg.model_dump_json(indent=2))
 
-        patch = init_patch(cfg.patch_resolution, cfg.init_mode, cfg.seed, self.device)
-        patch.requires_grad_(True)
-        optimizer = torch.optim.Adam([patch], lr=cfg.lr, betas=(0.5, 0.99))
+        initial = init_patch(cfg.patch_resolution, cfg.init_mode, cfg.seed, self.device)
+        param = PatchParameterization(initial, cfg.param_style).to(self.device)
+        optimizer = torch.optim.Adam(param.parameters(), lr=cfg.lr, betas=(0.5, 0.99))
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
             optimizer, T_max=cfg.steps, eta_min=cfg.lr_min
         )
@@ -225,21 +228,34 @@ class PatchTrainer:
         )
 
         history: list[TrainStepMetrics] = []
+        ema_patch: torch.Tensor | None = None
         for step in range(1, cfg.steps + 1):
             optimizer.zero_grad(set_to_none=True)
+            # Every batch item backpropagates into one detached leaf, which then feeds the
+            # parameterization once, so the pyramid graph is never replayed per sample.
+            rendered = param.render()
+            patch = rendered.detach().requires_grad_(True)
             metrics = self._backward_step(step, patch, scenes, streams, simulator, ensemble)
-            torch.nn.utils.clip_grad_norm_([patch], 1.0, error_if_nonfinite=True)
+            rendered.backward(patch.grad)
+            torch.nn.utils.clip_grad_norm_(param.parameters(), 1.0, error_if_nonfinite=True)
             optimizer.step()
             scheduler.step()
-            with torch.no_grad():
-                patch.clamp_(*_TRAIN_RANGE)
+            param.clamp_if_raw()
 
+            current = param.render().detach()
+            if cfg.ema_decay > 0.0 and step > cfg.steps // 8:
+                ema_patch = (
+                    current.clone()
+                    if ema_patch is None
+                    else cfg.ema_decay * ema_patch + (1.0 - cfg.ema_decay) * current
+                )
             history.append(metrics)
-            self._report_progress(metrics, patch)
+            self._report_progress(metrics, current)
 
+        final_patch = ema_patch if ema_patch is not None else param.render().detach()
         raw_path = cfg.output_dir / "patch_raw.png"
         print_path = cfg.output_dir / "patch_print_ready.png"
-        save_patch_pngs(patch, raw_path, print_path, cfg.sim3d.printer)
+        save_patch_pngs(final_patch, raw_path, print_path, cfg.sim3d.printer)
 
         history_path = cfg.output_dir / "train_history.json"
         history_path.write_bytes(TypeAdapter(list[TrainStepMetrics]).dump_json(history, indent=2))
@@ -264,10 +280,10 @@ class PatchTrainer:
 
     def _load_scenes(self, dataset: SceneDataset) -> list[SceneSampleImage]:
         cfg = self.cfg
-        if cfg.mode == "fni":
-            scenes = dataset.load_fni_samples(cfg.target_class_id, "train")
-        else:
+        if cfg.mode == "fpi":
             scenes = dataset.load_fpi_backgrounds(cfg.target_class_id, "train")
+        else:
+            scenes = dataset.load_fni_samples(cfg.target_class_id, "train")
         if not scenes:
             raise ValueError(
                 f"no {cfg.mode} training scenes for class {cfg.target_class_name!r}; "
@@ -288,12 +304,15 @@ class PatchTrainer:
         weights = self.cfg.losses
         batch_size = self.cfg.batch_size
         attack_sum, conf_sum = 0.0, 0.0
+        sim_cfg = self.cfg.sim3d
+        if self.cfg.curriculum:
+            sim_cfg = curriculum_sim3d(sim_cfg, curriculum_progress(step, self.cfg.steps))
 
         # Mitsuba's backward pass reads the live scene, so each render must be differentiated
         # before the next one changes the camera, mesh, and lights.
         for _ in range(batch_size):
             scene = scenes[int(streams.data.integers(len(scenes)))]
-            frame = self._render_frame(patch, scene, streams, simulator)
+            frame = self._render_frame(patch, scene, streams, simulator, sim_cfg)
             attack, confidence = self._attack_loss(frame, ensemble)
             (weights.attack_weight * attack / batch_size).backward()
             attack_sum += attack.item()
@@ -327,60 +346,88 @@ class PatchTrainer:
         scene: SceneSampleImage,
         streams: _Streams,
         simulator: MitsubaWorldSimulator | None,
+        sim_cfg: Sim3DConfig,
     ) -> _Frame:
         cfg = self.cfg
         background, letterbox = load_image_tensor(scene.image_path, cfg.img_size, self.device)
         targets: list[Box] = []
-        if cfg.mode == "fni":
+        if cfg.mode != "fpi":
             candidates = transform_norm_boxes(scene.target_boxes, letterbox)
             targets = [candidates[int(streams.data.integers(len(candidates)))]]
-        placement = sample_placement_box(
-            cfg.mode,
-            cfg.target_class_name,
-            targets,
-            cfg.img_size,
-            cfg.patch_scale_range,
-            streams.data,
-        )
-
+        if cfg.curriculum:
+            background, targets = maybe_hflip_scene(
+                background, targets, cfg.img_size, bool(streams.world.random() < 0.5)
+            )
+        scale_range = cfg.patch_scale_range
         if simulator is None or cfg.backend == "2d_eot":
+            placement = sample_placement_box(
+                "fpi" if cfg.mode == "fpi" else "fni",
+                cfg.target_class_name,
+                targets,
+                cfg.img_size,
+                scale_range,
+                streams.data,
+            )
             image, patch_box = apply_2d_eot(patch, background, placement, rng=streams.pixels)
         else:
-            image, patch_box = self._render_3d(patch, background, placement, streams, simulator)
+            with _simulating_with(simulator, sim_cfg):
+                image, patch_box, targets = self._render_3d(
+                    patch, background, targets, streams, simulator, sim_cfg
+                )
 
-        return _Frame(image, targets if cfg.mode == "fni" else [patch_box])
+        return _Frame(image, targets, patch_box)
 
     def _render_3d(
         self,
         patch: torch.Tensor,
         background: torch.Tensor,
-        placement: Box,
+        targets: list[Box],
         streams: _Streams,
         simulator: MitsubaWorldSimulator,
-    ) -> tuple[torch.Tensor, Box]:
-        sim_cfg = self.cfg.sim3d
+        sim_cfg: Sim3DConfig,
+    ) -> tuple[torch.Tensor, Box, list[Box]]:
+        cfg = self.cfg
         worlds = sim_cfg.world_scene_types
         full_world = (
-            self.cfg.mode == "fpi"
-            and bool(worlds)
-            and streams.world.random() < sim_cfg.full_world_prob
+            cfg.mode == "fpi" and bool(worlds) and streams.world.random() < sim_cfg.full_world_prob
         )
         world = (
             worlds[int(streams.world.integers(len(worlds)))] if full_world else "composite_world"
         )
-        sample = sample_scene_params(sim_cfg, streams.world, force_world_scene=world)
+        surface = sim_cfg.material.surface_type
+        if cfg.curriculum:
+            surface = sample_mixed_surface(
+                surface, float(streams.world.random()), int(streams.world.integers(2))
+            )
+        sample = sample_scene_params(
+            sim_cfg, streams.world, force_world_scene=world, force_surface=surface
+        )
 
         if full_world:
-            return simulator.render_full_world(
+            image, patch_box = simulator.render_full_world(
                 patch,
                 sample,
-                img_size=self.cfg.img_size,
+                img_size=cfg.img_size,
                 calibration=self.calibration,
                 rng=streams.pixels,
                 spp=sim_cfg.spp_train,
             )
+            return image, patch_box, targets
 
-        return simulator.composite_onto_background(
+        scale_range = cfg.patch_scale_range
+        if cfg.curriculum:
+            background, targets, scale_range = apply_training_distance(
+                background, targets, sample.distance_m, cfg.mode == "fpi", scale_range
+            )
+        placement = sample_placement_box(
+            "fpi" if cfg.mode == "fpi" else "fni",
+            cfg.target_class_name,
+            targets,
+            cfg.img_size,
+            scale_range,
+            streams.data,
+        )
+        image, patch_box = simulator.composite_onto_background(
             patch,
             background,
             placement,
@@ -390,22 +437,17 @@ class PatchTrainer:
             spp=sim_cfg.spp_train,
         )
 
+        return image, patch_box, targets
+
     def _attack_loss(self, frame: _Frame, ensemble: YOLOEnsemble) -> tuple[torch.Tensor, float]:
         cfg = self.cfg
         losses: list[torch.Tensor] = []
         confidences: list[float] = []
+        regions = [frame.patch_box] if cfg.mode == "fpi" else frame.targets
         for boxes, probs in ensemble.forward_all(frame.image):
-            if cfg.mode == "fni":
-                loss = compute_fni_loss(
-                    boxes, probs, cfg.target_class_id, [frame.regions], cfg.losses.fni_margin
-                )
-            else:
-                loss = compute_fpi_loss(
-                    boxes, probs, cfg.target_class_id, frame.regions, cfg.losses.fpi_iou_weight
-                )
-            losses.append(loss)
+            losses.append(self._objective(boxes, probs, frame))
             confidences.append(
-                peak_target_confidence(cfg.mode, boxes, probs, cfg.target_class_id, frame.regions)
+                peak_target_confidence(cfg.mode, boxes, probs, cfg.target_class_id, regions)
             )
 
         return torch.stack(losses).mean(), sum(confidences) / len(confidences)
@@ -427,4 +469,4 @@ class PatchTrainer:
         if metrics.step % cfg.save_every == 0:
             checkpoint = cfg.output_dir / "checkpoints" / f"patch_step_{metrics.step:05d}.png"
             checkpoint.parent.mkdir(parents=True, exist_ok=True)
-            _to_image(patch).save(checkpoint)
+            patch_to_image(patch).save(checkpoint)

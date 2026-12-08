@@ -15,6 +15,7 @@ from yolo_patch_forge.attacks import (
     build_preset_config,
     compute_fni_loss,
     compute_fpi_loss,
+    compute_misclassify_loss,
     compute_nps_loss,
     compute_print_fidelity_loss,
     compute_tv_loss,
@@ -142,6 +143,63 @@ def test_fpi_falls_back_to_closest_anchors_and_improves_their_boxes() -> None:
     assert boxes.grad[0, 0, 2].item() < 0.0
 
 
+def test_fpi_concentrates_gradient_on_the_best_aligned_anchor() -> None:
+    boxes, _ = _detections()
+    probs = torch.full((1, 4, 3), 0.5, requires_grad=True)
+
+    compute_fpi_loss(boxes, probs, 0, [TARGET_BOX]).backward()
+
+    assert probs.grad is not None
+    peak, others = probs.grad[0, 0, 0].item(), probs.grad[0, 1:3, 0]
+    assert (others < 0).all()
+    assert peak < 3.0 * others.min().item()
+
+
+def test_fni_decoy_raises_decoy_on_patch_while_suppressing_target() -> None:
+    boxes, logits = _detections()
+    patch_box = (150.0, 150.0, 250.0, 250.0)
+
+    compute_fni_loss(
+        boxes,
+        logits.sigmoid(),
+        0,
+        [[TARGET_BOX]],
+        decoy_class_id=1,
+        decoy_weight=0.5,
+        patch_boxes_per_img=[patch_box],
+    ).backward()
+
+    assert logits.grad is not None
+    assert (logits.grad[0, :3, 0] > 0).all()
+    assert (logits.grad[0, :3, 1] < 0).any()
+    assert torch.count_nonzero(logits.grad[0, :, 2]) == 0
+
+
+def test_fni_decoy_requires_patch_boxes_and_is_off_at_zero_weight() -> None:
+    boxes, logits = _detections()
+    probs = logits.sigmoid()
+
+    plain = compute_fni_loss(boxes, probs, 0, [[TARGET_BOX]])
+    zero_weight = compute_fni_loss(boxes, probs, 0, [[TARGET_BOX]], decoy_class_id=1)
+
+    assert torch.equal(plain, zero_weight)
+    with pytest.raises(ValueError, match="patch_boxes_per_img"):
+        compute_fni_loss(boxes, probs, 0, [[TARGET_BOX]], decoy_class_id=1, decoy_weight=1.0)
+
+
+def test_misclassify_loss_is_target_suppression_plus_weighted_decoy_induction() -> None:
+    boxes, _ = _detections()
+    probs = torch.rand(1, 4, 3, generator=torch.Generator().manual_seed(0))
+    patch_box = (150.0, 150.0, 250.0, 250.0)
+
+    loss = compute_misclassify_loss(boxes, probs, 0, 1, [[TARGET_BOX]], [patch_box], 0.05, 0.7)
+
+    expected = compute_fni_loss(boxes, probs, 0, [[TARGET_BOX]]) + 0.7 * compute_fpi_loss(
+        boxes, probs, 1, [patch_box], iou_weight=0.15
+    )
+    assert loss.item() == pytest.approx(expected.item())
+
+
 @pytest.mark.parametrize("init_mode", ["uniform", "gray", "color_blocks", "spectral_noise"])
 def test_init_patch_is_seeded_and_bounded(init_mode: InitMode) -> None:
     device = torch.device("cpu")
@@ -203,6 +261,8 @@ def test_build_preset_config_is_valid_for_each_backend(
     assert cfg.mode == preset_name.rsplit("_", 1)[1]
     assert cfg.target_class_name == preset_name.rsplit("_", 1)[0]
     assert cfg.output_dir == tmp_path / f"{preset_name}_{backend}"
+    assert (cfg.param_style, cfg.curriculum, cfg.ema_decay) == ("pyramid", True, 0.985)
+    assert cfg.models == ["yolo11n.pt"]
     longest_cm = max(printer.physical_width_cm, printer.physical_height_cm)
     assert longest_cm / 2.54 * printer.print_dpi <= 4096
 

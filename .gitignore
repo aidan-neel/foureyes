@@ -9,4 +9,5 @@ build/
 *.pt
 !assets/**/*.pt
 runs/
+datasets/
 .DS_Store

@@ -24,6 +24,8 @@ class _Preset(NamedTuple):
     printer: PrinterConfig
     patch_scale_range: tuple[float, float]
     full_world_prob: float | None = None
+    decoy_class_id: int | None = None
+    decoy_weight: float = 0.0
 
 
 # print_dpi is lowered on larger patches so the print PNG stays within 4096 px per side.
@@ -40,6 +42,8 @@ _PRESETS: dict[str, _Preset] = {
         ),
         printer=PrinterConfig(physical_width_cm=38.0, physical_height_cm=38.0, print_dpi=250),
         patch_scale_range=(0.58, 0.74),
+        decoy_class_id=77,
+        decoy_weight=0.08,
     ),
     "car_fni": _Preset(
         mode="fni",
@@ -110,9 +114,16 @@ def build_preset_config(
         backend=backend,
         patch_scale_range=preset.patch_scale_range,
         sim3d=sim3d,
-        losses=LossWeights(tv_weight=0.25, nps_weight=0.06, print_fidelity_weight=0.08),
+        losses=LossWeights(tv_weight=0.15, nps_weight=0.05, print_fidelity_weight=0.08),
+        lr=0.12,
+        lr_min=0.01,
         output_dir=output_root / name,
         seed=seed,
+        param_style="pyramid",
+        curriculum=True,
+        ema_decay=0.985,
+        decoy_class_id=preset.decoy_class_id,
+        decoy_weight=preset.decoy_weight,
     )
     overrides: dict[str, object] = {}
     if steps is not None:

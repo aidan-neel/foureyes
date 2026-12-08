@@ -12,9 +12,14 @@ from yolo_patch_forge.eval.conditions import LIGHTING_REGIMES, distance_bucket
 from yolo_patch_forge.eval.visualize import (
     draw_detections_rgb,
     save_2d_vs_3d_chart,
+    save_arena_leaderboard,
+    save_condition_dumbbell,
+    save_hillclimb_chart,
     save_multi_view_grid,
+    save_pareto_frontier,
     save_patch_gallery,
     save_side_by_side,
+    wilson_ci,
 )
 
 __all__ = [
@@ -28,7 +33,12 @@ __all__ = [
     "draw_detections_rgb",
     "matches_region",
     "save_2d_vs_3d_chart",
+    "save_arena_leaderboard",
+    "save_condition_dumbbell",
+    "save_hillclimb_chart",
     "save_multi_view_grid",
+    "save_pareto_frontier",
     "save_patch_gallery",
     "save_side_by_side",
+    "wilson_ci",
 ]
