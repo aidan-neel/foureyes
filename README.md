@@ -1,3 +1,37 @@
 # yolo-patch-forge
 
-YOLO adversarial patch generator (FNI & FPI) with physically-accurate 3D world simulation for sim-to-real physical patch optimization.
+YOLO adversarial patch generator (**FNI** — False Negative Induction / hiding, and **FPI** — False Positive Induction / hallucination) with a physically-accurate differentiable 3D world simulator built on **Mitsuba 3 (`cuda_ad_rgb` / `llvm_ad_rgb`) + PyTorch**.
+
+## Architecture
+
+- **`src/yolo_patch_forge/config.py`**: Typed Pydantic schemas (`TrainConfig`, `Sim3DConfig`, `EvalConfig`, `CameraCalibrationProfile`, `ForgeSettings`).
+- **`src/yolo_patch_forge/sim3d/`**:
+  - `meshes.py`: Procedural 3D patch geometry (`rigid_board`, wrinkled/draped `cloth_fold`, cylindrical `curved_panel`) and 3D world layouts (`outdoor_street`, `indoor_office`, `courtyard`).
+  - `mitsuba_world.py`: Differentiable Mitsuba 3 Path Replay Backpropagation (`prb`) renderer with `twosided` Disney `principled` BRDF (roughness, specular, sheen, clearcoat), dynamic camera pose (`0.5m–15m`), directional sun, sky/indoor lighting, ray-traced cast-shadow occluders, and custom per-render `torch.autograd.Function` restoring scene state on backward.
+  - `isp.py`: Differentiable printer ink/gamut/dynamic-range model (`sRGB <-> linear`) and camera ISP (exposure EV, Kelvin white balance, defocus + directional motion blur, ACES/Reinhard tonemapping, Poisson-Gaussian sensor noise, straight-through JPEG quantization).
+  - `eot2d.py`: Classic 2D-EoT baseline (affine/perspective + brightness/contrast/noise) for controlled 2D-vs-3D sim-to-real ablations.
+- **`src/yolo_patch_forge/models/yolo_adapter.py`**: White-box differentiable Ultralytics YOLO wrapper (`yolo11n.pt`, `yolov8n.pt`, multi-model `YOLOEnsemble`) + batched NMS evaluation.
+- **`src/yolo_patch_forge/data/`**: Read-only COCO `val2017` + recorded session loader (`datasets.py`) and empirical real-camera ISP calibrator (`calibration.py`).
+- **`src/yolo_patch_forge/attacks/`**: Active-anchor BCE-to-zero FNI loss, localized FPI loss, TV + 30-color NPS + print-fidelity regularizers (`losses.py`), Adam + cosine trainer with exact `pHYs` DPI print-ready PNG export (`optimizer.py`), and presets (`person_fni`, `car_fni`, `person_fpi`, `stop_sign_fpi`).
+- **`src/yolo_patch_forge/eval/`**: Independent high-SPP held-out 3D physical benchmark (`bench3d.py`, `conditions.py`) and proof-pack visualizers (`visualize.py`).
+
+## Quickstart
+
+```bash
+uv sync --locked
+
+# Calibrate camera ISP profile from recorded sessions
+uv run yolo-patch-forge calibrate
+
+# Train one preset (3d_world or 2d_eot)
+uv run yolo-patch-forge train --preset person_fpi --backend 3d_world --steps 300
+
+# Run full 4-preset 2D-vs-3D training, held-out 3D benchmark, and visual proof pack
+uv run yolo-patch-forge suite --steps 450 --batch-size 8 --eval-samples 32 --eval-spp 16
+```
+
+## Verification
+
+```bash
+uv sync --locked && uv run ruff format --check && uv run ruff check && uv run ty check && ./scripts/check-file-length.sh && uv run pytest
+```
