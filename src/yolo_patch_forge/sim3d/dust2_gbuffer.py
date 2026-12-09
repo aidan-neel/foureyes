@@ -85,6 +85,7 @@ class Dust2GBufferEoT:
     color_gain_jitter: float = 0.07
     hflip_prob: float = 0.0
     scale_crop_range: tuple[float, float] = (0.88, 1.0)
+    scale_out_range: tuple[float, float] = (0.82, 1.0)
     sensor_noise_std: float = 0.008
     deterministic: bool = False
 
@@ -251,14 +252,34 @@ def bake_dust2_gbuffer_bank(
     return views
 
 
-def _random_scale_crop_batch(
-    frames: torch.Tensor, scale_range: tuple[float, float], rng: torch.Generator | None
+def _random_scale_jitter_batch(
+    frames: torch.Tensor,
+    crop_range: tuple[float, float],
+    out_range: tuple[float, float],
+    rng: torch.Generator | None,
 ) -> torch.Tensor:
-    low, high = scale_range
+    """Symmetric multi-scale EoT: randomly zoom in (crop) OR zoom out (border-pad) each batch."""
+    batch, _, height, width = frames.shape
+    if batch == 0:
+        return frames
+
+    do_out = out_range[0] < 0.999 and float(torch.rand((), generator=rng).item()) < 0.5
+    if do_out:
+        low, high = out_range
+        scale = low + (high - low) * float(torch.rand((), generator=rng).item())
+        sh = max(int(round(height * scale)), 64)
+        sw = max(int(round(width * scale)), 64)
+        shrunk = F.interpolate(frames, size=(sh, sw), mode="bilinear", align_corners=False)
+        pad_h = height - sh
+        pad_w = width - sw
+        top = int(torch.randint(0, pad_h + 1, (), generator=rng).item()) if pad_h > 0 else 0
+        left = int(torch.randint(0, pad_w + 1, (), generator=rng).item()) if pad_w > 0 else 0
+        return F.pad(shrunk, (left, pad_w - left, top, pad_h - top), mode="replicate")
+
+    low, high = crop_range
     if high <= low or low >= 0.999:
         return frames
 
-    batch, _, height, width = frames.shape
     scale = low + (high - low) * float(torch.rand((), generator=rng).item())
     crop_h = max(int(round(height * scale)), 64)
     crop_w = max(int(round(width * scale)), 64)
@@ -267,8 +288,6 @@ def _random_scale_crop_batch(
     y0 = int(torch.randint(0, max_y + 1, (), generator=rng).item()) if max_y > 0 else 0
     x0 = int(torch.randint(0, max_x + 1, (), generator=rng).item()) if max_x > 0 else 0
     cropped = frames[:, :, y0 : y0 + crop_h, x0 : x0 + crop_w]
-    if batch == 0:
-        return frames
 
     return F.interpolate(cropped, size=(height, width), mode="bilinear", align_corners=False)
 
@@ -324,7 +343,7 @@ def composite_gbuffer_batch(
                 frames = torch.where(
                     flip_mask.view(batch, 1, 1, 1).to(device), torch.flip(frames, dims=(3,)), frames
                 )
-        frames = _random_scale_crop_batch(frames, eot.scale_crop_range, rng)
+        frames = _random_scale_jitter_batch(frames, eot.scale_crop_range, eot.scale_out_range, rng)
         if eot.sensor_noise_std > 0.0:
             noise = torch.randn(frames.shape, generator=rng).to(device) * eot.sensor_noise_std
             frames = (frames + noise).clamp(0.0, 1.0)

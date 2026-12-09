@@ -66,6 +66,8 @@ class Dust2GBufferTrainConfig:
     lse_beta: float = 8.0
     topk_anchors: int = 32
     adaptive_agent_sampling: bool = True
+    hard_view_mining_frac: float = 0.5
+    aux_loss_boost: float = 1.25
     worst_model_weight: float = 0.0
     use_bf16: bool = True
     seed: int = 42
@@ -103,42 +105,30 @@ def _cosine_lr(step: int, total: int, peak: float, warmup: int, min_ratio: float
     return peak * (min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * frac)))
 
 
-def _sample_stratified_indices(
+def _sample_hard_and_stratified(
     by_agent: dict[Dust2CharacterType, list[int]],
     batch_size: int,
     rng: np.random.Generator,
-    agent_weights: dict[Dust2CharacterType, float] | None = None,
-) -> tuple[list[int], list[Dust2CharacterType]]:
+    view_peak_ema: np.ndarray,
+    hard_frac: float,
+) -> list[int]:
+    """Mix stratified baseline coverage with online per-view hard-example mining."""
     agents = list(by_agent.keys())
+    n_hard = int(round(batch_size * max(min(hard_frac, 0.75), 0.0)))
+    n_base = batch_size - n_hard
     picked: list[int] = []
-    picked_agents: list[Dust2CharacterType] = []
 
-    if agent_weights is None or len(agents) <= 1:
-        for i in range(batch_size):
-            ag = agents[i % len(agents)]
-            pool = by_agent[ag]
-            picked.append(pool[int(rng.integers(len(pool)))])
-            picked_agents.append(ag)
-        return picked, picked_agents
+    for i in range(n_base):
+        pool = by_agent[agents[i % len(agents)]]
+        picked.append(pool[int(rng.integers(len(pool)))])
 
-    # Guarantee at least 2 slots per agent so easy agents never regress, allocate rest by hardness.
-    min_per = min(2, batch_size // len(agents))
-    counts = {ag: min_per for ag in agents}
-    remaining = batch_size - min_per * len(agents)
-    if remaining > 0:
-        raw_w = np.array([max(agent_weights.get(ag, 1.0), 0.05) for ag in agents], dtype=np.float64)
-        probs = raw_w / raw_w.sum()
-        draws = rng.choice(len(agents), size=remaining, p=probs)
-        for idx in draws:
-            counts[agents[int(idx)]] += 1
+    if n_hard > 0:
+        weights = np.power(np.clip(view_peak_ema, 0.0, 1.0) + 0.04, 2.5)
+        probs = weights / weights.sum()
+        draws = rng.choice(len(view_peak_ema), size=n_hard, replace=False, p=probs)
+        picked.extend(int(idx) for idx in draws)
 
-    for ag in agents:
-        pool = by_agent[ag]
-        for _ in range(counts[ag]):
-            picked.append(pool[int(rng.integers(len(pool)))])
-            picked_agents.append(ag)
-
-    return picked, picked_agents
+    return picked
 
 
 def _stack_batch(
@@ -178,12 +168,15 @@ def _forward_ensemble_step(
     active_ids = _active_model_indices(
         step, len(ensemble.models), cfg.core_models_count, cfg.aux_models_per_step
     )
-    weight = 1.0 / float(len(active_ids))
+    raw_weights = [
+        cfg.aux_loss_boost if idx >= cfg.core_models_count else 1.0 for idx in active_ids
+    ]
+    w_sum = float(sum(raw_weights))
     per_model_losses: list[float] = []
     per_model_peaks: dict[str, float] = {}
     per_img_peak_sum = np.zeros((frames.shape[0],), dtype=np.float64)
 
-    for idx in active_ids:
+    for idx, rw in zip(active_ids, raw_weights, strict=True):
         model = ensemble.models[idx]
         name = cfg.models[idx]
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
@@ -195,7 +188,7 @@ def _forward_ensemble_step(
             lse_beta=cfg.lse_beta,
             topk=cfg.topk_anchors,
         )
-        (loss_m * (weight * cfg.attack_weight)).backward()
+        (loss_m * ((rw / w_sum) * cfg.attack_weight)).backward()
         per_model_losses.append(float(loss_m.detach().item()))
         img_peaks = probs_f[:, :, cfg.target_class_id].detach().amax(dim=1).cpu().numpy()
         per_img_peak_sum += img_peaks
@@ -234,10 +227,10 @@ def _run_stage(
     ema = param.render().detach().clone()
     best_patch = ema.clone()
     best_val_peak = float("inf")
-    ema_start = max(steps // 8, 1)
+    ema_start = max(steps // 10, 1)
     det_eot = Dust2GBufferEoT(deterministic=True)
     val_black, val_irrad, val_uv = val_batch
-    agent_peak_ema: dict[Dust2CharacterType, float] = {ag: 0.5 for ag in by_agent}
+    view_peak_ema = np.full((len(views),), 0.5, dtype=np.float64)
 
     for step in range(steps):
         lr = _cosine_lr(
@@ -246,13 +239,11 @@ def _run_stage(
         for group in optimizer.param_groups:
             group["lr"] = lr
 
-        w_map = (
-            {ag: (v + 0.05) ** 2 for ag, v in agent_peak_ema.items()}
-            if cfg.adaptive_agent_sampling and step >= 40
-            else None
+        hard_frac = (
+            cfg.hard_view_mining_frac if (cfg.adaptive_agent_sampling and step >= 30) else 0.0
         )
-        indices, picked_agents = _sample_stratified_indices(
-            by_agent, cfg.batch_size, np_rng, agent_weights=w_map
+        indices = _sample_hard_and_stratified(
+            by_agent, cfg.batch_size, np_rng, view_peak_ema, hard_frac
         )
         l_black, e_irrad, uv_grid = _stack_batch(views, indices)
 
@@ -266,10 +257,8 @@ def _run_stage(
         )
         frames.backward(grad_frames)
 
-        for ag in by_agent:
-            ag_vals = [float(p) for a, p in zip(picked_agents, img_peaks, strict=True) if a == ag]
-            if ag_vals:
-                agent_peak_ema[ag] = 0.90 * agent_peak_ema[ag] + 0.10 * float(np.mean(ag_vals))
+        for v_idx, pk in zip(indices, img_peaks, strict=True):
+            view_peak_ema[v_idx] = 0.70 * view_peak_ema[v_idx] + 0.30 * float(pk)
 
         patch_reg = param.render()
         tv = compute_tv_loss(patch_reg)
@@ -376,27 +365,30 @@ def train_dust2_gbuffer_patch(
     history: list[dict[str, object]] = []
     started = time.perf_counter()
 
-    stage1_patch = _run_stage(
-        cfg.param_style,
-        init,
-        cfg.param_style,
-        cfg.steps,
-        cfg.lr,
-        cfg.weight_decay,
-        cfg,
-        views,
-        by_agent,
-        val_batch,
-        ensemble,
-        printer,
-        np_rng,
-        torch_rng,
-        device,
-        use_amp,
-        started,
-        log_every,
-        history,
-    )
+    if cfg.steps > 0:
+        stage1_patch = _run_stage(
+            cfg.param_style,
+            init,
+            cfg.param_style,
+            cfg.steps,
+            cfg.lr,
+            cfg.weight_decay,
+            cfg,
+            views,
+            by_agent,
+            val_batch,
+            ensemble,
+            printer,
+            np_rng,
+            torch_rng,
+            device,
+            use_amp,
+            started,
+            log_every,
+            history,
+        )
+    else:
+        stage1_patch = init.detach().clamp(0.0, 1.0)
     if cfg.raw_refine_steps > 0:
         final_patch = _run_stage(
             "raw_refine",

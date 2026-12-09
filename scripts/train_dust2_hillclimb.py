@@ -53,9 +53,12 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--init-patch", type=str, default=None)
     parser.add_argument("--scale-crop-min", type=float, default=0.88)
+    parser.add_argument("--scale-out-min", type=float, default=0.82)
     parser.add_argument("--uv-shift", type=float, default=0.012)
     parser.add_argument("--sensor-noise", type=float, default=0.008)
     parser.add_argument("--hflip-prob", type=float, default=0.0)
+    parser.add_argument("--hard-view-frac", type=float, default=0.5)
+    parser.add_argument("--aux-loss-boost", type=float, default=1.25)
     parser.add_argument("--extended-views", action="store_true")
     parser.add_argument("--no-adaptive-agents", action="store_true")
     parser.add_argument("--log-every", type=int, default=100)
@@ -76,6 +79,7 @@ def main() -> int:
         uv_shift_max=args.uv_shift,
         hflip_prob=args.hflip_prob,
         scale_crop_range=(args.scale_crop_min, 1.0),
+        scale_out_range=(args.scale_out_min, 1.0),
         sensor_noise_std=args.sensor_noise,
     )
     cfg = Dust2GBufferTrainConfig(
@@ -95,6 +99,8 @@ def main() -> int:
         lse_beta=args.lse_beta,
         topk_anchors=args.topk,
         adaptive_agent_sampling=not args.no_adaptive_agents,
+        hard_view_mining_frac=args.hard_view_frac,
+        aux_loss_boost=args.aux_loss_boost,
         worst_model_weight=args.worst_model_weight,
         seed=args.seed,
         eot=eot,
