@@ -14,6 +14,7 @@ from yolo_patch_forge.config import ForgeSettings
 from yolo_patch_forge.sim3d.dust2_gbuffer import (
     DEFAULT_TRAIN_VIEWPOINTS,
     EXTENDED_TRAIN_VIEWPOINTS,
+    FAR_RANGE_TRAIN_VIEWPOINTS,
     Dust2GBufferEoT,
     bake_dust2_gbuffer_bank,
 )
@@ -59,12 +60,14 @@ def main() -> int:
     parser.add_argument("--init-patch", type=str, default=None)
     parser.add_argument("--scale-crop-min", type=float, default=0.88)
     parser.add_argument("--scale-out-min", type=float, default=0.82)
+    parser.add_argument("--far-blur-max", type=float, default=0.0)
     parser.add_argument("--uv-shift", type=float, default=0.012)
     parser.add_argument("--sensor-noise", type=float, default=0.008)
     parser.add_argument("--hflip-prob", type=float, default=0.0)
     parser.add_argument("--hard-view-frac", type=float, default=0.5)
     parser.add_argument("--aux-loss-boost", type=float, default=1.25)
     parser.add_argument("--extended-views", action="store_true")
+    parser.add_argument("--far-range-views", action="store_true")
     parser.add_argument("--no-adaptive-agents", action="store_true")
     parser.add_argument("--log-every", type=int, default=100)
     args = parser.parse_args()
@@ -73,7 +76,12 @@ def main() -> int:
         raise ValueError("yolo11m.pt is strictly held out for unseen transfer evaluation!")
 
     settings = ForgeSettings()
-    vps = EXTENDED_TRAIN_VIEWPOINTS if args.extended_views else DEFAULT_TRAIN_VIEWPOINTS
+    if args.far_range_views:
+        vps = FAR_RANGE_TRAIN_VIEWPOINTS
+    elif args.extended_views:
+        vps = EXTENDED_TRAIN_VIEWPOINTS
+    else:
+        vps = DEFAULT_TRAIN_VIEWPOINTS
     views = bake_dust2_gbuffer_bank(
         args.cache_dir,
         viewpoints=vps,
@@ -85,6 +93,7 @@ def main() -> int:
         hflip_prob=args.hflip_prob,
         scale_crop_range=(args.scale_crop_min, 1.0),
         scale_out_range=(args.scale_out_min, 1.0),
+        far_blur_sigma_max=args.far_blur_max,
         sensor_noise_std=args.sensor_noise,
     )
     cfg = Dust2GBufferTrainConfig(

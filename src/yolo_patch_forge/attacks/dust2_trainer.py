@@ -50,7 +50,7 @@ def _sample_dust2_scene(
     spread = 0.45 + 0.55 * min(max(progress, 0.0), 1.0)
     return base.model_copy(
         update={
-            "distance_m": float(rng.uniform(2.8, 3.8 + 2.0 * spread)),
+            "distance_m": float(rng.uniform(2.6, 4.2 + 3.0 * spread)),
             "azimuth_deg": float(rng.uniform(-34.0 * spread, 34.0 * spread)),
             "elevation_deg": float(rng.uniform(-3.0, 14.0 * spread + 4.0)),
             "roll_deg": float(rng.uniform(-6.0 * spread, 6.0 * spread)),

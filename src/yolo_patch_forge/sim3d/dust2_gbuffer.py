@@ -57,6 +57,15 @@ EXTENDED_TRAIN_VIEWPOINTS: tuple[tuple[float, float, float, float, float], ...] 
     (4.6, 24.0, 10.0, 2.4, 5100.0),
 )
 
+# All-range 16-viewpoint bank adding far CS2 sightlines (5.5m..7.2m, disjoint from 5.2m/6.5m eval).
+FAR_RANGE_TRAIN_VIEWPOINTS: tuple[tuple[float, float, float, float, float], ...] = (
+    *EXTENDED_TRAIN_VIEWPOINTS,
+    (5.5, -20.0, 5.0, 2.6, 5400.0),
+    (5.8, 22.0, 7.0, 2.5, 5300.0),
+    (6.2, -6.0, 4.0, 2.7, 5500.0),
+    (7.2, 10.0, 6.0, 2.4, 5200.0),
+)
+
 
 @dataclass(frozen=True)
 class Dust2GBufferView:
@@ -86,6 +95,7 @@ class Dust2GBufferEoT:
     hflip_prob: float = 0.0
     scale_crop_range: tuple[float, float] = (0.88, 1.0)
     scale_out_range: tuple[float, float] = (0.82, 1.0)
+    far_blur_sigma_max: float = 0.0
     sensor_noise_std: float = 0.008
     deterministic: bool = False
 
@@ -252,6 +262,27 @@ def bake_dust2_gbuffer_bank(
     return views
 
 
+def _random_far_blur_batch(
+    frames: torch.Tensor, sigma_max: float, rng: torch.Generator | None
+) -> torch.Tensor:
+    """Separable Gaussian lens/MTF blur simulating far-distance optical softening."""
+    if sigma_max <= 0.05 or float(torch.rand((), generator=rng).item()) > 0.5:
+        return frames
+
+    sigma = 0.35 + (sigma_max - 0.35) * float(torch.rand((), generator=rng).item())
+    radius = max(int(round(2.0 * sigma)), 1)
+    coords = torch.arange(-radius, radius + 1, device=frames.device, dtype=frames.dtype)
+    kernel = torch.exp(-(coords * coords) / (2.0 * sigma * sigma))
+    kernel = kernel / kernel.sum()
+    c = frames.shape[1]
+    kx = kernel.view(1, 1, 1, -1).expand(c, 1, 1, -1)
+    ky = kernel.view(1, 1, -1, 1).expand(c, 1, -1, 1)
+    padded = F.pad(frames, (radius, radius, radius, radius), mode="reflect")
+    blurred = F.conv2d(padded, kx, groups=c)
+
+    return F.conv2d(blurred, ky, groups=c)
+
+
 def _random_scale_jitter_batch(
     frames: torch.Tensor,
     crop_range: tuple[float, float],
@@ -344,6 +375,7 @@ def composite_gbuffer_batch(
                     flip_mask.view(batch, 1, 1, 1).to(device), torch.flip(frames, dims=(3,)), frames
                 )
         frames = _random_scale_jitter_batch(frames, eot.scale_crop_range, eot.scale_out_range, rng)
+        frames = _random_far_blur_batch(frames, eot.far_blur_sigma_max, rng)
         if eot.sensor_noise_std > 0.0:
             noise = torch.randn(frames.shape, generator=rng).to(device) * eot.sensor_noise_std
             frames = (frames + noise).clamp(0.0, 1.0)

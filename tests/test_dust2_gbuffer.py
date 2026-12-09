@@ -43,9 +43,8 @@ def test_composite_gbuffer_batch_differentiable_and_bounded() -> None:
 
     printer = PrinterConfig(profile="epson_enhanced_matte")
     rng = torch.Generator(device="cpu").manual_seed(7)
-    frames = composite_gbuffer_batch(
-        patch, l_black, e_irrad, uv_grid, printer, Dust2GBufferEoT(), rng
-    )
+    eot = Dust2GBufferEoT(scale_out_range=(0.62, 1.0), far_blur_sigma_max=1.2)
+    frames = composite_gbuffer_batch(patch, l_black, e_irrad, uv_grid, printer, eot, rng)
     assert frames.shape == (2, 3, 64, 64)
     assert torch.isfinite(frames).all()
     assert float(frames.detach().min()) >= 0.0 and float(frames.detach().max()) <= 1.0

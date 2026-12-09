@@ -29,6 +29,10 @@ FROZEN_VIEWPOINTS: tuple[tuple[float, float, float], ...] = (
     (3.3, -14.0, 4.0),
     (4.1, 18.0, 7.0),
 )
+FAR_FROZEN_VIEWPOINTS: tuple[tuple[float, float, float], ...] = (
+    (5.2, -12.0, 5.0),
+    (6.5, 16.0, 6.0),
+)
 FROZEN_AGENTS: tuple[Dust2CharacterType, ...] = ("t_phoenix", "ct_sas", "t_number_k")
 EVAL_MODELS: tuple[str, ...] = ("yolo11n.pt", "yolov8n.pt", "yolo11m.pt")
 CONF_THRESH = 0.25
@@ -47,6 +51,8 @@ def run_frozen_benchmark(
     *,
     spp: int = 32,
     seed: int = 202612,
+    viewpoints: tuple[tuple[float, float, float], ...] = FROZEN_VIEWPOINTS,
+    label: str = "FROZEN DUST2 BENCH",
     save_json: Path | None = None,
 ) -> dict[str, object]:
     """Run the exact frozen 30-scene Dust II real-CS2 OptiX benchmark and return metrics."""
@@ -84,7 +90,7 @@ def run_frozen_benchmark(
     for agent_id in FROZEN_AGENTS:
         rng = np.random.default_rng(seed + FROZEN_AGENTS.index(agent_id) * 101)
         for callout in DUST2_WORLD_SCENES:
-            for dist, az, el in FROZEN_VIEWPOINTS:
+            for dist, az, el in viewpoints:
                 sample = sample_scene_params(
                     sim_cfg, rng, force_world_scene=callout, force_surface="cloth_fold"
                 ).model_copy(
@@ -215,7 +221,7 @@ def run_frozen_benchmark(
         save_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     print(
-        f"FROZEN DUST2 BENCH ({scene_idx} scenes @ {spp} SPP, {report['elapsed_s']}s) | "
+        f"{label} ({scene_idx} scenes @ {spp} SPP, {report['elapsed_s']}s) | "
         f"PRIMARY={mean_asr_trained * 100:.1f}% "
         f"[y11n={asr_11n * 100:.1f}% ({model_summary['yolo11n.pt']['mean_patched_conf']:.3f}), "
         f"v8n={asr_v8n * 100:.1f}% ({model_summary['yolov8n.pt']['mean_patched_conf']:.3f}), "
@@ -235,9 +241,14 @@ def main() -> int:
         "--patch", type=Path, default=None, help="Path to patch PNG (omit for gray control)"
     )
     parser.add_argument("--spp", type=int, default=32)
+    parser.add_argument("--far", action="store_true", help="Evaluate far-distance (5.2m & 6.5m)")
     parser.add_argument("--save-json", type=Path, default=None)
     args = parser.parse_args()
-    run_frozen_benchmark(args.patch, spp=args.spp, save_json=args.save_json)
+    vps = FAR_FROZEN_VIEWPOINTS if args.far else FROZEN_VIEWPOINTS
+    tag = "FAR DUST2 BENCH (5.2m/6.5m)" if args.far else "FROZEN DUST2 BENCH"
+    run_frozen_benchmark(
+        args.patch, spp=args.spp, viewpoints=vps, label=tag, save_json=args.save_json
+    )
 
     return 0
 
