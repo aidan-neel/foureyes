@@ -9,6 +9,12 @@ from pathlib import Path
 from yolo_patch_forge.config import ForgeSettings
 from yolo_patch_forge.defense.cli_pipeline import register_pipeline_commands
 from yolo_patch_forge.defense.leak_audit import audit_manifest, v1_view
+from yolo_patch_forge.defense.leak_audit_v2 import (
+    audit_cache,
+    fresh_split_loosened,
+    pinned_split_changes,
+)
+from yolo_patch_forge.defense.records import CACHE_DIR, DEFENSE_DIR, V1_DEFENSE_DIR
 from yolo_patch_forge.defense.sources import (
     YOLO_PATCH_LENS_CAL_PATCH_IDS,
     PatchSource,
@@ -20,15 +26,18 @@ from yolo_patch_forge.defense.sources import (
 )
 from yolo_patch_forge.defense.splits import (
     SPLIT_ORDER,
+    Split,
     SplitManifest,
     build_split_manifest,
     compute_features,
     load_manifest,
+    pinned_splits,
     write_manifest,
 )
 
 _V1_DATASET = Path("datasets/patch_forge_v1")
-_MANIFEST = Path("runs/defense/split_manifest.json")
+_MANIFEST = DEFENSE_DIR / "split_manifest.json"
+_PINNED = V1_DEFENSE_DIR / "split_manifest.json"
 
 
 def register_defense_subcommand(
@@ -52,6 +61,12 @@ def register_defense_subcommand(
         default=list(YOLO_PATCH_LENS_CAL_PATCH_IDS),
         help="APRICOT patch ids yolo-patch-lens calibrated on",
     )
+    split.add_argument(
+        "--pin-manifest",
+        type=Path,
+        default=_PINNED,
+        help="earlier manifest whose patches keep their split ('none' to pin nothing)",
+    )
     split.set_defaults(handler=run_split_command)
 
     audit = actions.add_parser("audit", help="fail when any split can see another's data")
@@ -62,6 +77,11 @@ def register_defense_subcommand(
         choices=("manifest", "v1"),
         default="manifest",
         help="v1 audits patch_forge_v1's original split assignment instead",
+    )
+    audit.add_argument("--pin-manifest", type=Path, default=_PINNED)
+    audit.add_argument("--cache-dir", type=Path, default=CACHE_DIR)
+    audit.add_argument(
+        "--skip-view-hashes", action="store_true", help="compare view paths and ids only"
     )
     audit.set_defaults(handler=run_audit_command)
     register_pipeline_commands(actions)
@@ -104,13 +124,21 @@ def _summary(manifest: SplitManifest) -> list[str]:
     return lines
 
 
+def _pinned(path: Path) -> dict[str, Split]:
+    if path.as_posix() == "none":
+        return {}
+
+    return pinned_splits(load_manifest(path))
+
+
 def run_split_command(args: argparse.Namespace, settings: ForgeSettings) -> None:
     """Discover every patch and external photo, group lineages, and write the manifest."""
     root = args.root.resolve()
     sources = _collect_sources(args, settings)
     features = compute_features(sources, root)
     backgrounds = discover_v1_backgrounds(root / args.v1_dataset)
-    manifest = build_split_manifest(sources, backgrounds, features)
+    pinned = _pinned(args.pin_manifest)
+    manifest = build_split_manifest(sources, backgrounds, features, pinned)
     write_manifest(manifest, args.out)
 
     print("\n".join([f"Split manifest: {args.out}", *_summary(manifest)]))
@@ -122,7 +150,12 @@ def run_audit_command(args: argparse.Namespace, settings: ForgeSettings) -> None
     if args.view == "v1":
         manifest = v1_view(manifest)
 
-    violations = audit_manifest(manifest, args.root.resolve(), args.manifest.parent)
+    root = args.root.resolve()
+    violations = audit_manifest(manifest, root, args.manifest.parent)
+    if args.view == "manifest":
+        violations += pinned_split_changes(manifest, _pinned(args.pin_manifest))
+        violations += fresh_split_loosened(manifest)
+        violations += audit_cache(manifest, root, args.cache_dir, not args.skip_view_hashes)
     if violations:
         print("\n".join(violation.line() for violation in violations), flush=True)
 

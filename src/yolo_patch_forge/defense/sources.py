@@ -12,12 +12,13 @@ from yolo_patch_forge.config import COCO_CLASS_IDS
 from yolo_patch_forge.dataset_gen.schema import DatasetSplit, PatchRecord, RenderedSampleRecord
 from yolo_patch_forge.defense.lineage import sha256_file
 
-SourceOrigin = Literal["runs", "patch_forge_v1", "apricot", "recorded"]
+SourceOrigin = Literal["runs", "defense_fresh", "patch_forge_v1", "apricot", "recorded"]
 SourceKind = Literal["patch", "photo"]
 
 YOLO_PATCH_LENS_CAL_PATCH_IDS: tuple[int, ...] = (1, 10, 26, 33, 43, 53)
 DUST2_GBUFFER_BACKEND = "dust2_gbuffer"
 DUST2_DEFAULT_OBJECTIVE = "fni"
+FRESH_ATTACK_NAME = "fresh_attack.json"
 
 _COCO_NAMES = {class_id: name for name, class_id in COCO_CLASS_IDS.items()}
 _APRICOT_TEST_ANNOTATIONS = Path("APRICOTv1.0/Annotations/apricot_annotations_test.json")
@@ -42,6 +43,8 @@ class PatchSource(BaseModel):
     fixed_lineage: str | None = None
     contaminated_reused: bool = False
     tags: tuple[str, ...] = ()
+    intended_split: DatasetSplit | None = None
+    target_class_id: int | None = None
 
     @model_validator(mode="after")
     def _photos_need_fixed_lineage(self) -> Self:
@@ -73,6 +76,20 @@ class _RunConfig(BaseModel):
     init_mode: str | None = None
     seed: int | None = None
     init_patch_path: str | None = None
+
+
+class FreshAttackSpec(BaseModel):
+    """The plan entry `scripts/defense_fresh_attacks.py` writes next to each fresh patch."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str
+    split: DatasetSplit
+    objective: Literal["fni", "fpi"]
+    target: str
+    target_class_id: int
+    init_mode: str
+    seed: int
 
 
 class _ApricotPatch(BaseModel):
@@ -157,6 +174,14 @@ def _init_parent_key(init_patch_path: str | None, root: Path) -> str | None:
     return manifest_key(parent, root)
 
 
+def _read_fresh_spec(run_dir: Path) -> FreshAttackSpec | None:
+    path = run_dir / FRESH_ATTACK_NAME
+    if not path.is_file():
+        return None
+
+    return FreshAttackSpec.model_validate_json(path.read_text())
+
+
 def discover_run_patches(runs_dir: Path, root: Path) -> list[PatchSource]:
     """Every `patch_raw.png` under `runs_dir`, with family and init lineage from its run config."""
     sources: list[PatchSource] = []
@@ -168,16 +193,22 @@ def discover_run_patches(runs_dir: Path, root: Path) -> list[PatchSource]:
         objective = config.objective or config.mode or DUST2_DEFAULT_OBJECTIVE
         backend = config.backend or DUST2_GBUFFER_BACKEND
         target = config.target_class_name
+        fresh = _read_fresh_spec(patch_path.parent)
+        if fresh is not None:
+            target = fresh.target
+
         sources.append(
             PatchSource(
                 path=manifest_key(patch_path, root),
                 sha256=sha256_file(patch_path),
                 kind="patch",
-                origin="runs",
+                origin="runs" if fresh is None else "defense_fresh",
                 family=_family(objective, config.target_class_id, target, backend),
                 init_mode=config.init_mode,
                 init_seed=config.seed,
                 init_parent=_init_parent_key(config.init_patch_path, root),
+                intended_split=None if fresh is None else fresh.split,
+                target_class_id=config.target_class_id,
             )
         )
 
@@ -207,6 +238,7 @@ def discover_v1_patches(dataset_dir: Path, root: Path) -> list[PatchSource]:
                 v1_split=record.split,
                 v1_patch_id=record.patch_id,
                 tags=(f"v1_origin:{record.origin}",),
+                target_class_id=record.target_class_id,
             )
         )
 

@@ -11,7 +11,8 @@ import numpy as np
 from PIL import Image
 from pydantic import BaseModel
 
-DEFENSE_DIR = Path("runs/defense")
+DEFENSE_DIR = Path("runs/defense_v2")
+V1_DEFENSE_DIR = Path("runs/defense")
 CACHE_DIR = DEFENSE_DIR / "cache"
 IMG_SIZE = 640
 
@@ -21,6 +22,7 @@ Suite = Literal[
     "test_id",
     "dust2_fni",
     "dust2_fpi",
+    "dust2_fresh",
     "apricot",
     "apricot_tainted",
     "coco_reserved",
@@ -28,12 +30,14 @@ Suite = Literal[
 FitSplit = Literal["train", "val"]
 SampleKind = Literal["patch", "benign", "clean"]
 AttackMode = Literal["fni", "fpi", "misclassify"]
+Surface = Literal["shirt", "poster"]
 
 FIT_SUITES: tuple[Suite, ...] = ("train", "val")
 TEST_SUITES: tuple[Suite, ...] = (
     "test_id",
     "dust2_fni",
     "dust2_fpi",
+    "dust2_fresh",
     "apricot",
     "apricot_tainted",
     "coco_reserved",
@@ -48,6 +52,7 @@ class SampleRecord(BaseModel):
     `reference_id` names the clean reference of a positive: the benign composite of the same
     Dust II view, or the paired clean v1 frame. `target_box_xyxy` is the hidden object's box
     for Dust II FNI (the agent) and the patch or poster box for FPI; frame-level otherwise.
+    `surface` and `view_path` are set on Dust II composites only.
     """
 
     sample_id: str
@@ -64,6 +69,8 @@ class SampleRecord(BaseModel):
     target_class_id: int | None = None
     reference_id: str | None = None
     target_box_xyxy: tuple[float, float, float, float] | None = None
+    surface: Surface | None = None
+    view_path: str | None = None
 
 
 @dataclass(frozen=True)

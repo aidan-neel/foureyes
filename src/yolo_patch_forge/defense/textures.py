@@ -15,6 +15,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from yolo_patch_forge.dataset_gen.benign import BENIGN_FAMILIES, render_benign_texture
+from yolo_patch_forge.defense.textures_unseen import UNSEEN_FAMILIES, unseen_texture
 
 TEXTURE_SIZE = 256
 
@@ -44,6 +45,7 @@ TEXTURE_FAMILIES: tuple[TextureFamily, ...] = (
     "gradient",
     "checker",
 )
+HARD_FAMILIES: tuple[TextureFamily, ...] = ("graffiti", "stripes", "checker", "plaid", "polka_dots")
 _WORDS = ("NO PARKING", "EXIT", "OPEN 24H", "FRESH", "AREA 51", "SALE", "LOBBY", "B2", "CAUTION")
 _SUPERSAMPLE = 2
 
@@ -134,7 +136,7 @@ def photo_crop(photo: Path, rng: np.random.Generator) -> np.ndarray:
     return np.asarray(resized, dtype=np.float64) / 255.0
 
 
-def benign_texture(family: TextureFamily, seed: int, photos: list[Path]) -> np.ndarray:
+def benign_texture(family: str, seed: int, photos: list[Path]) -> np.ndarray:
     """One `(256, 256, 3)` float texture in `[0, 1]`; `photos` feeds the `photo_crop` family.
 
     `photos` must come from the same split as the scene, so test textures never reuse
@@ -154,3 +156,21 @@ def benign_texture(family: TextureFamily, seed: int, photos: list[Path]) -> np.n
         raise ValueError(f"unknown texture family {family!r}; choose one of {TEXTURE_FAMILIES}")
 
     return np.clip(texture, 0.0, 1.0).astype(np.float32)
+
+
+def family_of(texture_id: str) -> str:
+    """Family name inside a texture id like `dust2_fni:graffiti:<view>:0`."""
+    return texture_id.split(":")[1]
+
+
+def is_unseen_family(family: str) -> bool:
+    """True for the test-only families no fit split may contain."""
+    return family in UNSEEN_FAMILIES
+
+
+def any_texture(family: str, seed: int, photos: list[Path]) -> np.ndarray:
+    """A seen (fit and test) or unseen (test-only) benign texture."""
+    if is_unseen_family(family):
+        return unseen_texture(family, seed, photos)
+
+    return benign_texture(family, seed, photos)

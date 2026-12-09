@@ -260,7 +260,9 @@ def _write_repo(root: Path, plant_leaks: bool) -> None:
 
 
 def _cli(root: Path, *args: str) -> int:
-    common = ["--root", str(root)]
+    common = ["--root", str(root), "--pin-manifest", "none"]
+    if args[0] == "audit":
+        common += ["--cache-dir", str(root / "cache")]
     if args[0] == "split":
         common += ["--runs-dir", str(root / "runs"), "--v1-dataset", "datasets/v1"]
         common += ["--apricot-dir", str(root / "none"), "--recorded-dir", str(root / "none")]
