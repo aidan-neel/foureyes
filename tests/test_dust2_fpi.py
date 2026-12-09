@@ -58,6 +58,17 @@ def test_region_fpi_loss_ignores_off_patch_anchors_and_rewards_on_patch_target()
     assert fpi_failure_scores(low_on, boxes, mask, 0).item() > 0.85
 
 
+def test_fpi_failure_scores_are_detached_when_the_mask_carries_grad() -> None:
+    boxes = _boxes([(10.0, 30.0)])
+    mask = _mask_left_half().requires_grad_(True)
+    probs = torch.tensor([[[0.5, 0.0]]], requires_grad=True)
+
+    scores = fpi_failure_scores(probs, boxes, mask, 0)
+
+    assert not scores.requires_grad
+    assert scores.numpy().shape == (1,)
+
+
 def test_region_fpi_loss_penalizes_rival_class_winning_the_anchor() -> None:
     boxes = _boxes([(10.0, 30.0)])
     mask = _mask_left_half()

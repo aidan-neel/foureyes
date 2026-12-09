@@ -96,7 +96,7 @@ def fpi_failure_scores(
     class_probs: torch.Tensor, boxes: torch.Tensor, masks: torch.Tensor, target_class_id: int
 ) -> torch.Tensor:
     """Per-image `1 - max on-patch target probability` `(B,)`: no hallucination yet."""
-    weights = region_weights(boxes, masks)
+    weights = region_weights(boxes, masks.detach())
     on_patch = class_probs[:, :, target_class_id].detach() * weights
 
     return 1.0 - on_patch.amax(dim=1)
