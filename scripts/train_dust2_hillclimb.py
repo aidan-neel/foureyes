@@ -26,16 +26,26 @@ def main() -> int:
     parser.add_argument(
         "--models",
         nargs="+",
-        default=["yolo11n.pt", "yolov8n.pt", "yolo11s.pt", "yolov8s.pt"],
+        default=[
+            "yolo11n.pt",
+            "yolov8n.pt",
+            "yolo11s.pt",
+            "yolov8s.pt",
+            "yolov8m.pt",
+            "yolo11l.pt",
+        ],
     )
-    parser.add_argument("--steps", type=int, default=1200)
+    parser.add_argument("--steps", type=int, default=600)
+    parser.add_argument("--raw-refine-steps", type=int, default=600)
+    parser.add_argument("--raw-refine-lr", type=float, default=0.025)
     parser.add_argument("--batch-size", type=int, default=12)
-    parser.add_argument("--lr", type=float, default=0.14)
-    parser.add_argument("--tv-weight", type=float, default=0.35)
-    parser.add_argument("--nps-weight", type=float, default=0.12)
-    parser.add_argument("--gamut-weight", type=float, default=0.20)
-    parser.add_argument("--lse-beta", type=float, default=6.0)
-    parser.add_argument("--topk", type=int, default=64)
+    parser.add_argument("--lr", type=float, default=0.08)
+    parser.add_argument("--weight-decay", type=float, default=0.015)
+    parser.add_argument("--tv-weight", type=float, default=0.16)
+    parser.add_argument("--nps-weight", type=float, default=0.04)
+    parser.add_argument("--gamut-weight", type=float, default=0.08)
+    parser.add_argument("--lse-beta", type=float, default=8.0)
+    parser.add_argument("--topk", type=int, default=32)
     parser.add_argument("--worst-model-weight", type=float, default=0.0)
     parser.add_argument("--patch-resolution", type=int, default=256)
     parser.add_argument("--spp", type=int, default=16)
@@ -66,10 +76,13 @@ def main() -> int:
         name=args.name,
         models=tuple(args.models),
         steps=args.steps,
+        raw_refine_steps=args.raw_refine_steps,
+        raw_refine_lr=args.raw_refine_lr,
         batch_size=args.batch_size,
         patch_resolution=args.patch_resolution,
         init_patch_path=args.init_patch,
         lr=args.lr,
+        weight_decay=args.weight_decay,
         tv_weight=args.tv_weight,
         nps_weight=args.nps_weight,
         gamut_weight=args.gamut_weight,
