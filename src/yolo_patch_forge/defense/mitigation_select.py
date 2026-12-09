@@ -77,6 +77,9 @@ def selection_records(val: Sequence[SampleRecord]) -> list[SampleRecord]:
     v1_render = [r for r in val if r.view_id is None and not r.sample_id.startswith("synth_")]
     chosen |= {r.sample_id for r in v1_render}
     chosen |= {r.sample_id for r in val if r.kind == "clean" or (r.label == 0 and r.surface)}
+    missing = sorted(chosen - by_id.keys())
+    if missing:
+        raise ValueError(f"val is missing reference samples {missing[:5]}; rebuild the val suite")
 
     return [by_id[sample_id] for sample_id in sorted(chosen)]
 

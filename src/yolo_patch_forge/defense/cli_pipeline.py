@@ -149,7 +149,11 @@ def run_mitigation_val_command(args: argparse.Namespace, settings: ForgeSettings
         args.defense_dir,
     )
     ranked = sorted(result.recipes, key=lambda r: -r.objective)
-    print("\n".join(f"{r.objective:+.3f} {r.recipe.label()}" for r in ranked[:15]))
+    for oracle in (False, True):
+        print("oracle (ground-truth masks):" if oracle else "selectable:")
+        rows = [r for r in ranked if r.recipe.oracle == oracle][:10]
+        print("\n".join(f"  {r.objective:+.3f} {r.recipe.label()}" for r in rows))
+
     print(f"best: {result.best.recipe.label()}")
 
 

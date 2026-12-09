@@ -141,7 +141,7 @@ def val_report(records: Sequence[SampleRecord], results: Sequence[SampleResult])
         buckets[domain_of(record)].append((record, result))
         if record.label == 1 and record.surface:
             buckets[f"{record.surface}:{record.attack_mode}"].append((record, result))
-        if record.texture_id:
+        if record.label == 0 and record.texture_id:
             families[f"{domain_of(record)}:{family_of(record.texture_id)}"].append(result.score)
 
     groups = {name: _group(bucket, thresholds) for name, bucket in sorted(buckets.items())}
@@ -159,14 +159,18 @@ def val_report(records: Sequence[SampleRecord], results: Sequence[SampleResult])
     )
 
 
+def _cell(value: float | None) -> str:
+    return "  -  " if value is None else f"{value:.3f}"
+
+
 def report_lines(report: ValReport) -> list[str]:
     """Compact one-line-per-group text of a val report, for logs."""
     lines = [f"selection {report.selection:.4f}"]
     for name, g in report.groups.items():
         lines.append(
-            f"{name:>14}: pos {g.positives:5d} neg {g.negatives:5d} AUROC {g.auroc or 0:.3f} "
-            f"TPR@1 {g.tpr_at_1 or 0:.3f} TPR@5 {g.tpr_at_5 or 0:.3f} FPR@5 {g.fpr_at_5 or 0:.3f} "
-            f"IoU {g.mean_iou or 0:.3f}"
+            f"{name:>18}: pos {g.positives:5d} neg {g.negatives:5d} AUROC {_cell(g.auroc)} "
+            f"TPR@1 {_cell(g.tpr_at_1)} TPR@5 {_cell(g.tpr_at_5)} FPR@5 {_cell(g.fpr_at_5)} "
+            f"IoU {_cell(g.mean_iou)}"
         )
 
     return lines
