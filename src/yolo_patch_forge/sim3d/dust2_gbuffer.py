@@ -12,6 +12,7 @@ allowing batched GPU patch optimization 35x faster than per-step PRB path tracin
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import time
@@ -45,6 +46,17 @@ DEFAULT_TRAIN_VIEWPOINTS: tuple[tuple[float, float, float, float, float], ...] =
     (5.0, 10.0, 4.0, 2.4, 5400.0),
 )
 
+# Extended 12-viewpoint bank (all 12 strictly disjoint from frozen eval ((3.3,-14,4), (4.1,18,7))).
+EXTENDED_TRAIN_VIEWPOINTS: tuple[tuple[float, float, float, float, float], ...] = (
+    *DEFAULT_TRAIN_VIEWPOINTS,
+    (2.8, -18.0, 5.0, 2.7, 5500.0),
+    (3.1, 14.0, 3.0, 2.6, 5200.0),
+    (3.6, 22.0, 8.0, 2.7, 5600.0),
+    (3.9, -10.0, 6.0, 2.5, 5300.0),
+    (4.3, 12.0, 5.0, 2.6, 5400.0),
+    (4.6, 24.0, 10.0, 2.4, 5100.0),
+)
+
 
 @dataclass(frozen=True)
 class Dust2GBufferView:
@@ -66,14 +78,14 @@ class Dust2GBufferView:
 class Dust2GBufferEoT:
     """Differentiable GPU EoT controls applied on top of baked 3D Dust II G-buffers."""
 
-    uv_shift_max: float = 0.025
-    uv_scale_jitter: float = 0.04
+    uv_shift_max: float = 0.012
+    uv_scale_jitter: float = 0.03
     irrad_gain_range: tuple[float, float] = (0.78, 1.25)
     bg_gain_range: tuple[float, float] = (0.85, 1.18)
-    color_gain_jitter: float = 0.08
-    hflip_prob: float = 0.5
-    scale_crop_range: tuple[float, float] = (0.86, 1.0)
-    sensor_noise_std: float = 0.012
+    color_gain_jitter: float = 0.07
+    hflip_prob: float = 0.0
+    scale_crop_range: tuple[float, float] = (0.88, 1.0)
+    sensor_noise_std: float = 0.008
     deterministic: bool = False
 
 
@@ -229,6 +241,12 @@ def bake_dust2_gbuffer_bank(
                         f"{elapsed:.1f}s)",
                         flush=True,
                     )
+
+    if sim is not None:
+        del sim
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     return views
 

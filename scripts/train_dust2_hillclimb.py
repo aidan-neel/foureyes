@@ -13,6 +13,7 @@ from yolo_patch_forge.attacks.dust2_gbuffer_trainer import (
 from yolo_patch_forge.config import ForgeSettings
 from yolo_patch_forge.sim3d.dust2_gbuffer import (
     DEFAULT_TRAIN_VIEWPOINTS,
+    EXTENDED_TRAIN_VIEWPOINTS,
     Dust2GBufferEoT,
     bake_dust2_gbuffer_bank,
 )
@@ -51,9 +52,12 @@ def main() -> int:
     parser.add_argument("--spp", type=int, default=16)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--init-patch", type=str, default=None)
-    parser.add_argument("--scale-crop-min", type=float, default=0.86)
-    parser.add_argument("--uv-shift", type=float, default=0.025)
-    parser.add_argument("--sensor-noise", type=float, default=0.012)
+    parser.add_argument("--scale-crop-min", type=float, default=0.88)
+    parser.add_argument("--uv-shift", type=float, default=0.012)
+    parser.add_argument("--sensor-noise", type=float, default=0.008)
+    parser.add_argument("--hflip-prob", type=float, default=0.0)
+    parser.add_argument("--extended-views", action="store_true")
+    parser.add_argument("--no-adaptive-agents", action="store_true")
     parser.add_argument("--log-every", type=int, default=100)
     args = parser.parse_args()
 
@@ -61,14 +65,16 @@ def main() -> int:
         raise ValueError("yolo11m.pt is strictly held out for unseen transfer evaluation!")
 
     settings = ForgeSettings()
+    vps = EXTENDED_TRAIN_VIEWPOINTS if args.extended_views else DEFAULT_TRAIN_VIEWPOINTS
     views = bake_dust2_gbuffer_bank(
         args.cache_dir,
-        viewpoints=DEFAULT_TRAIN_VIEWPOINTS,
+        viewpoints=vps,
         spp=args.spp,
         device=settings.device,
     )
     eot = Dust2GBufferEoT(
         uv_shift_max=args.uv_shift,
+        hflip_prob=args.hflip_prob,
         scale_crop_range=(args.scale_crop_min, 1.0),
         sensor_noise_std=args.sensor_noise,
     )
@@ -88,6 +94,7 @@ def main() -> int:
         gamut_weight=args.gamut_weight,
         lse_beta=args.lse_beta,
         topk_anchors=args.topk,
+        adaptive_agent_sampling=not args.no_adaptive_agents,
         worst_model_weight=args.worst_model_weight,
         seed=args.seed,
         eot=eot,
