@@ -12,15 +12,13 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.patches import Rectangle
 
-from yolo_patch_forge.defense.calibrate import FrozenCalibration
-from yolo_patch_forge.defense.mitigate import defend_batch, suppress_inside
-from yolo_patch_forge.defense.mitigation_eval import YoloBank
-from yolo_patch_forge.defense.mitigation_select import GATE_FPR
+from yolo_patch_forge.defense.calibrate import FrozenCalibration, frozen_detector
+from yolo_patch_forge.defense.mitigate import defend_batch, detector_outputs
+from yolo_patch_forge.defense.mitigation_eval import YoloBank, final_detections
 from yolo_patch_forge.defense.records import DEFENSE_DIR, Suite, load_sample, read_index
-from yolo_patch_forge.defense.scoring import Detector
 from yolo_patch_forge.models.yolo_adapter import Detection
 
-FIGURE_SUITES: tuple[Suite, ...] = ("dust2_fni", "dust2_fpi", "test_id", "apricot")
+FIGURE_SUITES: tuple[Suite, ...] = ("dust2_fni", "dust2_fpi", "dust2_fresh", "test_id", "apricot")
 PER_SUITE = 3
 FIGURE_MODEL = "yolo11n.pt"
 _CONF = 0.25
@@ -50,13 +48,19 @@ def _draw(axis: Axes, image: np.ndarray, detections: list[Detection], title: str
 
 
 def draw_figures(
-    frozen: FrozenCalibration, root: Path, cache_dir: Path, weights_dir: Path, device: str
+    frozen: FrozenCalibration,
+    root: Path,
+    cache_dir: Path,
+    weights_dir: Path,
+    device: str,
+    defense_dir: Path = DEFENSE_DIR,
 ) -> list[Path]:
-    """One PNG per suite: the first positives by sample id, with mask and detections."""
+    """One PNG per suite: evenly spaced positives by sample id, with mask and detections."""
     primary = frozen.detectors[frozen.primary_detector]
-    detector = Detector(frozen.primary_detector, device, root / next(iter(frozen.checkpoints)))
+    recipe = frozen.mitigation
+    detector = frozen_detector(frozen, root, device)
     yolo = YoloBank((FIGURE_MODEL,), weights_dir, device)
-    out_dir = DEFENSE_DIR / "figures"
+    out_dir = defense_dir / "figures"
     out_dir.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
     for suite in FIGURE_SUITES:
@@ -64,14 +68,15 @@ def draw_figures(
         picks = positives[:: max(1, len(positives) // PER_SUITE)][:PER_SUITE]
         samples = [load_sample(record, cache_dir) for record in picks]
         images = [sample.image for sample in samples]
-        defended = defend_batch(
-            detector, images, primary.threshold(GATE_FPR), primary.pixel_rule, frozen.mitigation
-        )
+        scores, raw = detector_outputs(detector, images, primary.pixel_rule)
+        hits = [score >= primary.threshold(recipe.gate_fpr) for score in scores]
+        defended = defend_batch(images, hits, list(raw), recipe)
         before = yolo.detect(FIGURE_MODEL, images)
         after = yolo.detect(FIGURE_MODEL, defended.filled)
         figure, axes = plt.subplots(len(samples), 3, figsize=(9, 3 * len(samples)), squeeze=False)
         for row, sample in enumerate(samples):
-            kept = suppress_inside(after[row], defended.masks[row])
+            flagged, mask = defended.flagged[row], defended.masks[row]
+            kept = final_detections(after[row], recipe, flagged, mask)
             overlay = sample.image.copy()
             overlay[defended.masks[row]] = (
                 0.5 * overlay[defended.masks[row]] + [127, 0, 0]

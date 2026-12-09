@@ -44,7 +44,7 @@ def test_calibrate_refuses_once_a_test_report_exists(tmp_path: Path) -> None:
     report_path("dust2_fni", tmp_path).write_text("{}")
 
     with pytest.raises(PermissionError, match="re-freezing"):
-        calibrate(tmp_path, tmp_path, tmp_path, "cpu", defense_dir=tmp_path)
+        calibrate(tmp_path, tmp_path, tmp_path, tmp_path, "cpu", defense_dir=tmp_path)
 
 
 def test_evaluate_refuses_a_suite_that_was_already_scored(tmp_path: Path) -> None:

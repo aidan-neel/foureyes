@@ -1,8 +1,10 @@
 """Score each test suite exactly once with the frozen operating points.
 
-A suite's report is `runs/defense/test_report_<suite>.json`; if it exists the suite was already
-scored and is refused. APRICOT has no negatives of its own, so its AUROC and FPR use the
-reserved clean COCO pool's scores, which is why `coco_reserved` is scored first.
+A suite's report is `<defense dir>/test_report_<suite>.json`; if it exists the suite was
+already scored and is refused. APRICOT has no negatives of its own, so its AUROC and FPR use the
+reserved clean COCO pool's scores, which is why `coco_reserved` is scored first. Benign
+composites from the test-only families never count as the suite's main negatives (that keeps
+the v1 suites' numbers comparable); they are reported as their own subset.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from yolo_patch_forge.defense.calibrate import (
     TARGET_FPRS,
     FrozenCalibration,
     FrozenDetector,
+    frozen_detector,
     git_state,
     load_frozen,
 )
@@ -32,12 +35,14 @@ from yolo_patch_forge.defense.records import (
     read_index,
 )
 from yolo_patch_forge.defense.scoring import DETECTOR_NAMES, Detector, SampleScore, score_records
+from yolo_patch_forge.defense.textures import family_of, is_unseen_family
 
 EVAL_ORDER: tuple[Suite, ...] = (
     "coco_reserved",
     "test_id",
     "dust2_fni",
     "dust2_fpi",
+    "dust2_fresh",
     "apricot",
     "apricot_tainted",
 )
@@ -52,6 +57,16 @@ class GroupRate(BaseModel):
 
     count: int
     flagged_rate: float
+
+
+class SubsetMetrics(BaseModel):
+    """AUROC and rates at the frozen thresholds on one slice of a suite."""
+
+    positives: int
+    negatives: int
+    auroc: float | None
+    tpr: dict[str, float | None]
+    fpr: dict[str, float | None]
 
 
 class DetectorSuiteMetrics(BaseModel):
@@ -69,6 +84,7 @@ class DetectorSuiteMetrics(BaseModel):
     mean_mask_area_negatives: float | None
     shortcut_auroc_benign_vs_clean: float | None
     groups: dict[str, GroupRate]
+    subsets: dict[str, SubsetMetrics] = {}
 
 
 class SuiteReport(BaseModel):
@@ -100,11 +116,15 @@ def _groups(
     buckets: dict[str, list[float]] = defaultdict(list)
     for score in scores:
         record = records[score.sample_id]
+        if score.label == 1 and record.surface:
+            buckets[f"surface:{record.surface}:{record.attack_mode}"].append(score.score)
         if score.label == 1:
             buckets[f"mode:{record.attack_mode}"].append(score.score)
             buckets[f"patch:{record.patch_key}"].append(score.score)
+        elif record.texture_id and is_unseen_family(family_of(record.texture_id)):
+            buckets[f"benign_unseen:{family_of(record.texture_id)}"].append(score.score)
         elif record.texture_id:
-            buckets[f"benign_family:{record.texture_id.split(':')[1]}"].append(score.score)
+            buckets[f"benign_family:{family_of(record.texture_id)}"].append(score.score)
         else:
             buckets[f"negative:{score.kind}"].append(score.score)
 
@@ -112,6 +132,54 @@ def _groups(
         key: GroupRate(count=len(values), flagged_rate=rate_at_threshold(values, threshold) or 0.0)
         for key, values in sorted(buckets.items())
     }
+
+
+def unseen_benign(record: SampleRecord) -> bool:
+    """True for a benign composite from a test-only texture family."""
+    return bool(record.texture_id) and is_unseen_family(family_of(str(record.texture_id)))
+
+
+def _subset(
+    frozen: FrozenDetector, positives: Sequence[float], negatives: Sequence[float]
+) -> SubsetMetrics:
+    keys = [f"{fpr:.0%}" for fpr in TARGET_FPRS]
+    labels = [1] * len(positives) + [0] * len(negatives)
+
+    return SubsetMetrics(
+        positives=len(positives),
+        negatives=len(negatives),
+        auroc=auroc([*positives, *negatives], labels),
+        tpr={
+            k: rate_at_threshold(positives, frozen.threshold(f))
+            for k, f in zip(keys, TARGET_FPRS, strict=True)
+        },
+        fpr={
+            k: rate_at_threshold(negatives, frozen.threshold(f))
+            for k, f in zip(keys, TARGET_FPRS, strict=True)
+        },
+    )
+
+
+def subsets(
+    frozen: FrozenDetector, scores: Sequence[SampleScore], records: dict[str, SampleRecord]
+) -> dict[str, SubsetMetrics]:
+    """Unseen-family negatives, seen-family benign negatives, and each Dust II surface."""
+    rows = [(records[s.sample_id], s) for s in scores]
+    positives = [s.score for r, s in rows if s.label == 1]
+    unseen = [s.score for r, s in rows if s.label == 0 and unseen_benign(r)]
+    seen = [s.score for r, s in rows if s.label == 0 and r.texture_id and not unseen_benign(r)]
+    found: dict[str, SubsetMetrics] = {}
+    if unseen:
+        found["unseen_benign"] = _subset(frozen, positives, unseen)
+    if seen:
+        found["seen_benign"] = _subset(frozen, positives, seen)
+    for surface in sorted({r.surface for r, _ in rows if r.surface}):
+        mine = [(r, s) for r, s in rows if r.surface == surface]
+        pos = [s.score for r, s in mine if s.label == 1]
+        neg = [s.score for r, s in mine if s.label == 0 and not unseen_benign(r)]
+        found[f"surface:{surface}"] = _subset(frozen, pos, neg)
+
+    return found
 
 
 def suite_metrics(
@@ -153,6 +221,7 @@ def suite_metrics(
         else None,
         shortcut_auroc_benign_vs_clean=shortcut,
         groups=_groups(records, scores, gate),
+        subsets=subsets(frozen, scores, records),
     )
 
 
@@ -185,15 +254,17 @@ def evaluate_suite(
     by_id = {record.sample_id: record for record in records}
     external = EXTERNAL_NEGATIVES.get(suite)
     external_scores = load_report(external, defense_dir).scores if external else {}
-    checkpoint = root / next(iter(frozen.checkpoints))
     metrics: list[DetectorSuiteMetrics] = []
     all_scores: dict[str, list[SampleScore]] = {}
     for name in DETECTOR_NAMES:
-        detector = Detector(name, device, checkpoint if name == "segnet" else None)
-        frozen_detector = frozen.detectors[name]
-        scores = score_records(detector, records, [frozen_detector.pixel_rule], cache_dir)
-        negatives = external_scores.get(name, []) or [s for s in scores if s.label == 0]
-        metrics.append(suite_metrics(frozen_detector, scores, negatives, external or suite, by_id))
+        detector = (
+            frozen_detector(frozen, root, device) if name == "segnet" else Detector(name, device)
+        )
+        calibrated = frozen.detectors[name]
+        scores = score_records(detector, records, [calibrated.pixel_rule], cache_dir)
+        own = [s for s in scores if s.label == 0 and not unseen_benign(by_id[s.sample_id])]
+        negatives = external_scores.get(name, []) or own
+        metrics.append(suite_metrics(calibrated, scores, negatives, external or suite, by_id))
         all_scores[name] = scores
         print(metrics[-1].model_dump_json(exclude={"groups"}), flush=True)
 

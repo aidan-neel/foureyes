@@ -15,11 +15,14 @@ from yolo_patch_forge.defense.mitigate import (
     DefendedBatch,
     MitigationRecipe,
     defend_batch,
+    detector_outputs,
     hallucinated,
+    mask_box,
     object_found,
+    rescue,
     suppress_inside,
 )
-from yolo_patch_forge.defense.records import SampleRecord
+from yolo_patch_forge.defense.records import DefenseSample, SampleRecord
 from yolo_patch_forge.defense.scoring import Detector, PixelRule, batches
 from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
 
@@ -86,6 +89,46 @@ def _rerun(yolo: YoloBank, defended: DefendedBatch) -> dict[str, dict[int, list[
     }
 
 
+def final_detections(
+    dets: list[Detection], recipe: MitigationRecipe, flagged: bool, mask: np.ndarray
+) -> list[Detection]:
+    """A flagged image's detections after suppression inside the mask and the rescue rule."""
+    if not flagged:
+        return dets
+
+    if recipe.suppress_inside:
+        dets = suppress_inside(dets, mask)
+
+    region = mask_box(mask)
+    if recipe.rescue_conf is not None and region is not None:
+        dets = rescue(dets, region, recipe.rescue_conf)
+
+    return dets
+
+
+def _gates(
+    chunk: Sequence[DefenseSample],
+    recipes: Sequence[MitigationRecipe],
+    detector: Detector,
+    thresholds: dict[float, float],
+    rule: PixelRule,
+) -> dict[tuple[bool, float], tuple[list[bool], list[np.ndarray]]]:
+    images = [sample.image for sample in chunk]
+    gates: dict[tuple[bool, float], tuple[list[bool], list[np.ndarray]]] = {}
+    if any(recipe.oracle for recipe in recipes):
+        truth = [sample.mask & bool(sample.label) for sample in chunk]
+        gates[(True, 0.0)] = ([bool(mask.any()) for mask in truth], truth)
+
+    if all(recipe.oracle for recipe in recipes):
+        return gates
+
+    scores, raw = detector_outputs(detector, images, rule)
+    for fpr in {recipe.gate_fpr for recipe in recipes if not recipe.oracle}:
+        gates[(False, fpr)] = ([score >= thresholds[fpr] for score in scores], list(raw))
+
+    return gates
+
+
 def collect_outcomes(
     records: Sequence[SampleRecord],
     cache_dir: Path,
@@ -95,29 +138,40 @@ def collect_outcomes(
     recipes: Sequence[MitigationRecipe],
     yolo: YoloBank,
 ) -> list[dict[str, SampleOutcome]]:
-    """Per recipe, every record's outcome. Undefended detections are shared across recipes.
+    """Per recipe, every record's outcome. Undefended detections are shared across recipes,
+    and recipes that differ only in their rescue rule share one fill and YOLO rerun.
 
-    `thresholds` maps each recipe's `gate_fpr` to the frozen image-score threshold.
+    `thresholds` maps each recipe's `gate_fpr` to the frozen image-score threshold; oracle
+    recipes use the ground-truth patch mask instead of the detector.
     """
     outcomes: list[dict[str, SampleOutcome]] = [{} for _ in recipes]
     for chunk in batches(records, cache_dir):
         images = [sample.image for sample in chunk]
         undefended = {name: yolo.detect(name, images) for name in yolo.models}
+        gates = _gates(chunk, recipes, detector, thresholds, rule)
+        reruns: dict[tuple, tuple[DefendedBatch, dict[str, dict[int, list[Detection]]]]] = {}
         for slot, recipe in enumerate(recipes):
-            threshold = thresholds[recipe.gate_fpr]
-            defended = defend_batch(detector, images, threshold, rule, recipe)
-            rerun = _rerun(yolo, defended)
-            for index, sample in enumerate(chunk):
-                after: dict[str, list[ScoredBox]] = {}
-                for name in yolo.models:
-                    dets = rerun[name].get(index, undefended[name][index])
-                    if recipe.suppress_inside and defended.flagged[index]:
-                        dets = suppress_inside(dets, defended.masks[index])
-                    after[name] = _boxes(dets)
+            gate = (recipe.oracle, 0.0 if recipe.oracle else recipe.gate_fpr)
+            key = (*gate, recipe.dilation_px, recipe.fill)
+            if key not in reruns:
+                hits, raw = gates[gate]
+                defended = defend_batch(images, hits, raw, recipe)
+                reruns[key] = (defended, _rerun(yolo, defended))
 
+            defended, rerun = reruns[key]
+            for index, sample in enumerate(chunk):
+                flagged, mask = defended.flagged[index], defended.masks[index]
+                after = {
+                    name: _boxes(
+                        final_detections(
+                            rerun[name].get(index, undefended[name][index]), recipe, flagged, mask
+                        )
+                    )
+                    for name in yolo.models
+                }
                 outcomes[slot][sample.record.sample_id] = SampleOutcome(
-                    flagged=defended.flagged[index],
-                    mask_area=float(defended.masks[index].mean()),
+                    flagged=flagged,
+                    mask_area=float(mask.mean()),
                     undefended={name: _boxes(undefended[name][index]) for name in yolo.models},
                     defended=after,
                 )

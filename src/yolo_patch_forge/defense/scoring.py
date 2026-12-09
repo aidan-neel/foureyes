@@ -11,7 +11,12 @@ import torch
 from pydantic import BaseModel
 
 from yolo_patch_forge.defense.detectors.baselines import BASELINES, BaselineName, peak_score
-from yolo_patch_forge.defense.detectors.segnet import load_segnet, topk_score
+from yolo_patch_forge.defense.detectors.segnet import (
+    SegnetInference,
+    load_segnet,
+    segnet_maps,
+    topk_score,
+)
 from yolo_patch_forge.defense.metrics import mask_iou
 from yolo_patch_forge.defense.records import DefenseSample, SampleRecord, load_sample
 
@@ -57,15 +62,22 @@ def pixel_grid(name: DetectorName) -> list[PixelRule]:
 class Detector:
     """A score-map function and its image score, ready on one device."""
 
-    def __init__(self, name: DetectorName, device: str, checkpoint: Path | None = None) -> None:
+    def __init__(
+        self,
+        name: DetectorName,
+        device: str,
+        checkpoint: Path | None = None,
+        inference: SegnetInference | None = None,
+    ) -> None:
         self.name = name
         self.device = device
         if name == "segnet":
             if checkpoint is None:
                 raise ValueError("the segnet detector needs a checkpoint path")
             model = load_segnet(checkpoint, device)
-            self._map: MapFn = lambda images: torch.sigmoid(model(images))
-            self._score: ScoreFn = topk_score
+            config = inference or SegnetInference(arch=model.arch)
+            self._map: MapFn = lambda images: segnet_maps(model, images, config.upscale)
+            self._score: ScoreFn = lambda maps: topk_score(maps, config.topk)
         else:
             baseline: BaselineName = name
             self._map = BASELINES[baseline]
