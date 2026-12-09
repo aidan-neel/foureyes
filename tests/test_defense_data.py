@@ -10,13 +10,7 @@ import pytest
 import torch
 from PIL import Image
 
-from yolo_patch_forge.defense.build_dust2 import (
-    FNI_BANKS,
-    FPI_BANK,
-    MASK_BOX_MARGIN,
-    fni_mask,
-    view_key,
-)
+from yolo_patch_forge.defense.banks import MASK_BOX_MARGIN, bank_named, fni_mask, view_key
 from yolo_patch_forge.defense.composite2d import composite_texture
 from yolo_patch_forge.defense.data import FitDataset
 from yolo_patch_forge.defense.postprocess import postprocess
@@ -141,6 +135,7 @@ def test_write_index_refuses_repeated_sample_ids(tmp_path: Path) -> None:
 
 def test_view_keys_differ_across_banks_that_share_file_stems() -> None:
     stem = "ct_sas_dust2_a_long_5cf76a7ffa23.pt"
-    keys = {view_key(path / stem) for path in (*FNI_BANKS.values(), FPI_BANK)}
+    banks = ("wrapped34", "chest", "poster")
+    keys = {view_key(bank_named(name).path / stem) for name in banks}
 
     assert len(keys) == 3

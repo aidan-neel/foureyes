@@ -26,6 +26,7 @@ from yolo_patch_forge.defense.coco_pool import (
 from yolo_patch_forge.defense.composite2d import composite_texture
 from yolo_patch_forge.defense.postprocess import postprocess, seed_for
 from yolo_patch_forge.defense.records import (
+    AttackMode,
     FitSplit,
     SampleRecord,
     Suite,
@@ -33,10 +34,11 @@ from yolo_patch_forge.defense.records import (
     save_rgb,
     suite_dir,
 )
-from yolo_patch_forge.defense.splits import V1_TO_SPLIT, SplitManifest
+from yolo_patch_forge.defense.splits import V1_TO_SPLIT, SplitManifest, patch_slug, target_class_id
 from yolo_patch_forge.defense.textures import TEXTURE_FAMILIES, benign_texture
 
 SYNTH_COUNTS: dict[FitSplit, tuple[int, int, int]] = {"train": (40, 480, 240), "val": (30, 120, 60)}
+SYNTH_ORIGINS = ("patch_forge_v1", "defense_fresh")
 V1_KEY_PREFIX = "datasets/patch_forge_v1"
 _V1_SUITES: dict[str, Suite] = {"train": "train", "val": "val", "test": "test_id"}
 
@@ -129,26 +131,38 @@ def build_v1_suite(
     return records
 
 
+class _SynthPatch(NamedTuple):
+    key: str
+    mode: AttackMode
+    target_class_id: int
+
+
 class _SynthJob(NamedTuple):
     sample_id: str
-    patch: PatchRecord | None
-    patch_key: str | None
+    patch: _SynthPatch | None
     benign_index: int | None
 
 
-def _synth_jobs(split: FitSplit, manifest: SplitManifest, root: Path) -> list[_SynthJob]:
+def _split_patches(split: FitSplit, manifest: SplitManifest) -> list[_SynthPatch]:
+    entries = [e for e in manifest.entries if e.split == split and e.kind == "patch"]
+
+    return [
+        _SynthPatch(entry.path, entry.family.split(":")[0], target_class_id(entry))
+        for entry in entries
+        if entry.origin in SYNTH_ORIGINS
+    ]
+
+
+def _synth_jobs(split: FitSplit, manifest: SplitManifest) -> list[_SynthJob]:
     per_patch, benign_count, clean_count = SYNTH_COUNTS[split]
-    v1 = {f"{V1_KEY_PREFIX}/{p.raw_path}": p for p in _v1_patches(root / V1_KEY_PREFIX).values()}
-    keys = [e.path for e in manifest.entries if e.split == split and e.origin == "patch_forge_v1"]
+    slugs = {entry.path: patch_slug(entry) for entry in manifest.entries}
     jobs = [
-        _SynthJob(f"synth_{split}_{Path(key).stem}_{i:03d}", v1[key], key, None)
-        for key in keys
+        _SynthJob(f"synth_{split}_{slugs[patch.key]}_{i:03d}", patch, None)
+        for patch in _split_patches(split, manifest)
         for i in range(per_patch)
     ]
-    jobs += [_SynthJob(f"synth_{split}_benign_{i:04d}", None, None, i) for i in range(benign_count)]
-    jobs += [
-        _SynthJob(f"synth_{split}_clean_{i:04d}", None, None, None) for i in range(clean_count)
-    ]
+    jobs += [_SynthJob(f"synth_{split}_benign_{i:04d}", None, i) for i in range(benign_count)]
+    jobs += [_SynthJob(f"synth_{split}_clean_{i:04d}", None, None) for i in range(clean_count)]
 
     return jobs
 
@@ -185,8 +199,8 @@ class _SynthRenderer:
         image_id = self.pool[int(rng.integers(len(self.pool)))]
         background, info = letterboxed(self.paths[image_id])
         bounds = _photo_bounds(info)
-        if job.patch is not None and job.patch_key is not None:
-            texture = _load_rgb(self.root / job.patch_key).astype(np.float32) / 255.0
+        if job.patch is not None:
+            texture = _load_rgb(self.root / job.patch.key).astype(np.float32) / 255.0
             on_object = job.patch.mode != "fpi"
             class_id = job.patch.target_class_id
             anchor = self._anchor(image_id, class_id, info, rng) if on_object else None
@@ -224,7 +238,7 @@ def build_synth_suite(
     renderer = _SynthRenderer(split, dataset, pool, root)
     folder = suite_dir(split, cache_dir)
     records: list[SampleRecord] = []
-    for job in _synth_jobs(split, manifest, root):
+    for job in _synth_jobs(split, manifest):
         image, mask, image_id, texture_id = renderer.render(job)
         image_path = f"images/{job.sample_id}.png"
         save_rgb(postprocess(image, seed_for(split, job.sample_id)), folder / image_path)
@@ -242,7 +256,7 @@ def build_synth_suite(
                 kind="patch" if patch else "benign" if mask is not None else "clean",
                 image_path=image_path,
                 mask_path=mask_path,
-                patch_key=job.patch_key,
+                patch_key=patch.key if patch else None,
                 texture_id=texture_id,
                 background_id=f"coco:{image_id}",
                 attack_mode=patch.mode if patch else None,

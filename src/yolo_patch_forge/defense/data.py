@@ -11,6 +11,7 @@ from torch.utils.data import Dataset
 
 from yolo_patch_forge.data.datasets import SceneDataset
 from yolo_patch_forge.defense.build_dust2 import build_dust2_suite
+from yolo_patch_forge.defense.build_dust2_fit import build_dust2_split
 from yolo_patch_forge.defense.build_external import build_apricot_suites, build_coco_reserved
 from yolo_patch_forge.defense.build_synth import build_synth_suite, build_v1_suite
 from yolo_patch_forge.defense.coco_pool import CocoPartition, build_partition, person_free
@@ -32,6 +33,7 @@ BUILD_ORDER: tuple[Suite, ...] = (
     "test_id",
     "dust2_fni",
     "dust2_fpi",
+    "dust2_fresh",
     "apricot",
     "coco_reserved",
 )
@@ -78,18 +80,24 @@ def _build_suite(
     device: str,
 ) -> dict[Suite, list[SampleRecord]]:
     v1_dir = root / V1_DATASET
+    paths = dataset.image_paths()
     if suite in ("train", "val"):
+        pool = partition.train_backgrounds if suite == "train" else partition.val_backgrounds
+        photos = [paths[i] for i in person_free(dataset, pool)]
         records = build_v1_suite(suite, v1_dir, manifest, cache_dir)
         records += build_synth_suite(suite, dataset, partition, manifest, root, cache_dir)
+        records += build_dust2_split(suite, manifest, root, photos, cache_dir, device)
         return {suite: records}
 
     if suite == "test_id":
         return {suite: build_v1_suite("test", v1_dir, manifest, cache_dir)}
 
+    test_photos = [paths[i] for i in person_free(dataset, partition.test_texture_photos)]
     if suite in ("dust2_fni", "dust2_fpi"):
-        paths = dataset.image_paths()
-        photos = [paths[i] for i in person_free(dataset, partition.test_texture_photos)]
-        return {suite: build_dust2_suite(suite, manifest, root, photos, cache_dir, device)}
+        return {suite: build_dust2_suite(suite, manifest, root, test_photos, cache_dir, device)}
+
+    if suite == "dust2_fresh":
+        return {suite: build_dust2_split(suite, manifest, root, test_photos, cache_dir, device)}
 
     if suite in ("apricot", "apricot_tainted"):
         return build_apricot_suites(apricot_dir, manifest, cache_dir)

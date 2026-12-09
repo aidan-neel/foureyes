@@ -87,6 +87,16 @@ def build_apricot_suites(
     return suites
 
 
+def coco_truth(dataset: SceneDataset, image_id: int) -> list[GroundTruthBox]:
+    """A COCO image's objects in the letterboxed frame every defense suite uses."""
+    _, info = letterboxed(dataset.image_paths()[image_id])
+
+    return [
+        GroundTruthBox(class_id=class_id, xyxy=letterbox_box(box, info))
+        for class_id, box in dataset.object_boxes(image_id)
+    ]
+
+
 def build_coco_reserved(
     dataset: SceneDataset, partition: CocoPartition, cache_dir: Path
 ) -> list[SampleRecord]:
