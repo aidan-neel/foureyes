@@ -22,6 +22,7 @@ from yolo_patch_forge.config import (
 from yolo_patch_forge.data.calibration import calibrate_from_recorded_sessions
 from yolo_patch_forge.data.datasets import SceneDataset
 from yolo_patch_forge.dataset_gen.cli_cmd import register_dataset_subcommand
+from yolo_patch_forge.defense.cli_cmd import register_defense_subcommand
 from yolo_patch_forge.eval.arena_charts import save_condition_dumbbell, save_pareto_frontier
 from yolo_patch_forge.eval.bench3d import (
     BenchRenderSample,
@@ -455,6 +456,7 @@ def build_parser() -> argparse.ArgumentParser:
     suite.add_argument("--seed", type=int, default=42)
     suite.set_defaults(handler=_run_suite)
     register_dataset_subcommand(commands)
+    register_defense_subcommand(commands)
 
     return parser
 
