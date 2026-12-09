@@ -18,6 +18,7 @@ from yolo_patch_forge.sim3d.dust2_gbuffer import (
     Dust2GBufferEoT,
     bake_dust2_gbuffer_bank,
 )
+from yolo_patch_forge.sim3d.dust2_poster_gbuffer import bake_poster_gbuffer_bank
 
 
 def main() -> int:
@@ -70,6 +71,13 @@ def main() -> int:
     parser.add_argument("--far-range-views", action="store_true")
     parser.add_argument("--no-adaptive-agents", action="store_true")
     parser.add_argument("--log-every", type=int, default=100)
+    parser.add_argument("--objective", choices=("fni", "fpi"), default="fni")
+    parser.add_argument("--target-class-id", type=int, default=0)
+    parser.add_argument("--physical-side-cm", type=float, default=34.0)
+    parser.add_argument("--fpi-topk", type=int, default=8)
+    parser.add_argument("--fpi-class-margin", type=float, default=0.1)
+    parser.add_argument("--core-models", type=int, default=2)
+    parser.add_argument("--aux-models-per-step", type=int, default=2)
     args = parser.parse_args()
 
     if "yolo11m.pt" in args.models:
@@ -82,12 +90,8 @@ def main() -> int:
         vps = EXTENDED_TRAIN_VIEWPOINTS
     else:
         vps = DEFAULT_TRAIN_VIEWPOINTS
-    views = bake_dust2_gbuffer_bank(
-        args.cache_dir,
-        viewpoints=vps,
-        spp=args.spp,
-        device=settings.device,
-    )
+    bake = bake_poster_gbuffer_bank if args.objective == "fpi" else bake_dust2_gbuffer_bank
+    views = bake(args.cache_dir, viewpoints=vps, spp=args.spp, device=settings.device)
     eot = Dust2GBufferEoT(
         uv_shift_max=args.uv_shift,
         hflip_prob=args.hflip_prob,
@@ -98,6 +102,13 @@ def main() -> int:
     )
     cfg = Dust2GBufferTrainConfig(
         name=args.name,
+        objective=args.objective,
+        target_class_id=args.target_class_id,
+        physical_side_cm=args.physical_side_cm,
+        fpi_topk=args.fpi_topk,
+        fpi_class_margin=args.fpi_class_margin,
+        core_models_count=args.core_models,
+        aux_models_per_step=args.aux_models_per_step,
         models=tuple(args.models),
         steps=args.steps,
         raw_refine_steps=args.raw_refine_steps,

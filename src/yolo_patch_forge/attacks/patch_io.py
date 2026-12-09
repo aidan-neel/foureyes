@@ -13,6 +13,7 @@ from yolo_patch_forge.config import PrinterConfig
 _MAX_PRINT_SIDE_PX = 4096
 _LETTER_W_IN = 8.5
 _LETTER_H_IN = 11.0
+_MAX_TILE_CM = 19.0
 
 
 def patch_to_image(patch_srgb: torch.Tensor) -> Image.Image:
@@ -126,15 +127,19 @@ def save_tiled_letter_pdf(
     dpi: int = 300,
     overlap_cm: float = 0.8,
 ) -> None:
-    """Save a 4-page 2×2 tiled US Letter (8.5×11") PDF at 300 DPI for a large T-shirt square.
+    """Save an N×N tiled US Letter (8.5×11") PDF at 300 DPI for a large square patch.
 
-    Each quadrant prints half the square plus an overlap glue tab, outer crop marks, alignment
-    labels (TL/TR/BL/BR), and a 10.0 cm physical scale verification bar on page 1.
+    N is the smallest grid whose tiles (plus overlap glue tabs) fit a Letter page at 100% scale:
+    2×2 for a 34 cm T-shirt square, 4×4 for a 61 cm (24") poster. Each page carries outer crop
+    marks and a row/column label; page 1 also carries a 10.0 cm scale verification bar.
     """
     page_w = round(_LETTER_W_IN * dpi)
     page_h = round(_LETTER_H_IN * dpi)
+    grid = 1
+    while side_cm / grid + 2.0 * overlap_cm > _MAX_TILE_CM:
+        grid += 1
     full_px = round(side_cm / 2.54 * dpi)
-    half_px = full_px // 2
+    cell_px = full_px / grid
     ov_px = round(overlap_cm / 2.54 * dpi)
     full_img = patch_to_image(patch_srgb).resize((full_px, full_px), Image.Resampling.LANCZOS)
 
@@ -142,16 +147,21 @@ def save_tiled_letter_pdf(
     muted = (95, 95, 95)
     gap = round(0.25 / 2.54 * dpi)
     arm = round(0.55 / 2.54 * dpi)
-
-    quadrants = (
-        ("PAGE 1/4 · TOP-LEFT (TL)", 0, 0, half_px + ov_px, half_px + ov_px),
-        ("PAGE 2/4 · TOP-RIGHT (TR)", half_px - ov_px, 0, full_px, half_px + ov_px),
-        ("PAGE 3/4 · BOTTOM-LEFT (BL)", 0, half_px - ov_px, half_px + ov_px, full_px),
-        ("PAGE 4/4 · BOTTOM-RIGHT (BR)", half_px - ov_px, half_px - ov_px, full_px, full_px),
-    )
+    total = grid * grid
+    tiles = [
+        (
+            f"PAGE {r * grid + c + 1}/{total} · ROW {r + 1} COL {c + 1}",
+            max(round(c * cell_px) - ov_px, 0),
+            max(round(r * cell_px) - ov_px, 0),
+            min(round((c + 1) * cell_px) + ov_px, full_px),
+            min(round((r + 1) * cell_px) + ov_px, full_px),
+        )
+        for r in range(grid)
+        for c in range(grid)
+    ]
 
     pages: list[Image.Image] = []
-    for idx, (label, x0, y0, x1, y1) in enumerate(quadrants):
+    for idx, (label, x0, y0, x1, y1) in enumerate(tiles):
         tile = full_img.crop((x0, y0, x1, y1))
         tw, th = tile.size
         page = Image.new("RGB", (page_w, page_h), (255, 255, 255))
@@ -173,7 +183,7 @@ def save_tiled_letter_pdf(
 
         draw.text(
             (left, round(0.32 * dpi)),
-            f"{label} · {side_cm:.0f} × {side_cm:.0f} CM T-SHIRT SQUARE",
+            f"{label} · {side_cm:.0f} × {side_cm:.0f} CM SQUARE PATCH",
             fill=ink,
         )
         draw.text(

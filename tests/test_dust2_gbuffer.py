@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import torch
 
-from yolo_patch_forge.attacks.dust2_gbuffer_trainer import compute_all_anchor_fni_loss
+from yolo_patch_forge.attacks.gbuffer_objectives import compute_all_anchor_fni_loss
 from yolo_patch_forge.config import PrinterConfig
 from yolo_patch_forge.sim3d.dust2_gbuffer import (
     Dust2GBufferEoT,

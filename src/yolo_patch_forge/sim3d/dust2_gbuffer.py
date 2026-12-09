@@ -76,11 +76,12 @@ class Dust2GBufferView:
     uv_grid: torch.Tensor  # (H, W, 2) float16 in [-1, 1] for F.grid_sample
     char_box: BoxXYXY
     patch_box: BoxXYXY
-    agent_id: Dust2CharacterType
+    agent_id: str
     callout: Dust2WorldSceneType
     distance_m: float
     azimuth_deg: float
     elevation_deg: float
+    mask: torch.Tensor | None = None  # (1, H, W) float16 patch-visibility mask (FPI only)
 
 
 @dataclass(frozen=True)
@@ -333,6 +334,25 @@ def composite_gbuffer_batch(
     rng: torch.Generator | None = None,
 ) -> torch.Tensor:
     """Composite a `(1, 3, R, R)` patch onto a batch `(B, 3, H, W)` of 3D Dust II G-buffers."""
+    frames, _ = composite_gbuffer_batch_masked(
+        patch_srgb, l_black, e_irrad, uv_grid, None, printer, eot, rng
+    )
+
+    return frames
+
+
+def composite_gbuffer_batch_masked(
+    patch_srgb: torch.Tensor,
+    l_black: torch.Tensor,
+    e_irrad: torch.Tensor,
+    uv_grid: torch.Tensor,
+    mask: torch.Tensor | None,
+    printer: PrinterConfig,
+    eot: Dust2GBufferEoT,
+    rng: torch.Generator | None = None,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """Composite like `composite_gbuffer_batch` and carry a `(B, 1, H, W)` patch mask through
+    the same geometric EoT so region-constrained losses stay aligned with the frames."""
     batch = l_black.shape[0]
     device = patch_srgb.device
 
@@ -366,18 +386,24 @@ def composite_gbuffer_batch(
     )
     radiance = (black + sampled * irrad).clamp_min(0.0)
     frames = cinema_aces_srgb(radiance)
+    mask_dev = None if mask is None else mask.to(device=device, dtype=torch.float32)
 
-    if not eot.deterministic:
-        if eot.hflip_prob > 0.0:
-            flip_mask = torch.rand((batch,), generator=rng) < eot.hflip_prob
-            if flip_mask.any():
-                frames = torch.where(
-                    flip_mask.view(batch, 1, 1, 1).to(device), torch.flip(frames, dims=(3,)), frames
-                )
-        frames = _random_scale_jitter_batch(frames, eot.scale_crop_range, eot.scale_out_range, rng)
-        frames = _random_far_blur_batch(frames, eot.far_blur_sigma_max, rng)
-        if eot.sensor_noise_std > 0.0:
-            noise = torch.randn(frames.shape, generator=rng).to(device) * eot.sensor_noise_std
-            frames = (frames + noise).clamp(0.0, 1.0)
+    if eot.deterministic:
+        return frames, mask_dev
 
-    return frames
+    stacked = frames if mask_dev is None else torch.cat((frames, mask_dev), dim=1)
+    if eot.hflip_prob > 0.0:
+        flip_mask = torch.rand((batch,), generator=rng) < eot.hflip_prob
+        if flip_mask.any():
+            stacked = torch.where(
+                flip_mask.view(batch, 1, 1, 1).to(device), torch.flip(stacked, dims=(3,)), stacked
+            )
+    stacked = _random_scale_jitter_batch(stacked, eot.scale_crop_range, eot.scale_out_range, rng)
+    frames = stacked[:, :3]
+    mask_dev = None if mask_dev is None else stacked[:, 3:]
+    frames = _random_far_blur_batch(frames, eot.far_blur_sigma_max, rng)
+    if eot.sensor_noise_std > 0.0:
+        noise = torch.randn(frames.shape, generator=rng).to(device) * eot.sensor_noise_std
+        frames = (frames + noise).clamp(0.0, 1.0)
+
+    return frames, mask_dev

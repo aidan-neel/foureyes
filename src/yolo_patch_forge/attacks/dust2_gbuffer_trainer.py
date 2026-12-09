@@ -7,11 +7,18 @@ import math
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
+from yolo_patch_forge.attacks.gbuffer_objectives import (
+    compute_all_anchor_fni_loss,
+    compute_region_fpi_loss,
+    fni_failure_scores,
+    fpi_failure_scores,
+)
 from yolo_patch_forge.attacks.losses import compute_nps_loss, compute_tv_loss
 from yolo_patch_forge.attacks.patch_io import (
     load_patch_tensor,
@@ -21,7 +28,6 @@ from yolo_patch_forge.attacks.patch_io import (
 )
 from yolo_patch_forge.attacks.pyramid import PatchParameterization, init_patch
 from yolo_patch_forge.config import (
-    Dust2CharacterType,
     ForgeSettings,
     InitMode,
     ParamStyle,
@@ -31,16 +37,20 @@ from yolo_patch_forge.models.yolo_adapter import YOLOEnsemble
 from yolo_patch_forge.sim3d.dust2_gbuffer import (
     Dust2GBufferEoT,
     Dust2GBufferView,
-    composite_gbuffer_batch,
+    composite_gbuffer_batch_masked,
 )
 from yolo_patch_forge.sim3d.epson_matte import compute_epson_gamut_loss, epson_soft_proof_srgb
 
 
 @dataclass(frozen=True)
 class Dust2GBufferTrainConfig:
-    """Configuration for batched 3D G-buffer Dust II Person-FNI optimization."""
+    """Batched 3D G-buffer Dust II optimization config for FNI (hide) or FPI (hallucinate)."""
 
     name: str = "dust2_fni_gbuffer"
+    objective: Literal["fni", "fpi"] = "fni"
+    physical_side_cm: float = 34.0
+    fpi_topk: int = 8
+    fpi_class_margin: float = 0.1
     models: tuple[str, ...] = (
         "yolo11n.pt",
         "yolov8n.pt",
@@ -85,35 +95,6 @@ class Dust2GBufferTrainConfig:
     eot: Dust2GBufferEoT = Dust2GBufferEoT()
 
 
-def compute_all_anchor_fni_loss(
-    class_probs: torch.Tensor,
-    target_class_id: int = 0,
-    *,
-    lse_beta: float = 8.0,
-    topk: int = 32,
-    fni_margin: float = 0.0,
-    decoy_class_id: int | None = None,
-    decoy_weight: float = 0.0,
-) -> torch.Tensor:
-    """Top-K focused all-anchor Person-FNI loss `(B, N, C) -> scalar` with margin & decoy."""
-    probs = class_probs[:, :, target_class_id].clamp(0.0, 0.9999)
-    k = min(topk, probs.shape[1])
-    top_p = probs.topk(k, dim=1).values
-    eff_p = F.relu(top_p - fni_margin) / (1.0 - fni_margin) if fni_margin > 0.0 else top_p
-    bce = -torch.log((1.0 - eff_p).clamp_min(1e-4))
-    hard_max = bce[:, 0]
-    soft_max = (torch.logsumexp(lse_beta * bce, dim=1) - math.log(float(k))) / lse_beta
-    topk_mean = bce.mean(dim=1)
-    suppression = (0.45 * hard_max + 0.35 * soft_max + 0.20 * topk_mean).mean()
-
-    if decoy_class_id is not None and decoy_weight > 0.0:
-        decoy_peak = class_probs[:, :, decoy_class_id].clamp(0.0, 1.0).amax(dim=1)
-        decoy_loss = -torch.log(decoy_peak.clamp_min(1e-4)).mean()
-        return suppression + decoy_weight * decoy_loss
-
-    return suppression
-
-
 def _cosine_lr(step: int, total: int, peak: float, warmup: int, min_ratio: float) -> float:
     if step < warmup:
         return peak * float(step + 1) / float(max(warmup, 1))
@@ -123,7 +104,7 @@ def _cosine_lr(step: int, total: int, peak: float, warmup: int, min_ratio: float
 
 
 def _sample_hard_and_stratified(
-    by_agent: dict[Dust2CharacterType, list[int]],
+    by_agent: dict[str, list[int]],
     batch_size: int,
     rng: np.random.Generator,
     view_peak_ema: np.ndarray,
@@ -148,14 +129,49 @@ def _sample_hard_and_stratified(
     return picked
 
 
-def _stack_batch(
-    views: list[Dust2GBufferView], indices: list[int]
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+GBufferBatch = tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]
+
+
+def _stack_batch(views: list[Dust2GBufferView], indices: list[int]) -> GBufferBatch:
     l_black = torch.stack([views[i].l_black for i in indices], dim=0)
     e_irrad = torch.stack([views[i].e_irrad for i in indices], dim=0)
     uv_grid = torch.stack([views[i].uv_grid for i in indices], dim=0)
+    view_masks = [m for i in indices if (m := views[i].mask) is not None]
+    masks = torch.stack(view_masks, dim=0) if len(view_masks) == len(indices) else None
 
-    return l_black, e_irrad, uv_grid
+    return l_black, e_irrad, uv_grid, masks
+
+
+def _objective_terms(
+    probs: torch.Tensor,
+    boxes: torch.Tensor,
+    masks: torch.Tensor | None,
+    cfg: Dust2GBufferTrainConfig,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return `(loss, per-image failure score)` for the configured attack objective."""
+    if cfg.objective == "fpi":
+        if masks is None:
+            raise ValueError("FPI objective needs G-buffer views baked with patch masks")
+        loss = compute_region_fpi_loss(
+            probs,
+            boxes,
+            masks,
+            cfg.target_class_id,
+            topk=cfg.fpi_topk,
+            class_margin=cfg.fpi_class_margin,
+        )
+        return loss, fpi_failure_scores(probs, boxes, masks, cfg.target_class_id)
+
+    loss = compute_all_anchor_fni_loss(
+        probs,
+        cfg.target_class_id,
+        lse_beta=cfg.lse_beta,
+        topk=cfg.topk_anchors,
+        fni_margin=cfg.fni_margin,
+        decoy_class_id=cfg.decoy_class_id,
+        decoy_weight=cfg.decoy_weight,
+    )
+    return loss, fni_failure_scores(probs, cfg.target_class_id)
 
 
 def _active_model_indices(
@@ -176,6 +192,7 @@ def _active_model_indices(
 def _forward_ensemble_step(
     ensemble: YOLOEnsemble,
     frames: torch.Tensor,
+    masks: torch.Tensor | None,
     cfg: Dust2GBufferTrainConfig,
     use_amp: bool,
     step: int,
@@ -207,20 +224,11 @@ def _forward_ensemble_step(
         model = ensemble.models[idx]
         name = cfg.models[idx]
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
-            _, probs = model.forward_raw(frames_det)
-        probs_f = probs.float()
-        loss_m = compute_all_anchor_fni_loss(
-            probs_f,
-            cfg.target_class_id,
-            lse_beta=cfg.lse_beta,
-            topk=cfg.topk_anchors,
-            fni_margin=cfg.fni_margin,
-            decoy_class_id=cfg.decoy_class_id,
-            decoy_weight=cfg.decoy_weight,
-        )
+            boxes, probs = model.forward_raw(frames_det)
+        loss_m, fail = _objective_terms(probs.float(), boxes.float(), masks, cfg)
         (loss_m * (w * cfg.attack_weight)).backward()
         per_model_losses.append(float(loss_m.detach().item()))
-        img_peaks = probs_f[:, :, cfg.target_class_id].detach().amax(dim=1).cpu().numpy()
+        img_peaks = fail.cpu().numpy()
         per_img_peak_sum += img_peaks
         mean_pk = float(img_peaks.mean())
         model_peak_ema[idx] = 0.85 * model_peak_ema[idx] + 0.15 * mean_pk
@@ -241,8 +249,8 @@ def _run_stage(
     weight_decay: float,
     cfg: Dust2GBufferTrainConfig,
     views: list[Dust2GBufferView],
-    by_agent: dict[Dust2CharacterType, list[int]],
-    val_batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+    by_agent: dict[str, list[int]],
+    val_batch: GBufferBatch,
     ensemble: YOLOEnsemble,
     printer: PrinterConfig,
     np_rng: np.random.Generator,
@@ -261,7 +269,7 @@ def _run_stage(
     best_val_peak = float("inf")
     ema_start = max(steps // 10, 1)
     det_eot = Dust2GBufferEoT(deterministic=True)
-    val_black, val_irrad, val_uv = val_batch
+    val_black, val_irrad, val_uv, val_masks = val_batch
     view_peak_ema = np.full((len(views),), 0.5, dtype=np.float64)
     model_peak_ema = np.full((len(ensemble.models),), 0.3, dtype=np.float64)
 
@@ -278,15 +286,15 @@ def _run_stage(
         indices = _sample_hard_and_stratified(
             by_agent, cfg.batch_size, np_rng, view_peak_ema, hard_frac
         )
-        l_black, e_irrad, uv_grid = _stack_batch(views, indices)
+        l_black, e_irrad, uv_grid, masks = _stack_batch(views, indices)
 
         optimizer.zero_grad(set_to_none=True)
         patch = param.render()
-        frames = composite_gbuffer_batch(
-            patch, l_black, e_irrad, uv_grid, printer, cfg.eot, torch_rng
+        frames, frame_masks = composite_gbuffer_batch_masked(
+            patch, l_black, e_irrad, uv_grid, masks, printer, cfg.eot, torch_rng
         )
         grad_frames, atk_loss, peaks, img_peaks = _forward_ensemble_step(
-            ensemble, frames, cfg, use_amp, step, model_peak_ema
+            ensemble, frames, frame_masks, cfg, use_amp, step, model_peak_ema
         )
         frames.backward(grad_frames)
 
@@ -348,22 +356,23 @@ def _run_stage(
                 val_peaks: list[float] = []
                 for v_start in range(0, val_black.shape[0], 12):
                     v_end = min(v_start + 12, val_black.shape[0])
-                    val_frames = composite_gbuffer_batch(
+                    val_frames, val_fmasks = composite_gbuffer_batch_masked(
                         ema.clamp(0.0, 1.0),
                         val_black[v_start:v_end],
                         val_irrad[v_start:v_end],
                         val_uv[v_start:v_end],
+                        None if val_masks is None else val_masks[v_start:v_end],
                         printer,
                         det_eot,
                     )
                     for model in ensemble.models:
                         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
-                            _, vprobs = model.forward_raw(val_frames)
-                        val_peaks.append(
-                            float(
-                                vprobs[:, :, cfg.target_class_id].float().amax(dim=1).mean().item()
+                            vboxes, vprobs = model.forward_raw(val_frames)
+                        with torch.no_grad():
+                            _, vfail = _objective_terms(
+                                vprobs.float(), vboxes.float(), val_fmasks, cfg
                             )
-                        )
+                        val_peaks.append(float(vfail.mean().item()))
                 val_mean = float(np.mean(val_peaks))
                 if val_mean < best_val_peak:
                     best_val_peak = val_mean
@@ -397,8 +406,8 @@ def train_dust2_gbuffer_patch(
 
     printer = PrinterConfig(
         profile="epson_enhanced_matte",
-        physical_width_cm=34.0,
-        physical_height_cm=34.0,
+        physical_width_cm=cfg.physical_side_cm,
+        physical_height_cm=cfg.physical_side_cm,
         print_dpi=300,
     )
     ensemble = YOLOEnsemble(list(cfg.models), weights_dir=settings.weights_dir, device=str(device))
@@ -408,7 +417,7 @@ def train_dust2_gbuffer_patch(
     else:
         init = init_patch(cfg.patch_resolution, cfg.init_mode, cfg.seed, device)
 
-    by_agent: dict[Dust2CharacterType, list[int]] = {}
+    by_agent: dict[str, list[int]] = {}
     for i, view in enumerate(views):
         by_agent.setdefault(view.agent_id, []).append(i)
 
