@@ -100,7 +100,16 @@ def suite_dir(suite: Suite, cache_dir: Path = CACHE_DIR) -> Path:
 
 
 def write_index(records: list[SampleRecord], folder: Path) -> None:
-    """Write a suite index, one JSON record per line, in a stable order."""
+    """Write a suite index, one JSON record per line, in a stable order.
+
+    Raises when two records share a sample id, since the second would overwrite the first's
+    image on disk.
+    """
+    ids = [record.sample_id for record in records]
+    if len(set(ids)) != len(ids):
+        repeated = sorted({i for i in ids if ids.count(i) > 1})
+        raise ValueError(f"sample ids {repeated[:3]} repeat; make each id unique in its suite")
+
     folder.mkdir(parents=True, exist_ok=True)
     lines = [record.model_dump_json() for record in sorted(records, key=lambda r: r.sample_id)]
     (folder / INDEX_NAME).write_text("\n".join(lines) + "\n")

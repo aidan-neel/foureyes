@@ -10,7 +10,13 @@ import pytest
 import torch
 from PIL import Image
 
-from yolo_patch_forge.defense.build_dust2 import MASK_BOX_MARGIN, fni_mask
+from yolo_patch_forge.defense.build_dust2 import (
+    FNI_BANKS,
+    FPI_BANK,
+    MASK_BOX_MARGIN,
+    fni_mask,
+    view_key,
+)
 from yolo_patch_forge.defense.composite2d import composite_texture
 from yolo_patch_forge.defense.data import FitDataset
 from yolo_patch_forge.defense.postprocess import postprocess
@@ -124,3 +130,17 @@ def test_loader_returns_aligned_mask_and_zero_target_for_benign(tmp_path: Path) 
     assert np.array_equal(loaded.image[..., 0] > 0, mask)
     assert benign_target.sum() == 0
     assert torch.equal(patch_target[0] > 0.5, torch.from_numpy(mask))
+
+
+def test_write_index_refuses_repeated_sample_ids(tmp_path: Path) -> None:
+    record = _record("dup", 1, "patch")
+
+    with pytest.raises(ValueError, match="repeat"):
+        write_index([record, record], tmp_path / "train")
+
+
+def test_view_keys_differ_across_banks_that_share_file_stems() -> None:
+    stem = "ct_sas_dust2_a_long_5cf76a7ffa23.pt"
+    keys = {view_key(path / stem) for path in (*FNI_BANKS.values(), FPI_BANK)}
+
+    assert len(keys) == 3

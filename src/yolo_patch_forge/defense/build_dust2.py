@@ -43,6 +43,19 @@ PERSON_CLASS_ID = 0
 _EOT = Dust2GBufferEoT(deterministic=True)
 
 
+_BANK_NAMES = {path.name: name for name, path in FNI_BANKS.items()} | {FPI_BANK.name: "poster"}
+
+
+def view_key(path: Path) -> str:
+    """Unique view id: bank name plus file stem (banks reuse stems for the same camera)."""
+    return f"{_BANK_NAMES[path.parent.name]}_{path.stem}"
+
+
+def patch_key_name(entry: ManifestEntry) -> str:
+    """Unique run name of a patch, e.g. `suite_v2_hero_person_fpi_3d_world`."""
+    return "_".join(Path(entry.path).parts[1:-1])
+
+
 def _ranked(items: list[Path], salt: str) -> list[Path]:
     return sorted(items, key=lambda path: seed_for(salt, path.stem))
 
@@ -157,21 +170,20 @@ class _Dust2Renderer:
             mask = view["mask"][0].numpy() > 0.5
 
         box = view["char_box"] if self.fni else view["patch_box"]
+        view_id = view_key(path)
         shared = {
-            "background_id": f"dust2:{path.stem}",
-            "view_id": path.stem,
+            "background_id": f"dust2:{view_id}",
+            "view_id": view_id,
             "target_box_xyxy": tuple(float(v) for v in box),
         }
         for index in range(BENIGN_PER_VIEW):
-            salt = (self.suite, path.stem, str(index))
+            salt = (self.suite, view_id, str(index))
             family = TEXTURE_FAMILIES[seed_for(*salt) % len(TEXTURE_FAMILIES)]
             pixels = benign_texture(family, seed_for("texture", *salt), self.photos)
             texture = torch.from_numpy(pixels).permute(2, 0, 1)[None]
-            texture_id = f"{self.suite}:{family}:{path.stem}:{index}"
+            texture_id = f"{self.suite}:{family}:{view_id}:{index}"
             fields = {"label": 0, "kind": "benign", "texture_id": texture_id, **shared}
-            self._write(
-                f"{path.stem}__benign{index}", self._composite(texture, view), mask, **fields
-            )
+            self._write(f"{view_id}__benign{index}", self._composite(texture, view), mask, **fields)
 
         for entry in entries:
             texture = load_patch_tensor(root / entry.path, TEXTURE_SIZE)
@@ -181,10 +193,10 @@ class _Dust2Renderer:
                 "patch_key": entry.path,
                 "attack_mode": "fni" if self.fni else "fpi",
                 "target_class_id": PERSON_CLASS_ID if self.fni else target_class_id(entry),
-                "reference_id": f"{path.stem}__benign0",
+                "reference_id": f"{view_id}__benign0",
                 **shared,
             }
-            sample_id = f"{Path(entry.path).parent.name}__{path.stem}"
+            sample_id = f"{patch_key_name(entry)}__{view_id}"
             self._write(sample_id, self._composite(texture, view), mask, **fields)
 
 
