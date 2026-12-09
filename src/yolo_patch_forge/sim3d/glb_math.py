@@ -45,6 +45,7 @@ class LoadedCharacter:
     character_id: Dust2CharacterType
     parts: tuple[GLBMeshPart, ...]
     clean_torso_parts: tuple[GLBMeshPart, ...]
+    patched_surround_parts: tuple[GLBMeshPart, ...]
     patched_torso: GLBMeshPart
     torso_vertices: np.ndarray
     height_m: float
@@ -102,19 +103,68 @@ def trs_matrix(t: np.ndarray, r: np.ndarray, s: np.ndarray) -> np.ndarray:
     return matrix
 
 
-def build_chest_square_patch(
+def _split_poly_by_plane(
+    poly: list[np.ndarray], vals: list[float]
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """Split a convex polygon with per-vertex attributes `(pos3, norm3, uv2, su, sv)` at `val=0`."""
+    pos_out: list[np.ndarray] = []
+    neg_out: list[np.ndarray] = []
+    n = len(poly)
+    for i in range(n):
+        a, va = poly[i], vals[i]
+        b, vb = poly[(i + 1) % n], vals[(i + 1) % n]
+        if va >= 0.0:
+            pos_out.append(a)
+        if va <= 0.0:
+            neg_out.append(a)
+        if (va > 0.0 and vb < 0.0) or (va < 0.0 and vb > 0.0):
+            t = va / (va - vb)
+            mid = a + t * (b - a)
+            pos_out.append(mid)
+            neg_out.append(mid)
+
+    return pos_out, neg_out
+
+
+def _append_fan(
+    poly: list[np.ndarray],
+    verts: list[np.ndarray],
+    norms: list[np.ndarray],
+    uvs: list[np.ndarray],
+    faces: list[tuple[int, int, int]],
+    *,
+    use_patch_uv: bool,
+    side_m: float,
+) -> None:
+    if len(poly) < 3:
+        return
+    base = len(verts)
+    for attr in poly:
+        verts.append(attr[:3])
+        nvec = attr[3:6]
+        nlen = float(np.linalg.norm(nvec))
+        norms.append(nvec / nlen if nlen > 1e-8 else np.array([0.0, 0.0, 1.0]))
+        if use_patch_uv:
+            uvs.append(np.array([attr[8] / side_m + 0.5, attr[9] / side_m + 0.5]))
+        else:
+            uvs.append(attr[6:8])
+    for k in range(1, len(poly) - 1):
+        faces.append((base, base + k, base + k + 1))
+
+
+def wrap_square_on_shirt_meshes(
+    torso_parts: list[GLBMeshPart],
     all_vertices: np.ndarray,
     character_id: str,
     *,
     side_m: float = 0.34,
-    chest_center_y: float = 1.24,
-    resolution: int = 24,
-    standoff_m: float = 0.024,
-) -> GLBMeshPart:
-    """Conform a true IRL-printable square chest patch (`side_m x side_m`) onto an agent's torso.
+    chest_center_y: float = 1.25,
+) -> tuple[tuple[GLBMeshPart, ...], GLBMeshPart]:
+    """Clip a `side_m x side_m` printed square directly into the real 3D CS2 shirt fabric meshes.
 
-    Aligns the square's horizontal axis to the chest's natural yaw so the patch drapes flush over
-    the original T-shirt/vest without clipping or wrapping onto sleeves, head, or legs.
+    Every triangle inside the front-chest cylindrical arc-length square becomes part of `patch`
+    with exact 1:1 `[0, 1]^2` UVs and the real folded garment normals (0 mm floating); every
+    triangle outside stays in `surround_parts` with its original CS2 shirt texture and PBR maps.
     """
     head = all_vertices[all_vertices[:, 1] > 1.56]
     waist = all_vertices[(all_vertices[:, 1] >= 0.92) & (all_vertices[:, 1] <= 1.06)]
@@ -129,95 +179,138 @@ def build_chest_square_patch(
         else 0.0
     )
 
-    chest = all_vertices[
-        (np.abs(all_vertices[:, 0] - cx) <= 0.16)
-        & (all_vertices[:, 1] >= chest_center_y - 0.17)
-        & (all_vertices[:, 1] <= chest_center_y + 0.17)
-        & (all_vertices[:, 2] > cz - 0.04)
-        & (all_vertices[:, 2] < cz + 0.24)
+    torso_all = np.concatenate([p.vertices for p in torso_parts], axis=0)
+    band = torso_all[
+        (np.abs(torso_all[:, 0] - cx) <= 0.18)
+        & (torso_all[:, 1] >= chest_center_y - 0.16)
+        & (torso_all[:, 1] <= chest_center_y + 0.16)
+        & (torso_all[:, 2] > cz - 0.02)
+        & (torso_all[:, 2] < cz + 0.25)
     ]
-    if len(chest) < 20:
-        chest = all_vertices
-
-    # Estimate chest horizontal slope dz/dx across frontmost chest points (capped to +-30 deg).
-    front_pts = chest[chest[:, 2] >= np.percentile(chest[:, 2], 55)]
-    if len(front_pts) >= 10:
-        dx = front_pts[:, 0] - float(front_pts[:, 0].mean())
-        dz = front_pts[:, 2] - float(front_pts[:, 2].mean())
-        slope = float(np.dot(dx, dz) / max(float(np.dot(dx, dx)), 1e-6))
-        yaw_rad = float(np.clip(np.arctan(slope), np.radians(-28.0), np.radians(28.0)))
+    front_band = band[band[:, 2] >= np.percentile(band[:, 2], 50)] if len(band) >= 10 else band
+    if len(front_band) >= 10:
+        dx_f = front_band[:, 0] - cx
+        dz_f = front_band[:, 2] - cz
+        r_eff = float(np.clip(np.median(np.hypot(dx_f, dz_f)), 0.14, 0.22))
+        slope = float(
+            np.dot(dx_f - dx_f.mean(), dz_f - dz_f.mean())
+            / max(float(np.dot(dx_f - dx_f.mean(), dx_f - dx_f.mean())), 1e-6)
+        )
+        yaw_rad = float(np.clip(-np.arctan(slope), np.radians(-28.0), np.radians(28.0)))
     else:
-        yaw_rad = 0.0
+        r_eff, yaw_rad = 0.17, 0.0
 
-    # Local orthonormal tangent basis on the chest: `right` along shirt width, `normal` outward +Z.
-    right = np.array([np.cos(yaw_rad), 0.0, np.sin(yaw_rad)], dtype=np.float64)
-    normal = np.array([-np.sin(yaw_rad), 0.0, np.cos(yaw_rad)], dtype=np.float64)
-    if normal[2] < 0.0:
-        normal = -normal
-        right = -right
-    up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    half = side_m * 0.5
+    p_verts: list[np.ndarray] = []
+    p_norms: list[np.ndarray] = []
+    p_uvs: list[np.ndarray] = []
+    p_faces: list[tuple[int, int, int]] = []
+    surround_parts: list[GLBMeshPart] = []
 
-    origin = np.array([cx + 0.015, chest_center_y, cz], dtype=np.float64)
-    rel = chest - origin
-    c_u = rel @ right
-    c_v = rel @ up
-    c_n = rel @ normal
+    for part in torso_parts:
+        v = part.vertices.astype(np.float64)
+        nrm = part.normals.astype(np.float64)
+        orig_uv = (
+            part.uvs.astype(np.float64)
+            if part.uvs is not None and len(part.uvs) == len(v)
+            else np.zeros((len(v), 2), dtype=np.float64)
+        )
+        dx = v[:, 0] - cx
+        dz = v[:, 2] - cz
+        rad = np.hypot(dx, dz)
+        theta = np.arctan2(dx, dz)
+        d_theta = (theta - yaw_rad + np.pi) % (2.0 * np.pi) - np.pi
+        su = r_eff * d_theta
+        sv = chest_center_y - v[:, 1]
+        attrs = np.concatenate([v, nrm, orig_uv, su[:, None], sv[:, None]], axis=1)
 
-    steps = np.linspace(0.0, 1.0, resolution + 1)
-    u_grid, v_grid = np.meshgrid(steps, steps)
-    local_x = (u_grid - 0.5) * side_m
-    local_y = (0.5 - v_grid) * side_m
+        s_verts: list[np.ndarray] = []
+        s_norms: list[np.ndarray] = []
+        s_uvs: list[np.ndarray] = []
+        s_faces: list[tuple[int, int, int]] = []
 
-    # Smoothly drape each grid point onto the outermost front chest surface (with gentle stiffness).
-    qx = local_x.ravel()
-    qy = local_y.ravel()
-    d2 = (qx[:, None] - c_u[None, :]) ** 2 + (qy[:, None] - c_v[None, :]) ** 2
-    k = min(14, len(chest))
-    nearest = np.argpartition(d2, k - 1, axis=1)[:, :k]
-    depth = np.percentile(c_n[nearest], 94, axis=1).reshape(resolution + 1, resolution + 1)
+        fwd_x, fwd_z = float(np.sin(yaw_rad)), float(np.cos(yaw_rad))
+        for f in part.faces:
+            i0, i1, i2 = int(f[0]), int(f[1]), int(f[2])
+            tri = [attrs[i0], attrs[i1], attrs[i2]]
+            tri_r = max(float(rad[i0]), float(rad[i1]), float(rad[i2]))
+            tri_th = max(abs(float(d_theta[i0])), abs(float(d_theta[i1])), abs(float(d_theta[i2])))
+            tri_n = (nrm[i0] + nrm[i1] + nrm[i2]) / 3.0
+            faces_front = float(tri_n[0] * fwd_x + tri_n[2] * fwd_z) > -0.15
+            in_bounds = (
+                faces_front
+                and tri_r < 0.255
+                and tri_th < 1.25
+                and max(float(su[i0]), float(su[i1]), float(su[i2])) > -half
+                and min(float(su[i0]), float(su[i1]), float(su[i2])) < half
+                and max(float(sv[i0]), float(sv[i1]), float(sv[i2])) > -half
+                and min(float(sv[i0]), float(sv[i1]), float(sv[i2])) < half
+            )
+            if not in_bounds:
+                _append_fan(
+                    tri, s_verts, s_norms, s_uvs, s_faces, use_patch_uv=False, side_m=side_m
+                )
+                continue
 
-    # Light 3x3 box smoothing so the printed square lies like crisp matte paper / T-shirt transfer.
-    for _ in range(3):
-        padded = np.pad(depth, 1, mode="edge")
-        depth = (
-            padded[:-2, :-2]
-            + padded[:-2, 1:-1]
-            + padded[:-2, 2:]
-            + padded[1:-1, :-2]
-            + padded[1:-1, 1:-1]
-            + padded[1:-1, 2:]
-            + padded[2:, :-2]
-            + padded[2:, 1:-1]
-            + padded[2:, 2:]
-        ) / 9.0
+            inside: list[np.ndarray] = tri
+            for axis, bound, sign in (
+                (8, -half, 1.0),
+                (8, half, -1.0),
+                (9, -half, 1.0),
+                (9, half, -1.0),
+            ):
+                if len(inside) < 3:
+                    break
+                vals = [sign * (float(pt[axis]) - bound) for pt in inside]
+                inside, rejected = _split_poly_by_plane(inside, vals)
+                if len(rejected) >= 3:
+                    _append_fan(
+                        rejected,
+                        s_verts,
+                        s_norms,
+                        s_uvs,
+                        s_faces,
+                        use_patch_uv=False,
+                        side_m=side_m,
+                    )
+            if len(inside) >= 3:
+                _append_fan(
+                    inside, p_verts, p_norms, p_uvs, p_faces, use_patch_uv=True, side_m=side_m
+                )
 
-    # Keep the center slightly proud and never let corners dip behind the underlying shirt mesh.
-    depth = np.maximum(depth, float(np.percentile(depth, 70)) - 0.012) + standoff_m
+        if s_faces:
+            surround_parts.append(
+                GLBMeshPart(
+                    f"{part.name}_surr",
+                    np.asarray(s_verts, dtype=np.float32),
+                    np.asarray(s_faces, dtype=np.uint32),
+                    np.asarray(s_uvs, dtype=np.float32),
+                    np.asarray(s_norms, dtype=np.float32),
+                    part.material,
+                )
+            )
 
-    pts = (
-        origin[None, None, :]
-        + local_x[:, :, None] * right[None, None, :]
-        + local_y[:, :, None] * up[None, None, :]
-        + depth[:, :, None] * normal[None, None, :]
-    )
-    vertices = pts.reshape(-1, 3).astype(np.float32)
-    uvs = np.stack([u_grid, v_grid], axis=-1).reshape(-1, 2).astype(np.float32)
-
-    row = resolution + 1
-    jj, ii = np.meshgrid(np.arange(resolution), np.arange(resolution), indexing="ij")
-    tl = (jj * row + ii).ravel()
-    first = np.stack([tl, tl + row, tl + 1], axis=1)
-    second = np.stack([tl + 1, tl + row, tl + row + 1], axis=1)
-    faces = np.concatenate([first, second], axis=0).astype(np.uint32)
+    if not p_faces:
+        raise ValueError(
+            f"No front-chest shirt triangles found for {character_id} within {side_m}m"
+        )
 
     spec = MaterialSpec(
-        material_key=f"{character_id}_chest_square_patch",
+        material_key=f"{character_id}_shirt_wrapped_square",
         base_color_rgb=(0.5, 0.5, 0.5),
-        roughness=0.88,
-        sheen=0.25,
+        roughness=0.86,
+        sheen=0.35,
+    )
+    patch_part = GLBMeshPart(
+        "patch",
+        np.asarray(p_verts, dtype=np.float32),
+        np.asarray(p_faces, dtype=np.uint32),
+        np.clip(np.asarray(p_uvs, dtype=np.float32), 0.0, 1.0),
+        np.asarray(p_norms, dtype=np.float32),
+        spec,
     )
 
-    return GLBMeshPart("patch", vertices, faces, uvs, compute_vertex_normals(vertices, faces), spec)
+    return tuple(surround_parts), patch_part
 
 
 def fit_torso_patch_mesh(

@@ -19,6 +19,11 @@ from yolo_patch_forge.sim3d.glb_loader import (
     quat_to_matrix,
     trs_matrix,
 )
+from yolo_patch_forge.sim3d.glb_math import (
+    GLBMeshPart,
+    MaterialSpec,
+    wrap_square_on_shirt_meshes,
+)
 from yolo_patch_forge.web.schemas import SimRenderRequest
 
 
@@ -90,3 +95,39 @@ def test_dust2_callouts_and_request_schema_validate() -> None:
     assert req.character == "ct_sas"
     assert req.model == "yolo11m.pt"
     assert Sim3DConfig().max_depth >= 2
+
+
+def test_wrap_square_on_shirt_meshes_clips_flush_to_cylinder() -> None:
+    radius = 0.17
+    n_u, n_v = 48, 32
+    thetas = np.linspace(-np.pi, np.pi, n_u, endpoint=False)
+    ys = np.linspace(0.95, 1.55, n_v)
+    tg, yg = np.meshgrid(thetas, ys)
+    verts = np.stack([radius * np.sin(tg), yg, radius * np.cos(tg)], axis=-1).reshape(-1, 3)
+    norms = np.stack([np.sin(tg), np.zeros_like(yg), np.cos(tg)], axis=-1).reshape(-1, 3)
+    uvs = np.stack([(tg + np.pi) / (2 * np.pi), (yg - 0.95) / 0.6], axis=-1).reshape(-1, 2)
+    faces = []
+    for j in range(n_v - 1):
+        for i in range(n_u):
+            ni = (i + 1) % n_u
+            a, b, c, d = j * n_u + i, j * n_u + ni, (j + 1) * n_u + i, (j + 1) * n_u + ni
+            faces.append((a, c, b))
+            faces.append((b, c, d))
+    part = GLBMeshPart(
+        "shirt",
+        verts.astype(np.float32),
+        np.asarray(faces, dtype=np.uint32),
+        uvs.astype(np.float32),
+        norms.astype(np.float32),
+        MaterialSpec(material_key="shirt_mat"),
+    )
+    surround, patch = wrap_square_on_shirt_meshes([part], verts.astype(np.float32), "test_agent")
+    assert len(surround) == 1
+    assert len(surround[0].faces) > 0
+    assert len(patch.faces) > 0
+    assert patch.uvs is not None
+    assert patch.uvs.min() >= 0.0 and patch.uvs.max() <= 1.0
+    # Every clipped patch vertex lies flush on the cylindrical shirt surface (zero standoff).
+    radii = np.hypot(patch.vertices[:, 0], patch.vertices[:, 2])
+    assert radii.min() >= radius - 0.005
+    assert radii.max() <= radius + 0.005

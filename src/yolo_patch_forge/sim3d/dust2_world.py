@@ -78,6 +78,11 @@ __all__ = [
 ]
 
 
+def _to_mi_tensor(tex: torch.Tensor, variant: str) -> Any:
+    src: Any = tex.detach().float().contiguous().to("cuda" if variant.startswith("cuda") else "cpu")
+    return mi.TensorXf(src)
+
+
 def _bitmap(array: np.ndarray) -> dict[str, Any]:
     return {"type": "bitmap", "bitmap": mi.Bitmap(array), "raw": True}
 
@@ -145,6 +150,23 @@ def _yaw_matrix(yaw_deg: float) -> np.ndarray:
     c, s = math.cos(rad), math.sin(rad)
 
     return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float32)
+
+
+def _place_parts(
+    parts: tuple[GLBMeshPart, ...], rot_char: np.ndarray, char_pos: np.ndarray
+) -> list[tuple[str, np.ndarray, np.ndarray]]:
+    return [(p.name, (p.vertices @ rot_char.T) + char_pos, p.normals @ rot_char.T) for p in parts]
+
+
+def _set_parts(
+    params: Any,
+    placed: list[tuple[str, np.ndarray, np.ndarray]],
+    offset: np.ndarray | None = None,
+) -> None:
+    for name, vw, nw in placed:
+        pos = vw if offset is None else (vw + offset)
+        params[f"{name}.vertex_positions"] = mi.Float(pos.astype(np.float32).ravel())
+        params[f"{name}.vertex_normals"] = mi.Float(nw.astype(np.float32).ravel())
 
 
 def _project_bbox(points: np.ndarray, to_world: np.ndarray, fov_deg: float, size: int) -> BoxXYXY:
@@ -290,7 +312,11 @@ class Dust2WorldSimulator:
         }
         for part in self._env_meshes():
             scene_dict[part.name] = _mi_mesh(part, _load_pbr_bsdf(part.material, bsdf_cache))
-        for part in (*character.parts, *character.clean_torso_parts):
+        for part in (
+            *character.parts,
+            *character.clean_torso_parts,
+            *character.patched_surround_parts,
+        ):
             scene_dict[part.name] = _mi_mesh(part, _load_pbr_bsdf(part.material, bsdf_cache))
 
         scene = mi.load_dict(scene_dict, optimize=False)
@@ -325,14 +351,9 @@ class Dust2WorldSimulator:
         char_pos = np.asarray(callout.position, dtype=np.float32)
         rot_char = _yaw_matrix(callout.facing_yaw_deg)
 
-        placed_body = [
-            (p.name, (p.vertices @ rot_char.T) + char_pos, p.normals @ rot_char.T)
-            for p in character.parts
-        ]
-        placed_clean = [
-            (p.name, (p.vertices @ rot_char.T) + char_pos, p.normals @ rot_char.T)
-            for p in character.clean_torso_parts
-        ]
+        placed_body = _place_parts(character.parts, rot_char, char_pos)
+        placed_clean = _place_parts(character.clean_torso_parts, rot_char, char_pos)
+        placed_surr = _place_parts(character.patched_surround_parts, rot_char, char_pos)
         patch_verts = (character.patched_torso.vertices @ rot_char.T) + char_pos
         patch_norms = character.patched_torso.normals @ rot_char.T
 
@@ -356,9 +377,9 @@ class Dust2WorldSimulator:
         sun_frame = look_at_matrix(np.zeros(3), -sun_travel, np.array([0.0, 1.0, 0.0]))
 
         def configure() -> None:
-            for name, vw, nw in (*placed_body, *placed_clean):
-                params[f"{name}.vertex_positions"] = mi.Float(vw.astype(np.float32).ravel())
-                params[f"{name}.vertex_normals"] = mi.Float(nw.astype(np.float32).ravel())
+            _set_parts(params, placed_body)
+            _set_parts(params, placed_clean, _PARKED_OFFSET if show_patch else None)
+            _set_parts(params, placed_surr, None if show_patch else _PARKED_OFFSET)
             active_patch = patch_verts if show_patch else (patch_verts + _PARKED_OFFSET)
             params["patch.vertex_positions"] = mi.Float(active_patch.astype(np.float32).ravel())
             params["patch.vertex_normals"] = mi.Float(patch_norms.astype(np.float32).ravel())
@@ -380,13 +401,7 @@ class Dust2WorldSimulator:
     def _run_cinema_pass(
         self, scene: Any, params: Any, tex_hwc: torch.Tensor, img_size: int, spp: int, seed: int
     ) -> torch.Tensor:
-        dlpack_src: Any = (
-            tex_hwc.detach()
-            .float()
-            .contiguous()
-            .to("cuda" if self.variant.startswith("cuda") else "cpu")
-        )
-        params[f"{_PATCH_BSDF}.base_color.data"] = mi.TensorXf(dlpack_src)
+        params[f"{_PATCH_BSDF}.base_color.data"] = _to_mi_tensor(tex_hwc, self.variant)
         params.update()
         mi.render(scene, params, spp=max(spp, 16), seed=mi.UInt32(seed))
         bmp = scene.sensors()[0].film().bitmap()
@@ -418,13 +433,7 @@ class Dust2WorldSimulator:
         l_white = self._run_cinema_pass(
             scene, params, torch.ones((4, 4, 3)), img_size, spp, sample.seed
         )
-        dlpack_src: Any = (
-            uv_ramp_hwc.detach()
-            .float()
-            .contiguous()
-            .to("cuda" if self.variant.startswith("cuda") else "cpu")
-        )
-        params[f"{_PATCH_BSDF}.base_color.data"] = mi.TensorXf(dlpack_src)
+        params[f"{_PATCH_BSDF}.base_color.data"] = _to_mi_tensor(uv_ramp_hwc, self.variant)
         params.update()
         mi.render(scene, params, spp=8, seed=mi.UInt32(sample.seed))
         channels = dict(scene.sensors()[0].film().bitmap().split())

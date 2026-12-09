@@ -17,11 +17,11 @@ from yolo_patch_forge.sim3d.glb_math import (
     LoadedCharacter,
     MaterialSpec,
     axis_angle_quat,
-    build_chest_square_patch,
     fit_torso_patch_mesh,
     quat_multiply,
     quat_to_matrix,
     trs_matrix,
+    wrap_square_on_shirt_meshes,
 )
 from yolo_patch_forge.sim3d.meshes import compute_vertex_normals
 
@@ -369,13 +369,16 @@ def load_glb_character(
         clean_torso = [body_parts.pop(0)]
 
     all_norm_verts = np.concatenate([p.vertices for p in (*body_parts, *clean_torso)], axis=0)
-    patched_torso = build_chest_square_patch(all_norm_verts, character_id, side_m=0.34)
+    surround_parts, patched_torso = wrap_square_on_shirt_meshes(
+        clean_torso, all_norm_verts, character_id, side_m=0.34
+    )
     torso_verts = np.concatenate([p.vertices for p in clean_torso], axis=0)
 
     return LoadedCharacter(
         character_id=character_id,
         parts=tuple(body_parts),
         clean_torso_parts=tuple(clean_torso),
+        patched_surround_parts=surround_parts,
         patched_torso=patched_torso,
         torso_vertices=torso_verts,
         height_m=target_height_m,
