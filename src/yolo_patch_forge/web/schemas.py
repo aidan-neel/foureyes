@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, get_args
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from yolo_patch_forge.config import (
     Dust2CharacterType,
+    Dust2WorldSceneType,
     PatchMode,
     SimBackend,
     SurfaceType,
@@ -19,6 +20,9 @@ from yolo_patch_forge.models.yolo_adapter import Detection
 
 LightingRegime = Literal["sunny_direct", "oblique_shadow", "indoor_warm", "overcast_cool"]
 DetectorName = Literal["yolo11n.pt", "yolov8n.pt", "yolo11m.pt"]
+Staging = Literal["agent", "poster"]
+PosterMountName = Literal["easel_flat", "easel_bowed", "wall_lean"]
+FpiRange = Literal["near", "far"]
 
 
 class HealthResponse(BaseModel):
@@ -33,6 +37,20 @@ class HealthResponse(BaseModel):
 
 class UnloadResponse(BaseModel):
     unloaded: bool
+
+
+class FpiBenchItem(BaseModel):
+    """One frozen 30-scene Dust II poster run: on-poster target hits per detector."""
+
+    range: FpiRange
+    json_url: str
+    scenes: int
+    spp: int
+    primary_hit_rate: float
+    hit_rate: dict[str, float]
+    control_hit_rate: dict[str, float]
+    mean_on_poster_conf: dict[str, float]
+    per_mount_hits: dict[str, dict[str, int]]
 
 
 class PatchItem(BaseModel):
@@ -61,6 +79,8 @@ class PatchItem(BaseModel):
     raw_url: str
     print_url: str
     has_print_ready: bool
+    print_sheet_urls: list[str]
+    fpi_bench: list[FpiBenchItem]
     side_by_side_urls: list[str]
     grid_url: str | None
     full_world_grid_url: str | None
@@ -82,6 +102,15 @@ class SimRenderRequest(BaseModel):
     spp: int = Field(default=8, ge=2, le=16)
     model: DetectorName = "yolo11n.pt"
     seed: int = Field(default=42, ge=0, le=100000)
+    staging: Staging = "agent"
+    mount: PosterMountName = "easel_flat"
+
+    @model_validator(mode="after")
+    def _poster_needs_dust2(self) -> SimRenderRequest:
+        if self.staging == "poster" and self.world_scene not in get_args(Dust2WorldSceneType):
+            raise ValueError("poster staging renders only in a Dust II world; pick a dust2_ scene")
+
+        return self
 
 
 class SimRenderResponse(BaseModel):
@@ -89,6 +118,8 @@ class SimRenderResponse(BaseModel):
     model: DetectorName
     world_scene: WorldSceneType
     character: Dust2CharacterType = "t_phoenix"
+    staging: Staging = "agent"
+    mount: PosterMountName = "easel_flat"
     surface_type: SurfaceType
     lighting: LightingRegime
     distance_m: float

@@ -3,8 +3,10 @@ import type {
   Dust2Character,
   Lighting,
   PatchMode,
+  PosterMount,
   SceneLabel,
   SimModel,
+  Staging,
   SurfaceType,
   WorldScene,
 } from "../api/schema";
@@ -60,6 +62,21 @@ export const MODEL_LABELS: Record<SimModel, string> = {
   "yolov8n.pt": "v8n",
   "yolo11m.pt": "11m",
 };
+
+export const STAGING_LABELS: Record<Staging, string> = {
+  agent: "Agent Shirt",
+  poster: "Poster",
+};
+
+export const MOUNT_LABELS: Record<PosterMount, string> = {
+  easel_flat: "Easel Flat",
+  easel_bowed: "Easel Bowed",
+  wall_lean: "Wall Lean",
+};
+
+const MODEL_NAMES = new Map<string, string>(Object.entries(MODEL_LABELS));
+
+export const modelLabel = (model: string) => MODEL_NAMES.get(model) ?? model.replace(/\.pt$/, "");
 
 export const SCENE_LABEL_NAMES: Record<SceneLabel, string> = {
   adversarial_patch: "Adversarial",

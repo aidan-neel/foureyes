@@ -6,7 +6,7 @@ import type { Health } from "../api/schema";
 import { errorMessage } from "../hooks/use-resource";
 import { formatGb } from "../lib/format";
 
-export type View = "patches" | "sim" | "bench";
+export type View = "patches" | "sim" | "bench" | "defense";
 
 type ThemeChoice = "obsidian" | "daylight";
 
@@ -14,6 +14,7 @@ const VIEW_OPTIONS = [
   { value: "patches", label: "Patches" },
   { value: "sim", label: "3D Sim" },
   { value: "bench", label: "Benchmarks & Dataset" },
+  { value: "defense", label: "Defense" },
 ] as const;
 
 const THEME_OPTIONS = [

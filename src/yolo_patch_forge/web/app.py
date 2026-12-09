@@ -17,6 +17,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from yolo_patch_forge.config import ForgeSettings
 from yolo_patch_forge.web import catalog
+from yolo_patch_forge.web.defense import DefenseResponse, list_defense_runs
 from yolo_patch_forge.web.schemas import (
     BenchmarksResponse,
     DatasetPageResponse,
@@ -127,6 +128,10 @@ def _add_api_routes(
             suites=catalog.list_benchmarks(runs_dir),
             hillclimb_log=catalog.read_hillclimb_log(runs_dir),
         )
+
+    @app.get("/api/defense")
+    def defense() -> DefenseResponse:
+        return list_defense_runs(runs_dir)
 
     @app.get("/api/dataset")
     def dataset(query: Annotated[catalog.DatasetQuery, Query()]) -> DatasetPageResponse:

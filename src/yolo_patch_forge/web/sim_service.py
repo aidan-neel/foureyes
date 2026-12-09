@@ -26,6 +26,7 @@ from yolo_patch_forge.eval.bench3d import Physical3DBenchmark, _Run
 from yolo_patch_forge.eval.conditions import LIGHTING_REGIMES, Condition, plan_conditions
 from yolo_patch_forge.eval.visualize import draw_detections_rgb
 from yolo_patch_forge.models.yolo_adapter import DifferentiableYOLO, YOLOEnsemble
+from yolo_patch_forge.sim3d.dust2_poster import FROZEN_POSTER_MOUNTS, Dust2PosterSimulator
 from yolo_patch_forge.sim3d.dust2_world import Dust2WorldSimulator, is_dust2_world
 from yolo_patch_forge.sim3d.mitsuba_world import MitsubaWorldSimulator
 from yolo_patch_forge.web.catalog import PatchFiles
@@ -39,6 +40,8 @@ _CONTROL_GRAY = 0.5
 _MAX_SCENES = 200
 _MAX_SCENE_TRIES = 24
 _IDLE_POLL_SECONDS = 5.0
+_POSTER_MOUNTS = {mount.name: mount for mount in FROZEN_POSTER_MOUNTS}
+_POSTER_PRINTER = "epson_enhanced_matte"
 
 
 class SimBusyError(RuntimeError):
@@ -137,6 +140,7 @@ class MitsubaEngine:
         self._ensemble_factory = ensemble_factory
         self._simulator: MitsubaWorldSimulator | None = None
         self._dust2: Dust2WorldSimulator | None = None
+        self._poster: Dust2PosterSimulator | None = None
         self._ensemble: YOLOEnsemble | None = None
         self._extra_detectors: dict[str, DifferentiableYOLO] = {}
         self._dataset: SceneDataset | None = None
@@ -146,13 +150,14 @@ class MitsubaEngine:
         return (
             self._simulator is not None
             or self._dust2 is not None
+            or self._poster is not None
             or self._ensemble is not None
             or bool(self._extra_detectors)
         )
 
     def unload(self) -> bool:
         was_loaded = self.loaded
-        self._simulator = self._dust2 = self._ensemble = self._dataset = None
+        self._simulator = self._dust2 = self._poster = self._ensemble = self._dataset = None
         self._extra_detectors.clear()
         gc.collect()
         if torch.cuda.is_available():
@@ -199,10 +204,19 @@ class MitsubaEngine:
         return self._extra_detectors[model_name]
 
     def _dust2_simulator(self, sim: Sim3DConfig) -> Dust2WorldSimulator:
+        self._poster = None
         if self._dust2 is None or self._dust2.cfg != sim:
             self._dust2 = Dust2WorldSimulator(sim, device=self.settings.device)
 
         return self._dust2
+
+    def _poster_simulator(self, sim: Sim3DConfig) -> Dust2PosterSimulator:
+        """Holds one Dust II world at a time, since the agent and poster scenes are each large."""
+        self._dust2 = None
+        if self._poster is None or self._poster.cfg != sim:
+            self._poster = Dust2PosterSimulator(sim, device=self.settings.device)
+
+        return self._poster
 
     def _render(self, request: SimRenderRequest, patch: PatchFiles) -> SimRenderResponse:
         started = time.perf_counter()
@@ -214,6 +228,8 @@ class MitsubaEngine:
         if request.world_scene == "composite_world":
             run = _Run(train, simulator, [detectors[name] for name in _DETECTORS])
             frames = self._composite_frames(run, patch, texture, condition, request)
+        elif request.staging == "poster":
+            frames = self._poster_frames(patch, texture, condition, request)
         elif is_dust2_world(request.world_scene):
             frames = self._dust2_frames(patch, texture, condition, request)
         else:
@@ -261,6 +277,29 @@ class MitsubaEngine:
         )
 
         return _Frames(clean, patched, patch_box, char_box)
+
+    def _poster_frames(
+        self,
+        patch: PatchFiles,
+        texture: torch.Tensor,
+        condition: Condition,
+        request: SimRenderRequest,
+    ) -> _Frames:
+        """The FPI benchmark's agent-free Dust II poster, printed gray, then with the patch."""
+        sim = patch.train_config.sim3d.model_copy(deep=True)
+        sim.printer.profile = _POSTER_PRINTER
+        poster = self._poster_simulator(sim)
+        sample = condition.sample.model_copy(update={"roll_deg": 0.0})
+        mount = _POSTER_MOUNTS[request.mount]
+        spp = max(request.spp * 3, 24)
+        (clean, poster_box), (patched, _) = (
+            poster.render_poster_world(
+                surface, sample, mount, img_size=patch.train_config.img_size, spp=spp
+            )
+            for surface in (None, texture)
+        )
+
+        return _Frames(clean, patched, poster_box, None)
 
     def _world_frames(
         self,

@@ -1,4 +1,4 @@
-import { Box, Eye, Printer } from "@mynaui/icons-react";
+import { Box, Eye, FileText, Printer } from "@mynaui/icons-react";
 import {
   Button,
   buttonClass,
@@ -13,7 +13,7 @@ import {
   SegmentedControl,
 } from "@neel-ui/react";
 import { useId, useMemo, useState } from "react";
-import type { Backend, Patch } from "../api/schema";
+import type { Backend, Patch, PatchMode } from "../api/schema";
 import {
   BACKEND_LABELS,
   formatCm,
@@ -25,11 +25,19 @@ import {
   MODE_LABELS,
   shortSuite,
 } from "../lib/format";
+import { FpiBenchTable } from "./fpi-bench";
 import { Stat, ZoomImage } from "./media";
 
 const HERO_SUITE = "suite_v3_epson_matte";
 
 type BackendFilter = "all" | Backend;
+type ModeFilter = "all" | PatchMode;
+
+const MODE_OPTIONS = [
+  { value: "all", label: "All" },
+  { value: "fni", label: MODE_LABELS.fni },
+  { value: "fpi", label: MODE_LABELS.fpi },
+] as const;
 
 const BACKEND_OPTIONS = [
   { value: "all", label: "All" },
@@ -92,6 +100,24 @@ function PrintLink({
   );
 }
 
+const posterHit = (patch: Patch) =>
+  patch.fpi_bench.find((bench) => bench.range === "near")?.primary_hit_rate ?? null;
+
+function SheetLinks({ patch }: { readonly patch: Patch }) {
+  return patch.print_sheet_urls.map((url) => (
+    <a
+      key={url}
+      href={url}
+      download
+      aria-label={`Tiled Letter print sheet for ${humanize(patch.preset)}`}
+      className={buttonClass({ variant: "secondary", size: "sm" })}
+    >
+      <FileText />
+      Letter PDF
+    </a>
+  ));
+}
+
 interface CardProps {
   readonly patch: Patch;
   readonly onInspect: () => void;
@@ -127,7 +153,11 @@ function PatchCard({ patch, onInspect, onSimulate }: CardProps) {
       <dl className="grid grid-cols-[1fr_1fr_1fr_auto] gap-2 border-line border-t pt-2.5">
         <Stat label="y11 ASR" value={formatRate(patch.asr_yolo11n)} />
         <Stat label="y8 ASR" value={formatRate(patch.asr_yolov8n)} />
-        <Stat label="Conf" value={formatConf(patch.mean_conf_yolo11n)} />
+        {posterHit(patch) === null ? (
+          <Stat label="Conf" value={formatConf(patch.mean_conf_yolo11n)} />
+        ) : (
+          <Stat label="Poster" value={formatRate(posterHit(patch))} />
+        )}
         <Stat label="TV / NPS" value={`${patch.tv_loss.toFixed(2)}/${patch.nps_loss.toFixed(2)}`} />
       </dl>
       <p className="font-mono text-fg-muted text-meta tabular-nums">{dimensions(patch)}</p>
@@ -183,6 +213,7 @@ function PatchDetail({ patch, onClose, onSimulate }: DetailProps) {
                   <Stat label="Size" value={dimensions(patch)} />
                 </dl>
               </div>
+              <FpiBenchTable benches={patch.fpi_bench} />
               {patch.side_by_side_urls.length > 0 ? (
                 <section className="flex flex-col gap-2">
                   <h4 className="text-fg-muted text-label">Clean vs 3D patched</h4>
@@ -206,6 +237,7 @@ function PatchDetail({ patch, onClose, onSimulate }: DetailProps) {
               ) : null}
             </DialogBody>
             <DialogFooter>
+              <SheetLinks patch={patch} />
               <PrintLink patch={patch} />
               <Button size="sm" onClick={() => onSimulate(patch.id)}>
                 <Box />
@@ -238,14 +270,17 @@ export function PatchGallery({ patches, onSimulate }: GalleryProps) {
   const hasHero = suites.some((option) => option.value === HERO_SUITE);
   const [suite, setSuite] = useState(hasHero ? HERO_SUITE : "all");
   const [backend, setBackend] = useState<BackendFilter>("all");
+  const [mode, setMode] = useState<ModeFilter>("all");
   const [inspectId, setInspectId] = useState<string | null>(null);
   const suiteLabelId = useId();
   const backendLabelId = useId();
+  const modeLabelId = useId();
 
   const shown = patches.filter(
     (patch) =>
       (suite === "all" || patch.suite === suite) &&
-      (backend === "all" || patch.backend === backend),
+      (backend === "all" || patch.backend === backend) &&
+      (mode === "all" || patch.mode === mode),
   );
   const inspected = patches.find((patch) => patch.id === inspectId) ?? null;
 
@@ -279,6 +314,18 @@ export function PatchGallery({ patches, onSimulate }: GalleryProps) {
             options={BACKEND_OPTIONS}
             value={backend}
             onValueChange={setBackend}
+          />
+        </div>
+        <div className="flex items-center gap-2">
+          <span id={modeLabelId} className="text-fg-muted text-label">
+            Attack
+          </span>
+          <SegmentedControl
+            size="sm"
+            aria-labelledby={modeLabelId}
+            options={MODE_OPTIONS}
+            value={mode}
+            onValueChange={setMode}
           />
         </div>
         <Pill face="code" className="ml-auto">

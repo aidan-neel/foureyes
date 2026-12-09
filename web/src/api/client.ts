@@ -3,6 +3,7 @@ import {
   benchmarksSchema,
   type DatasetQuery,
   datasetSchema,
+  defenseSchema,
   healthSchema,
   patchesSchema,
   type RenderRequest,
@@ -38,6 +39,8 @@ export const unloadSim = () => request("/api/sim/unload", unloadSchema, { method
 export const getPatches = () => request("/api/patches", patchesSchema);
 
 export const getBenchmarks = () => request("/api/benchmarks", benchmarksSchema);
+
+export const getDefense = () => request("/api/defense", defenseSchema);
 
 export const renderSim = (body: RenderRequest, signal?: AbortSignal) =>
   request("/api/sim/render", renderResponseSchema, {

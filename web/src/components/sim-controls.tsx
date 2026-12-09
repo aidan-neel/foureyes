@@ -7,8 +7,12 @@ import {
   LIGHTINGS,
   type Lighting,
   type Patch,
+  POSTER_MOUNTS,
+  type PosterMount,
   SIM_MODELS,
   type SimModel,
+  STAGINGS,
+  type Staging,
   SURFACE_TYPES,
   type SurfaceType,
   WORLD_SCENES,
@@ -20,7 +24,10 @@ import {
   humanize,
   isDust2World,
   LIGHTING_LABELS,
+  MODE_LABELS,
   MODEL_LABELS,
+  MOUNT_LABELS,
+  STAGING_LABELS,
   SURFACE_LABELS,
   shortSuite,
   WORLD_LABELS,
@@ -28,6 +35,8 @@ import {
 
 export interface SimSettings {
   readonly worldScene: WorldScene;
+  readonly staging: Staging;
+  readonly mount: PosterMount;
   readonly character: Dust2Character;
   readonly surfaceType: SurfaceType;
   readonly lighting: Lighting;
@@ -44,6 +53,8 @@ type Spp = (typeof SPPS)[number];
 
 export const DEFAULT_SIM_SETTINGS: SimSettings = {
   worldScene: "dust2_a_site",
+  staging: "agent",
+  mount: "easel_flat",
   character: "t_phoenix",
   surfaceType: "cloth_fold",
   lighting: "sunny_direct",
@@ -56,6 +67,9 @@ export const DEFAULT_SIM_SETTINGS: SimSettings = {
 };
 
 const WORLD_OPTIONS = WORLD_SCENES.map((value) => ({ value, label: WORLD_LABELS[value] }));
+const POSTER_WORLD_OPTIONS = WORLD_OPTIONS.filter((option) => isDust2World(option.value));
+const STAGING_OPTIONS = STAGINGS.map((value) => ({ value, label: STAGING_LABELS[value] }));
+const MOUNT_OPTIONS = POSTER_MOUNTS.map((value) => ({ value, label: MOUNT_LABELS[value] }));
 const CHARACTER_OPTIONS = DUST2_CHARACTERS.map((value) => ({
   value,
   label: CHARACTER_LABELS[value],
@@ -109,8 +123,17 @@ const signedDeg = (value: number) => `${value > 0 ? "+" : ""}${value}°`;
 
 const patchOption = (patch: Patch) => ({
   value: patch.id,
-  label: `${humanize(patch.preset)} · ${BACKEND_LABELS[patch.backend]} · ${shortSuite(patch.suite_label)}`,
+  label: `${humanize(patch.preset)} · ${MODE_LABELS[patch.mode]} · ${BACKEND_LABELS[patch.backend]} · ${shortSuite(patch.suite_label)}`,
 });
+
+export function withStaging(settings: SimSettings, staging: Staging): SimSettings {
+  const worldScene =
+    staging === "poster" && !isDust2World(settings.worldScene)
+      ? DEFAULT_SIM_SETTINGS.worldScene
+      : settings.worldScene;
+
+  return { ...settings, staging, worldScene };
+}
 
 interface SimControlsProps {
   readonly patches: readonly Patch[];
@@ -127,6 +150,7 @@ export function SimControls(props: SimControlsProps) {
   const { patches, patchId, settings, rendering } = props;
   const set = (patch: Partial<SimSettings>) => props.onSettingsChange({ ...settings, ...patch });
   const disabled = rendering;
+  const poster = settings.staging === "poster";
 
   return (
     <form
@@ -147,16 +171,38 @@ export function SimControls(props: SimControlsProps) {
           disabled={disabled}
         />
       </Field>
+      <Field label="Staging">
+        <SegmentedControl
+          size="sm"
+          fullWidth
+          options={STAGING_OPTIONS}
+          value={settings.staging}
+          onValueChange={(staging) => props.onSettingsChange(withStaging(settings, staging))}
+          disabled={disabled}
+        />
+      </Field>
       <Field label="World">
         <Select
           size="sm"
-          options={WORLD_OPTIONS}
+          options={poster ? POSTER_WORLD_OPTIONS : WORLD_OPTIONS}
           value={settings.worldScene}
           onValueChange={(worldScene) => set({ worldScene })}
           disabled={disabled}
         />
       </Field>
-      {isDust2World(settings.worldScene) ? (
+      {poster ? (
+        <Field label="Mount">
+          <SegmentedControl
+            size="sm"
+            fullWidth
+            options={MOUNT_OPTIONS}
+            value={settings.mount}
+            onValueChange={(mount) => set({ mount })}
+            disabled={disabled}
+          />
+        </Field>
+      ) : null}
+      {!poster && isDust2World(settings.worldScene) ? (
         <Field label="Character">
           <SegmentedControl
             size="sm"
@@ -168,15 +214,17 @@ export function SimControls(props: SimControlsProps) {
           />
         </Field>
       ) : null}
-      <Field label="Surface">
-        <Select
-          size="sm"
-          options={SURFACE_OPTIONS}
-          value={settings.surfaceType}
-          onValueChange={(surfaceType) => set({ surfaceType })}
-          disabled={disabled}
-        />
-      </Field>
+      {poster ? null : (
+        <Field label="Surface">
+          <Select
+            size="sm"
+            options={SURFACE_OPTIONS}
+            value={settings.surfaceType}
+            onValueChange={(surfaceType) => set({ surfaceType })}
+            disabled={disabled}
+          />
+        </Field>
+      )}
       <Field label="Lighting">
         <SegmentedControl
           size="sm"

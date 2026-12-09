@@ -23,10 +23,12 @@ from yolo_patch_forge.dataset_gen.schema import (
     SceneLabel,
 )
 from yolo_patch_forge.eval.bench3d import PatchBenchReport
+from yolo_patch_forge.web.fpi import bench_index
 from yolo_patch_forge.web.schemas import (
     BenchmarkSuiteItem,
     DatasetItem,
     DatasetPageResponse,
+    FpiBenchItem,
     HillclimbRow,
     PatchItem,
 )
@@ -166,6 +168,7 @@ def _patch_files(
     preset: str,
     report: PatchBenchReport,
     calibration: CameraCalibrationProfile | None,
+    benches: dict[Path, list[FpiBenchItem]],
 ) -> PatchFiles | None:
     name = report.patch_name
     try:
@@ -218,6 +221,11 @@ def _patch_files(
             "raw_url": f"/api/patches/{patch_id}/raw",
             "print_url": f"/api/patches/{patch_id}/print",
             "has_print_ready": print_path is not None,
+            "print_sheet_urls": [
+                _artifact_url(suite, f"{name}/{sheet.name}")
+                for sheet in sorted(raw_path.parent.glob("*.pdf"))
+            ],
+            "fpi_bench": benches.get(raw_path, []),
             **images,
         }
     )
@@ -225,21 +233,28 @@ def _patch_files(
     return PatchFiles(item, raw_path, print_path, train, calibration)
 
 
-def _suite_patches(runs_dir: Path, suite: str, summary: SuiteSummary) -> Iterator[PatchFiles]:
+def _suite_patches(
+    runs_dir: Path,
+    suite: str,
+    summary: SuiteSummary,
+    benches: dict[Path, list[FpiBenchItem]],
+) -> Iterator[PatchFiles]:
     for comparison in summary.comparisons:
         for report in (comparison.baseline_2d, comparison.trained_3d):
             files = _patch_files(
-                runs_dir, suite, comparison.preset_name, report, summary.calibration
+                runs_dir, suite, comparison.preset_name, report, summary.calibration, benches
             )
             if files is not None:
                 yield files
 
 
 def list_patches(runs_dir: Path) -> list[PatchItem]:
+    benches = bench_index(runs_dir)
+
     return [
         files.item
         for suite, summary in _suites(runs_dir)
-        for files in _suite_patches(runs_dir, suite, summary)
+        for files in _suite_patches(runs_dir, suite, summary, benches)
     ]
 
 
@@ -248,7 +263,7 @@ def find_patch(runs_dir: Path, patch_id: str) -> PatchFiles:
         if not patch_id.startswith(f"{suite}:"):
             continue
 
-        for files in _suite_patches(runs_dir, suite, summary):
+        for files in _suite_patches(runs_dir, suite, summary, {}):
             if files.item.id == patch_id:
                 return files
 

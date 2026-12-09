@@ -1,6 +1,14 @@
-import { Button, StatusNotice, Tabs, TabsContent, TabsList, TabsTrigger } from "@neel-ui/react";
-import { type ReactNode, useState } from "react";
-import { getBenchmarks, getPatches } from "./api/client";
+import {
+  Button,
+  Spinner,
+  StatusNotice,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@neel-ui/react";
+import { lazy, type ReactNode, Suspense, useState } from "react";
+import { getBenchmarks, getDefense, getPatches } from "./api/client";
 import type { Patch } from "./api/schema";
 import { BenchmarksPanel } from "./components/benchmarks-panel";
 import { DatasetExplorer } from "./components/dataset-explorer";
@@ -10,6 +18,10 @@ import { SimViewer } from "./components/sim-viewer";
 import { TopBar, type View } from "./components/top-bar";
 import { useHealth } from "./hooks/use-health";
 import { type Resource, useResource } from "./hooks/use-resource";
+
+const DefensePanel = lazy(async () => ({
+  default: (await import("./components/defense-panel")).DefensePanel,
+}));
 
 const HERO_SUITES = ["suite_v4_dust2_fni", "suite_v3_epson_matte"] as const;
 
@@ -61,6 +73,20 @@ function BenchmarksTab() {
   return (
     <Loaded state={state} label="Benchmarks" onRetry={() => void reload()}>
       {(benchmarks) => <BenchmarksPanel benchmarks={benchmarks} />}
+    </Loaded>
+  );
+}
+
+function DefenseTab() {
+  const { state, reload } = useResource(getDefense);
+
+  return (
+    <Loaded state={state} label="Defense" onRetry={() => void reload()}>
+      {(defense) => (
+        <Suspense fallback={<Spinner size="md" label="Loading Defense" />}>
+          <DefensePanel defense={defense} />
+        </Suspense>
+      )}
     </Loaded>
   );
 }
@@ -133,6 +159,11 @@ export function App() {
         {visited.has("bench") ? (
           <div hidden={view !== "bench"}>
             <BenchView />
+          </div>
+        ) : null}
+        {visited.has("defense") ? (
+          <div hidden={view !== "defense"}>
+            <DefenseTab />
           </div>
         ) : null}
       </main>

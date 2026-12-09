@@ -3,9 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { renderSim } from "../api/client";
 import type { Detection, Patch, RenderResponse } from "../api/schema";
 import { errorMessage } from "../hooks/use-resource";
-import { formatMs, humanize, pngDataUrl } from "../lib/format";
+import { formatMs, humanize, MOUNT_LABELS, pngDataUrl } from "../lib/format";
+import { FpiBenchTable } from "./fpi-bench";
 import { Frame, FrameEmpty, ZoomImage } from "./media";
-import { DEFAULT_SIM_SETTINGS, SimControls, type SimSettings } from "./sim-controls";
+import { DEFAULT_SIM_SETTINGS, SimControls, type SimSettings, withStaging } from "./sim-controls";
 
 const MAX_PILLS = 6;
 
@@ -53,6 +54,8 @@ function useSimRender() {
           spp: Number(settings.spp),
           model: settings.model,
           seed: settings.seed,
+          staging: settings.staging,
+          mount: settings.mount,
         },
         current.signal,
       );
@@ -171,14 +174,25 @@ interface SimViewerProps {
   readonly offline: boolean;
 }
 
+const stagingFor = (patch: Patch | null) => (patch?.mode === "fpi" ? "poster" : "agent");
+
 export function SimViewer({ patches, patchId, onPatchChange, offline }: SimViewerProps) {
-  const [settings, setSettings] = useState(DEFAULT_SIM_SETTINGS);
+  const patch = patches.find((item) => item.id === patchId) ?? null;
+  const [settings, setSettings] = useState(() =>
+    withStaging(DEFAULT_SIM_SETTINGS, stagingFor(patch)),
+  );
+  const [stagedPatchId, setStagedPatchId] = useState(patchId);
   const [overlays, setOverlays] = useState(true);
   const { state, render, dismiss } = useSimRender();
-  const patch = patches.find((item) => item.id === patchId) ?? null;
   const result = lastResult(state);
   const rendering = state.status === "rendering";
   const target = patch?.target_class ?? null;
+  const posterResult = result?.staging === "poster";
+
+  if (patchId !== stagedPatchId) {
+    setStagedPatchId(patchId);
+    setSettings((current) => withStaging(current, stagingFor(patch)));
+  }
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[300px_minmax(0,1fr)] lg:gap-8">
@@ -207,6 +221,11 @@ export function SimViewer({ patches, patchId, onPatchChange, offline }: SimViewe
               {result.spp} spp · {result.model.replace(".pt", "")}
             </Pill>
           ) : null}
+          {result && posterResult ? (
+            <Pill face="code" size="sm">
+              Poster · {MOUNT_LABELS[result.mount]}
+            </Pill>
+          ) : null}
           <div className="flex-1" />
           <Switch
             size="sm"
@@ -225,7 +244,7 @@ export function SimViewer({ patches, patchId, onPatchChange, offline }: SimViewe
         ) : null}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Pane
-            label="Clean"
+            label={posterResult ? "Gray Poster Control" : "Clean"}
             raw={result ? pngDataUrl(result.clean_image_b64) : null}
             annotated={result ? pngDataUrl(result.clean_annotated_b64) : null}
             overlays={overlays}
@@ -234,7 +253,7 @@ export function SimViewer({ patches, patchId, onPatchChange, offline }: SimViewe
             target={target}
           />
           <Pane
-            label="3D Patched"
+            label={posterResult ? "Patch Poster" : "3D Patched"}
             raw={result ? pngDataUrl(result.patched_image_b64) : null}
             annotated={result ? pngDataUrl(result.patched_annotated_b64) : null}
             overlays={overlays}
@@ -243,6 +262,11 @@ export function SimViewer({ patches, patchId, onPatchChange, offline }: SimViewe
             target={target}
           />
         </div>
+        {patch && settings.staging === "poster" && patch.fpi_bench.length > 0 ? (
+          <div className="border-line border-t pt-4">
+            <FpiBenchTable benches={patch.fpi_bench} />
+          </div>
+        ) : null}
         {patch && (patch.grid_url || patch.full_world_grid_url) ? (
           <section
             aria-label="Proof pack"
