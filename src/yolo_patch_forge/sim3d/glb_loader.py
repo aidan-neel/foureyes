@@ -17,6 +17,7 @@ from yolo_patch_forge.sim3d.glb_math import (
     LoadedCharacter,
     MaterialSpec,
     axis_angle_quat,
+    build_chest_square_patch,
     fit_torso_patch_mesh,
     quat_multiply,
     quat_to_matrix,
@@ -282,31 +283,6 @@ def _is_cs2_upper_body(mat_name: str) -> bool:
     return "body" in low and "legs" not in low and "lowerbody" not in low
 
 
-def _merge_torso_for_patch(torso_parts: list[GLBMeshPart], character_id: str) -> GLBMeshPart:
-    """Merge upper-body garment primitives with clean chest-centered planar-cloth UVs."""
-    vert_chunks, face_chunks = [], []
-    offset = 0
-    for part in torso_parts:
-        vert_chunks.append(part.vertices)
-        face_chunks.append(part.faces + offset)
-        offset += len(part.vertices)
-
-    verts = np.concatenate(vert_chunks, axis=0).astype(np.float32)
-    faces = np.concatenate(face_chunks, axis=0).astype(np.uint32)
-    su = np.clip(0.5 + verts[:, 0] / 0.56, 0.0, 1.0)
-    sv = np.clip((1.52 - verts[:, 1]) / 0.62, 0.0, 1.0)
-    uvs = np.stack([su, sv], axis=1).astype(np.float32)
-    normals = compute_vertex_normals(verts, faces)
-    spec = MaterialSpec(
-        material_key=f"{character_id}_patched_shirt",
-        base_color_rgb=(0.5, 0.5, 0.5),
-        roughness=0.84,
-        sheen=0.35,
-    )
-
-    return GLBMeshPart("patch", verts, faces, uvs, normals, spec)
-
-
 def load_glb_character(
     path: Path,
     character_id: Dust2CharacterType,
@@ -392,7 +368,8 @@ def load_glb_character(
     if not clean_torso:
         clean_torso = [body_parts.pop(0)]
 
-    patched_torso = _merge_torso_for_patch(clean_torso, character_id)
+    all_norm_verts = np.concatenate([p.vertices for p in (*body_parts, *clean_torso)], axis=0)
+    patched_torso = build_chest_square_patch(all_norm_verts, character_id, side_m=0.34)
     torso_verts = np.concatenate([p.vertices for p in clean_torso], axis=0)
 
     return LoadedCharacter(

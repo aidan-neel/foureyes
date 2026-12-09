@@ -356,12 +356,8 @@ class Dust2WorldSimulator:
         sun_frame = look_at_matrix(np.zeros(3), -sun_travel, np.array([0.0, 1.0, 0.0]))
 
         def configure() -> None:
-            for name, vw, nw in placed_body:
+            for name, vw, nw in (*placed_body, *placed_clean):
                 params[f"{name}.vertex_positions"] = mi.Float(vw.astype(np.float32).ravel())
-                params[f"{name}.vertex_normals"] = mi.Float(nw.astype(np.float32).ravel())
-            for name, vw, nw in placed_clean:
-                active = vw + _PARKED_OFFSET if show_patch else vw
-                params[f"{name}.vertex_positions"] = mi.Float(active.astype(np.float32).ravel())
                 params[f"{name}.vertex_normals"] = mi.Float(nw.astype(np.float32).ravel())
             active_patch = patch_verts if show_patch else (patch_verts + _PARKED_OFFSET)
             params["patch.vertex_positions"] = mi.Float(active_patch.astype(np.float32).ravel())

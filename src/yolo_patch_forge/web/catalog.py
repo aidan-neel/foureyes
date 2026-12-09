@@ -33,7 +33,7 @@ from yolo_patch_forge.web.schemas import (
 
 logger = logging.getLogger(__name__)
 
-ARTIFACT_SUFFIXES = frozenset({".png", ".json", ".md", ".tsv"})
+ARTIFACT_SUFFIXES = frozenset({".png", ".pdf", ".json", ".md", ".tsv"})
 DATASET_SUFFIXES = frozenset({".png", ".json", ".jsonl", ".md"})
 MAX_PAGE_SIZE = 60
 

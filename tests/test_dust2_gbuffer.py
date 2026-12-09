@@ -72,3 +72,21 @@ def test_all_anchor_fni_loss_monotonic_and_finite() -> None:
     loss_hi.backward()
     assert high.grad is not None
     assert float(high.grad[0, 0, 0]) > float(high.grad[0, 1, 0]) > 0.0
+
+
+def test_letter_print_sheet_export(tmp_path) -> None:
+    from PIL import Image
+
+    from yolo_patch_forge.attacks.patch_io import save_letter_print_sheet, save_tiled_letter_pdf
+
+    patch = torch.full((1, 3, 64, 64), 0.35)
+    png_out = tmp_path / "sheet.png"
+    pdf_out = tmp_path / "sheet.pdf"
+    tiled_out = tmp_path / "tiled_2x2.pdf"
+    save_letter_print_sheet(patch, png_out, pdf_path=pdf_out, side_cm=20.0, dpi=150)
+    save_tiled_letter_pdf(patch, tiled_out, side_cm=34.0, dpi=150)
+
+    assert png_out.is_file() and pdf_out.is_file() and tiled_out.is_file()
+    with Image.open(png_out) as im:
+        assert im.size == (1275, 1650)
+        assert round(im.info["dpi"][0]) == 150

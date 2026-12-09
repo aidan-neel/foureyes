@@ -13,7 +13,12 @@ import torch
 import torch.nn.functional as F
 
 from yolo_patch_forge.attacks.losses import compute_nps_loss, compute_tv_loss
-from yolo_patch_forge.attacks.patch_io import load_patch_tensor, patch_to_image, save_patch_pngs
+from yolo_patch_forge.attacks.patch_io import (
+    load_patch_tensor,
+    patch_to_image,
+    save_patch_pngs,
+    save_tiled_letter_pdf,
+)
 from yolo_patch_forge.attacks.pyramid import PatchParameterization, init_patch
 from yolo_patch_forge.config import (
     Dust2CharacterType,
@@ -390,7 +395,12 @@ def train_dust2_gbuffer_patch(
     np_rng = np.random.default_rng(cfg.seed)
     torch_rng = torch.Generator(device="cpu").manual_seed(cfg.seed)
 
-    printer = PrinterConfig(profile="epson_enhanced_matte")
+    printer = PrinterConfig(
+        profile="epson_enhanced_matte",
+        physical_width_cm=34.0,
+        physical_height_cm=34.0,
+        print_dpi=300,
+    )
     ensemble = YOLOEnsemble(list(cfg.models), weights_dir=settings.weights_dir, device=str(device))
 
     if cfg.init_patch_path is not None:
@@ -415,59 +425,42 @@ def train_dust2_gbuffer_patch(
     history: list[dict[str, object]] = []
     started = time.perf_counter()
 
-    if cfg.steps > 0:
-        stage1_patch = _run_stage(
-            cfg.param_style,
-            init,
-            cfg.param_style,
-            cfg.steps,
-            cfg.lr,
-            cfg.weight_decay,
-            cfg,
-            views,
-            by_agent,
-            val_batch,
-            ensemble,
-            printer,
-            np_rng,
-            torch_rng,
-            device,
-            use_amp,
-            started,
-            log_every,
-            history,
+    shared = (
+        cfg,
+        views,
+        by_agent,
+        val_batch,
+        ensemble,
+        printer,
+        np_rng,
+        torch_rng,
+        device,
+        use_amp,
+        started,
+        log_every,
+        history,
+    )
+    stage1_patch = (
+        _run_stage(
+            cfg.param_style, init, cfg.param_style, cfg.steps, cfg.lr, cfg.weight_decay, *shared
         )
-    else:
-        stage1_patch = init.detach().clamp(0.0, 1.0)
-    if cfg.raw_refine_steps > 0:
-        final_patch = _run_stage(
-            "raw_refine",
-            stage1_patch,
-            "raw",
-            cfg.raw_refine_steps,
-            cfg.raw_refine_lr,
-            0.0,
-            cfg,
-            views,
-            by_agent,
-            val_batch,
-            ensemble,
-            printer,
-            np_rng,
-            torch_rng,
-            device,
-            use_amp,
-            started,
-            log_every,
-            history,
+        if cfg.steps > 0
+        else init.detach().clamp(0.0, 1.0)
+    )
+    final_patch = (
+        _run_stage(
+            "raw_refine", stage1_patch, "raw", cfg.raw_refine_steps, cfg.raw_refine_lr, 0.0, *shared
         )
-    else:
-        final_patch = stage1_patch
+        if cfg.raw_refine_steps > 0
+        else stage1_patch
+    )
 
     raw_path = output_dir / "patch_raw.png"
     print_path = output_dir / "patch_print_ready.png"
     soft_path = output_dir / "patch_epson_softproof.png"
+    tiled_pdf = output_dir / "patch_print_sheet_letter_2x2.pdf"
     save_patch_pngs(final_patch, raw_path, print_path, printer)
+    save_tiled_letter_pdf(final_patch, tiled_pdf, side_cm=printer.physical_width_cm)
     patch_to_image(epson_soft_proof_srgb(final_patch)).save(soft_path)
 
     total_steps = cfg.steps + cfg.raw_refine_steps

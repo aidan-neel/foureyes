@@ -6,11 +6,13 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from yolo_patch_forge.config import PrinterConfig
 
 _MAX_PRINT_SIDE_PX = 4096
+_LETTER_W_IN = 8.5
+_LETTER_H_IN = 11.0
 
 
 def patch_to_image(patch_srgb: torch.Tensor) -> Image.Image:
@@ -43,6 +45,158 @@ def save_patch_pngs(
     print_path.parent.mkdir(parents=True, exist_ok=True)
     printed = image.resize((round(width * scale), round(height * scale)), Image.Resampling.LANCZOS)
     printed.save(print_path, dpi=(dpi, dpi))
+
+
+def save_letter_print_sheet(
+    patch_srgb: torch.Tensor,
+    png_path: Path,
+    *,
+    pdf_path: Path | None = None,
+    side_cm: float = 20.0,
+    dpi: int = 300,
+    title: str = "T-SHIRT CHEST SQUARE PATCH · 20.0 × 20.0 CM",
+) -> None:
+    """Save an 8.5×11" US Letter print sheet at 300 DPI with crop marks and a 10 cm ruler."""
+    page_w = round(_LETTER_W_IN * dpi)
+    page_h = round(_LETTER_H_IN * dpi)
+    side_px = round(side_cm / 2.54 * dpi)
+    if side_px > page_w - 60:
+        raise ValueError(f"{side_cm} cm patch exceeds US Letter width at {dpi} DPI")
+
+    sheet = Image.new("RGB", (page_w, page_h), (255, 255, 255))
+    patch_img = patch_to_image(patch_srgb).resize((side_px, side_px), Image.Resampling.LANCZOS)
+
+    left = (page_w - side_px) // 2
+    top = int(round(0.85 * dpi))
+    sheet.paste(patch_img, (left, top))
+
+    draw = ImageDraw.Draw(sheet)
+    ink = (28, 28, 28)
+    muted = (95, 95, 95)
+
+    # Outer crop/cut marks 3 mm outside the square so zero ink lands on the patch.
+    gap = round(0.3 / 2.54 * dpi)
+    arm = round(0.6 / 2.54 * dpi)
+    right = left + side_px
+    bottom = top + side_px
+    for cx, cy, sx, sy in (
+        (left, top, -1, -1),
+        (right, top, 1, -1),
+        (left, bottom, -1, 1),
+        (right, bottom, 1, 1),
+    ):
+        draw.line([(cx + sx * gap, cy), (cx + sx * (gap + arm), cy)], fill=ink, width=4)
+        draw.line([(cx, cy + sy * gap), (cx, cy + sy * (gap + arm))], fill=ink, width=4)
+
+    # 10.0 cm physical calibration ruler bar below the patch.
+    ruler_px = round(10.0 / 2.54 * dpi)
+    ruler_y = bottom + round(0.45 * dpi)
+    ruler_x0 = (page_w - ruler_px) // 2
+    ruler_x1 = ruler_x0 + ruler_px
+    draw.line([(ruler_x0, ruler_y), (ruler_x1, ruler_y)], fill=ink, width=6)
+    for cm in range(11):
+        tx = ruler_x0 + round(cm * ruler_px / 10.0)
+        tick = 28 if cm % 5 == 0 else 16
+        draw.line([(tx, ruler_y - tick), (tx, ruler_y + tick)], fill=ink, width=4)
+
+    draw.text((left, round(0.32 * dpi)), title, fill=ink)
+    draw.text(
+        (left, round(0.50 * dpi)),
+        "PRINT AT 100% SCALE (NO FIT-TO-PAGE) · EPSON ENHANCED MATTE · CUT ON CROP MARKS",
+        fill=muted,
+    )
+    draw.text(
+        (ruler_x0, ruler_y + 38),
+        "SCALE CHECK: THIS BAR MUST MEASURE EXACTLY 10.0 CM (0 --- 5 --- 10 CM)",
+        fill=muted,
+    )
+
+    png_path.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(png_path, dpi=(dpi, dpi))
+    if pdf_path is not None:
+        pdf_path.parent.mkdir(parents=True, exist_ok=True)
+        sheet.save(pdf_path, "PDF", resolution=float(dpi))
+
+
+def save_tiled_letter_pdf(
+    patch_srgb: torch.Tensor,
+    pdf_path: Path,
+    *,
+    side_cm: float = 34.0,
+    dpi: int = 300,
+    overlap_cm: float = 0.8,
+) -> None:
+    """Save a 4-page 2×2 tiled US Letter (8.5×11") PDF at 300 DPI for a large T-shirt square.
+
+    Each quadrant prints half the square plus an overlap glue tab, outer crop marks, alignment
+    labels (TL/TR/BL/BR), and a 10.0 cm physical scale verification bar on page 1.
+    """
+    page_w = round(_LETTER_W_IN * dpi)
+    page_h = round(_LETTER_H_IN * dpi)
+    full_px = round(side_cm / 2.54 * dpi)
+    half_px = full_px // 2
+    ov_px = round(overlap_cm / 2.54 * dpi)
+    full_img = patch_to_image(patch_srgb).resize((full_px, full_px), Image.Resampling.LANCZOS)
+
+    ink = (28, 28, 28)
+    muted = (95, 95, 95)
+    gap = round(0.25 / 2.54 * dpi)
+    arm = round(0.55 / 2.54 * dpi)
+
+    quadrants = (
+        ("PAGE 1/4 · TOP-LEFT (TL)", 0, 0, half_px + ov_px, half_px + ov_px),
+        ("PAGE 2/4 · TOP-RIGHT (TR)", half_px - ov_px, 0, full_px, half_px + ov_px),
+        ("PAGE 3/4 · BOTTOM-LEFT (BL)", 0, half_px - ov_px, half_px + ov_px, full_px),
+        ("PAGE 4/4 · BOTTOM-RIGHT (BR)", half_px - ov_px, half_px - ov_px, full_px, full_px),
+    )
+
+    pages: list[Image.Image] = []
+    for idx, (label, x0, y0, x1, y1) in enumerate(quadrants):
+        tile = full_img.crop((x0, y0, x1, y1))
+        tw, th = tile.size
+        page = Image.new("RGB", (page_w, page_h), (255, 255, 255))
+        left = (page_w - tw) // 2
+        top = round(0.9 * dpi)
+        page.paste(tile, (left, top))
+
+        draw = ImageDraw.Draw(page)
+        right = left + tw
+        bottom = top + th
+        for cx, cy, sx, sy in (
+            (left, top, -1, -1),
+            (right, top, 1, -1),
+            (left, bottom, -1, 1),
+            (right, bottom, 1, 1),
+        ):
+            draw.line([(cx + sx * gap, cy), (cx + sx * (gap + arm), cy)], fill=ink, width=4)
+            draw.line([(cx, cy + sy * gap), (cx, cy + sy * (gap + arm))], fill=ink, width=4)
+
+        draw.text(
+            (left, round(0.32 * dpi)),
+            f"{label} · {side_cm:.0f} × {side_cm:.0f} CM T-SHIRT SQUARE",
+            fill=ink,
+        )
+        draw.text(
+            (left, round(0.52 * dpi)),
+            f"PRINT 100% SCALE (NO FIT) · EPSON ENHANCED MATTE · {overlap_cm:.1f} CM OVERLAP",
+            fill=muted,
+        )
+        if idx == 0:
+            ruler_px = round(10.0 / 2.54 * dpi)
+            ry = bottom + round(0.5 * dpi)
+            rx0 = (page_w - ruler_px) // 2
+            draw.line([(rx0, ry), (rx0 + ruler_px, ry)], fill=ink, width=6)
+            for cm in range(11):
+                tx = rx0 + round(cm * ruler_px / 10.0)
+                tick = 26 if cm % 5 == 0 else 14
+                draw.line([(tx, ry - tick), (tx, ry + tick)], fill=ink, width=4)
+            draw.text(
+                (rx0, ry + 34), "SCALE CHECK: EXACTLY 10.0 CM (0 --- 5 --- 10 CM)", fill=muted
+            )
+        pages.append(page)
+
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pages[0].save(pdf_path, "PDF", resolution=float(dpi), save_all=True, append_images=pages[1:])
 
 
 def load_patch_tensor(
