@@ -43,10 +43,13 @@ def main() -> int:
     parser.add_argument("--lr", type=float, default=0.08)
     parser.add_argument("--weight-decay", type=float, default=0.015)
     parser.add_argument("--tv-weight", type=float, default=0.16)
+    parser.add_argument("--tv-ceiling", type=float, default=None)
     parser.add_argument("--nps-weight", type=float, default=0.04)
+    parser.add_argument("--nps-ceiling", type=float, default=None)
     parser.add_argument("--gamut-weight", type=float, default=0.08)
     parser.add_argument("--lse-beta", type=float, default=8.0)
     parser.add_argument("--topk", type=int, default=32)
+    parser.add_argument("--fni-margin", type=float, default=0.0)
     parser.add_argument("--decoy-class-id", type=int, default=None)
     parser.add_argument("--decoy-weight", type=float, default=0.0)
     parser.add_argument("--worst-model-weight", type=float, default=0.0)
@@ -96,10 +99,13 @@ def main() -> int:
         lr=args.lr,
         weight_decay=args.weight_decay,
         tv_weight=args.tv_weight,
+        tv_ceiling=args.tv_ceiling,
         nps_weight=args.nps_weight,
+        nps_ceiling=args.nps_ceiling,
         gamut_weight=args.gamut_weight,
         lse_beta=args.lse_beta,
         topk_anchors=args.topk,
+        fni_margin=args.fni_margin,
         decoy_class_id=args.decoy_class_id,
         decoy_weight=args.decoy_weight,
         adaptive_agent_sampling=not args.no_adaptive_agents,

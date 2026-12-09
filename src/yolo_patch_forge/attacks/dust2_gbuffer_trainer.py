@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from yolo_patch_forge.attacks.losses import compute_nps_loss, compute_tv_loss
 from yolo_patch_forge.attacks.patch_io import load_patch_tensor, patch_to_image, save_patch_pngs
@@ -61,10 +62,13 @@ class Dust2GBufferTrainConfig:
     ema_decay: float = 0.985
     attack_weight: float = 1.0
     tv_weight: float = 0.22
+    tv_ceiling: float | None = None
     nps_weight: float = 0.05
+    nps_ceiling: float | None = None
     gamut_weight: float = 0.08
     lse_beta: float = 8.0
     topk_anchors: int = 32
+    fni_margin: float = 0.0
     decoy_class_id: int | None = None
     decoy_weight: float = 0.0
     adaptive_agent_sampling: bool = True
@@ -82,18 +86,20 @@ def compute_all_anchor_fni_loss(
     *,
     lse_beta: float = 8.0,
     topk: int = 32,
+    fni_margin: float = 0.0,
     decoy_class_id: int | None = None,
     decoy_weight: float = 0.0,
 ) -> torch.Tensor:
-    """Top-K focused all-anchor Person-FNI loss `(B, N, C) -> scalar` with optional decoy hijack."""
+    """Top-K focused all-anchor Person-FNI loss `(B, N, C) -> scalar` with margin & decoy."""
     probs = class_probs[:, :, target_class_id].clamp(0.0, 0.9999)
     k = min(topk, probs.shape[1])
     top_p = probs.topk(k, dim=1).values
-    bce = -torch.log((1.0 - top_p).clamp_min(1e-4))
+    eff_p = F.relu(top_p - fni_margin) / (1.0 - fni_margin) if fni_margin > 0.0 else top_p
+    bce = -torch.log((1.0 - eff_p).clamp_min(1e-4))
     hard_max = bce[:, 0]
     soft_max = (torch.logsumexp(lse_beta * bce, dim=1) - math.log(float(k))) / lse_beta
     topk_mean = bce.mean(dim=1)
-    suppression = (0.40 * hard_max + 0.35 * soft_max + 0.25 * topk_mean).mean()
+    suppression = (0.45 * hard_max + 0.35 * soft_max + 0.20 * topk_mean).mean()
 
     if decoy_class_id is not None and decoy_weight > 0.0:
         decoy_peak = class_probs[:, :, decoy_class_id].clamp(0.0, 1.0).amax(dim=1)
@@ -168,21 +174,31 @@ def _forward_ensemble_step(
     cfg: Dust2GBufferTrainConfig,
     use_amp: bool,
     step: int,
+    model_peak_ema: np.ndarray,
 ) -> tuple[torch.Tensor, float, dict[str, float], np.ndarray]:
-    """Accumulate `dL/dframes` across active ensemble models one at a time for low peak VRAM."""
+    """Accumulate `dL/dframes` across active ensemble models with optional worst-model balance."""
     frames_det = frames.detach().requires_grad_(True)
     active_ids = _active_model_indices(
         step, len(ensemble.models), cfg.core_models_count, cfg.aux_models_per_step
     )
-    raw_weights = [
-        cfg.aux_loss_boost if idx >= cfg.core_models_count else 1.0 for idx in active_ids
-    ]
-    w_sum = float(sum(raw_weights))
+    base_w = np.array(
+        [cfg.aux_loss_boost if idx >= cfg.core_models_count else 1.0 for idx in active_ids],
+        dtype=np.float64,
+    )
+    base_w /= base_w.sum()
+    if cfg.worst_model_weight > 0.0 and len(active_ids) > 1:
+        peaks_active = np.array([model_peak_ema[idx] for idx in active_ids], dtype=np.float64)
+        hard_w = np.power(np.clip(peaks_active, 0.0, 1.0) + 0.04, 2.0)
+        hard_w /= hard_w.sum()
+        weights = (1.0 - cfg.worst_model_weight) * base_w + cfg.worst_model_weight * hard_w
+    else:
+        weights = base_w
+
     per_model_losses: list[float] = []
     per_model_peaks: dict[str, float] = {}
     per_img_peak_sum = np.zeros((frames.shape[0],), dtype=np.float64)
 
-    for idx, rw in zip(active_ids, raw_weights, strict=True):
+    for idx, w in zip(active_ids, weights.tolist(), strict=True):
         model = ensemble.models[idx]
         name = cfg.models[idx]
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
@@ -193,14 +209,17 @@ def _forward_ensemble_step(
             cfg.target_class_id,
             lse_beta=cfg.lse_beta,
             topk=cfg.topk_anchors,
+            fni_margin=cfg.fni_margin,
             decoy_class_id=cfg.decoy_class_id,
             decoy_weight=cfg.decoy_weight,
         )
-        (loss_m * ((rw / w_sum) * cfg.attack_weight)).backward()
+        (loss_m * (w * cfg.attack_weight)).backward()
         per_model_losses.append(float(loss_m.detach().item()))
         img_peaks = probs_f[:, :, cfg.target_class_id].detach().amax(dim=1).cpu().numpy()
         per_img_peak_sum += img_peaks
-        per_model_peaks[name] = float(img_peaks.mean())
+        mean_pk = float(img_peaks.mean())
+        model_peak_ema[idx] = 0.85 * model_peak_ema[idx] + 0.15 * mean_pk
+        per_model_peaks[name] = mean_pk
 
     assert frames_det.grad is not None
     mean_loss = float(np.mean(per_model_losses))
@@ -239,6 +258,7 @@ def _run_stage(
     det_eot = Dust2GBufferEoT(deterministic=True)
     val_black, val_irrad, val_uv = val_batch
     view_peak_ema = np.full((len(views),), 0.5, dtype=np.float64)
+    model_peak_ema = np.full((len(ensemble.models),), 0.3, dtype=np.float64)
 
     for step in range(steps):
         lr = _cosine_lr(
@@ -261,7 +281,7 @@ def _run_stage(
             patch, l_black, e_irrad, uv_grid, printer, cfg.eot, torch_rng
         )
         grad_frames, atk_loss, peaks, img_peaks = _forward_ensemble_step(
-            ensemble, frames, cfg, use_amp, step
+            ensemble, frames, cfg, use_amp, step, model_peak_ema
         )
         frames.backward(grad_frames)
 
@@ -272,7 +292,17 @@ def _run_stage(
         tv = compute_tv_loss(patch_reg)
         nps = compute_nps_loss(patch_reg)
         gamut = compute_epson_gamut_loss(patch_reg)
-        reg_loss = cfg.tv_weight * tv + cfg.nps_weight * nps + cfg.gamut_weight * gamut
+        tv_term = (
+            cfg.tv_weight * F.relu(tv - cfg.tv_ceiling) + 0.02 * tv
+            if cfg.tv_ceiling is not None
+            else cfg.tv_weight * tv
+        )
+        nps_term = (
+            cfg.nps_weight * F.relu(nps - cfg.nps_ceiling) + 0.01 * nps
+            if cfg.nps_ceiling is not None
+            else cfg.nps_weight * nps
+        )
+        reg_loss = tv_term + nps_term + cfg.gamut_weight * gamut
         reg_loss.backward()
 
         torch.nn.utils.clip_grad_norm_(param.parameters(), max_norm=2.5)
