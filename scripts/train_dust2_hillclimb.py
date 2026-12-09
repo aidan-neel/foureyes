@@ -47,6 +47,8 @@ def main() -> int:
     parser.add_argument("--gamut-weight", type=float, default=0.08)
     parser.add_argument("--lse-beta", type=float, default=8.0)
     parser.add_argument("--topk", type=int, default=32)
+    parser.add_argument("--decoy-class-id", type=int, default=None)
+    parser.add_argument("--decoy-weight", type=float, default=0.0)
     parser.add_argument("--worst-model-weight", type=float, default=0.0)
     parser.add_argument("--patch-resolution", type=int, default=256)
     parser.add_argument("--spp", type=int, default=16)
@@ -98,6 +100,8 @@ def main() -> int:
         gamut_weight=args.gamut_weight,
         lse_beta=args.lse_beta,
         topk_anchors=args.topk,
+        decoy_class_id=args.decoy_class_id,
+        decoy_weight=args.decoy_weight,
         adaptive_agent_sampling=not args.no_adaptive_agents,
         hard_view_mining_frac=args.hard_view_frac,
         aux_loss_boost=args.aux_loss_boost,

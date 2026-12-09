@@ -65,6 +65,8 @@ class Dust2GBufferTrainConfig:
     gamut_weight: float = 0.08
     lse_beta: float = 8.0
     topk_anchors: int = 32
+    decoy_class_id: int | None = None
+    decoy_weight: float = 0.0
     adaptive_agent_sampling: bool = True
     hard_view_mining_frac: float = 0.5
     aux_loss_boost: float = 1.25
@@ -80,12 +82,10 @@ def compute_all_anchor_fni_loss(
     *,
     lse_beta: float = 8.0,
     topk: int = 32,
+    decoy_class_id: int | None = None,
+    decoy_weight: float = 0.0,
 ) -> torch.Tensor:
-    """Top-K focused all-anchor Person-FNI loss `(B, N, C) -> scalar`.
-
-    Applies LogSumExp ONLY over the top-K `person` anchors so 8,300+ background zero anchors
-    cannot drown out surviving detections, and subtracts `ln(K)/beta` so the floor is 0.0.
-    """
+    """Top-K focused all-anchor Person-FNI loss `(B, N, C) -> scalar` with optional decoy hijack."""
     probs = class_probs[:, :, target_class_id].clamp(0.0, 0.9999)
     k = min(topk, probs.shape[1])
     top_p = probs.topk(k, dim=1).values
@@ -93,8 +93,14 @@ def compute_all_anchor_fni_loss(
     hard_max = bce[:, 0]
     soft_max = (torch.logsumexp(lse_beta * bce, dim=1) - math.log(float(k))) / lse_beta
     topk_mean = bce.mean(dim=1)
+    suppression = (0.40 * hard_max + 0.35 * soft_max + 0.25 * topk_mean).mean()
 
-    return (0.40 * hard_max + 0.35 * soft_max + 0.25 * topk_mean).mean()
+    if decoy_class_id is not None and decoy_weight > 0.0:
+        decoy_peak = class_probs[:, :, decoy_class_id].clamp(0.0, 1.0).amax(dim=1)
+        decoy_loss = -torch.log(decoy_peak.clamp_min(1e-4)).mean()
+        return suppression + decoy_weight * decoy_loss
+
+    return suppression
 
 
 def _cosine_lr(step: int, total: int, peak: float, warmup: int, min_ratio: float) -> float:
@@ -187,6 +193,8 @@ def _forward_ensemble_step(
             cfg.target_class_id,
             lse_beta=cfg.lse_beta,
             topk=cfg.topk_anchors,
+            decoy_class_id=cfg.decoy_class_id,
+            decoy_weight=cfg.decoy_weight,
         )
         (loss_m * ((rw / w_sum) * cfg.attack_weight)).backward()
         per_model_losses.append(float(loss_m.detach().item()))
@@ -302,16 +310,25 @@ def _run_stage(
 
         if step >= ema_start and (step % 200 == 0 or step == steps - 1):
             with torch.no_grad():
-                val_frames = composite_gbuffer_batch(
-                    ema.clamp(0.0, 1.0), val_black, val_irrad, val_uv, printer, det_eot
-                )
-                val_peaks = []
-                for model in ensemble.models:
-                    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
-                        _, vprobs = model.forward_raw(val_frames)
-                    val_peaks.append(
-                        float(vprobs[:, :, cfg.target_class_id].float().amax(dim=1).mean().item())
+                val_peaks: list[float] = []
+                for v_start in range(0, val_black.shape[0], 12):
+                    v_end = min(v_start + 12, val_black.shape[0])
+                    val_frames = composite_gbuffer_batch(
+                        ema.clamp(0.0, 1.0),
+                        val_black[v_start:v_end],
+                        val_irrad[v_start:v_end],
+                        val_uv[v_start:v_end],
+                        printer,
+                        det_eot,
                     )
+                    for model in ensemble.models:
+                        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+                            _, vprobs = model.forward_raw(val_frames)
+                        val_peaks.append(
+                            float(
+                                vprobs[:, :, cfg.target_class_id].float().amax(dim=1).mean().item()
+                            )
+                        )
                 val_mean = float(np.mean(val_peaks))
                 if val_mean < best_val_peak:
                     best_val_peak = val_mean
@@ -355,10 +372,13 @@ def train_dust2_gbuffer_patch(
     for i, view in enumerate(views):
         by_agent.setdefault(view.agent_id, []).append(i)
 
+    seen_vp: set[tuple[str, float, float]] = set()
     val_indices: list[int] = []
-    for agent_views in by_agent.values():
-        step_v = max(len(agent_views) // 6, 1)
-        val_indices.extend(agent_views[::step_v][:6])
+    for i, view in enumerate(views):
+        key = (view.agent_id, view.distance_m, view.azimuth_deg)
+        if key not in seen_vp:
+            seen_vp.add(key)
+            val_indices.append(i)
     val_batch = _stack_batch(views, val_indices)
 
     use_amp = cfg.use_bf16 and device.type == "cuda"
