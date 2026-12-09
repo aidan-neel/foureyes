@@ -143,9 +143,10 @@ class _Dust2Renderer:
                 _EOT,
             )
 
-        pixels = frames[0].clamp(0.0, 1.0).mul(255.0).round().byte()
+        scaled = frames[0].clamp(0.0, 1.0).mul(255.0).round()
+        pixels = scaled.byte().permute(1, 2, 0)
 
-        return pixels.permute(1, 2, 0).cpu().numpy()
+        return pixels.cpu().numpy()
 
     def _write(self, sample_id: str, image: np.ndarray, mask: np.ndarray, **fields: object) -> None:
         image_path, mask_path = f"images/{sample_id}.png", f"masks/{sample_id}.png"

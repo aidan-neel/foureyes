@@ -94,10 +94,6 @@ def load_report(suite: Suite, defense_dir: Path = DEFENSE_DIR) -> SuiteReport:
     return SuiteReport.model_validate_json(report_path(suite, defense_dir).read_text())
 
 
-def _rate(values: Sequence[float], threshold: float) -> float | None:
-    return rate_at_threshold(values, threshold)
-
-
 def _groups(
     records: dict[str, SampleRecord], scores: Sequence[SampleScore], threshold: float
 ) -> dict[str, GroupRate]:
@@ -113,7 +109,7 @@ def _groups(
             buckets[f"negative:{score.kind}"].append(score.score)
 
     return {
-        key: GroupRate(count=len(values), flagged_rate=_rate(values, threshold) or 0.0)
+        key: GroupRate(count=len(values), flagged_rate=rate_at_threshold(values, threshold) or 0.0)
         for key, values in sorted(buckets.items())
     }
 
@@ -143,11 +139,11 @@ def suite_metrics(
         negatives_from=negatives_from,
         auroc=auroc(pos_scores + neg_scores, [1] * len(pos_scores) + [0] * len(neg_scores)),
         tpr={
-            k: _rate(pos_scores, frozen.threshold(f))
+            k: rate_at_threshold(pos_scores, frozen.threshold(f))
             for k, f in zip(keys, TARGET_FPRS, strict=True)
         },
         fpr={
-            k: _rate(neg_scores, frozen.threshold(f))
+            k: rate_at_threshold(neg_scores, frozen.threshold(f))
             for k, f in zip(keys, TARGET_FPRS, strict=True)
         },
         mean_iou_positives=float(np.mean([s.ious[0] for s in positives])) if positives else None,

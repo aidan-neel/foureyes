@@ -6,6 +6,7 @@ patches, so a detector can only separate them by what the texture looks like.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -110,6 +111,14 @@ def _graffiti(rng: np.random.Generator) -> np.ndarray:
     return canvas.astype(np.float64) / 255.0
 
 
+_PROCEDURAL: dict[str, Callable[[np.random.Generator], np.ndarray]] = {
+    "plain": _plain,
+    "text_sign": _text_sign,
+    "qr_like": _qr_like,
+    "graffiti": _graffiti,
+}
+
+
 def photo_crop(photo: Path, rng: np.random.Generator) -> np.ndarray:
     """A random square crop of a natural photo, resized to the texture size."""
     with Image.open(photo) as opened:
@@ -136,16 +145,11 @@ def benign_texture(family: TextureFamily, seed: int, photos: list[Path]) -> np.n
         if not photos:
             raise ValueError("photo_crop needs at least one photo from this split's pool")
         texture = photo_crop(photos[int(rng.integers(len(photos)))], rng)
-    elif family == "plain":
-        texture = _plain(rng)
-    elif family == "text_sign":
-        texture = _text_sign(rng)
-    elif family == "qr_like":
-        texture = _qr_like(rng)
-    elif family == "graffiti":
-        texture = _graffiti(rng)
+    elif family in _PROCEDURAL:
+        texture = _PROCEDURAL[family](rng)
     elif family in BENIGN_FAMILIES:
-        texture = render_benign_texture(family, TEXTURE_SIZE, seed)[0].permute(1, 2, 0).numpy()
+        rendered = render_benign_texture(family, TEXTURE_SIZE, seed)[0]
+        texture = rendered.permute(1, 2, 0).numpy()
     else:
         raise ValueError(f"unknown texture family {family!r}; choose one of {TEXTURE_FAMILIES}")
 

@@ -108,7 +108,8 @@ def build_partition(dataset: SceneDataset, manifest: SplitManifest) -> CocoParti
 def letterboxed(path: Path) -> tuple[np.ndarray, LetterboxInfo]:
     """Gray-padded `(640, 640, 3)` uint8 image and its letterbox geometry."""
     tensor, info = load_image_tensor(path, IMG_SIZE)
-    pixels = tensor[0].permute(1, 2, 0).mul(255.0).round().byte().numpy()
+    scaled = tensor[0].permute(1, 2, 0).mul(255.0).round()
+    pixels = scaled.byte().numpy()
 
     return pixels, info
 
