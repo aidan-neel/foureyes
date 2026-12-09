@@ -2,6 +2,8 @@ import { Play } from "@mynaui/icons-react";
 import { Button, Field, NumberField, SegmentedControl, Select } from "@neel-ui/react";
 import { useId } from "react";
 import {
+  DUST2_CHARACTERS,
+  type Dust2Character,
   LIGHTINGS,
   type Lighting,
   type Patch,
@@ -14,7 +16,9 @@ import {
 } from "../api/schema";
 import {
   BACKEND_LABELS,
+  CHARACTER_LABELS,
   humanize,
+  isDust2World,
   LIGHTING_LABELS,
   MODEL_LABELS,
   SURFACE_LABELS,
@@ -24,6 +28,7 @@ import {
 
 export interface SimSettings {
   readonly worldScene: WorldScene;
+  readonly character: Dust2Character;
   readonly surfaceType: SurfaceType;
   readonly lighting: Lighting;
   readonly distanceM: number;
@@ -38,10 +43,11 @@ const SPPS = ["4", "8", "16"] as const;
 type Spp = (typeof SPPS)[number];
 
 export const DEFAULT_SIM_SETTINGS: SimSettings = {
-  worldScene: "outdoor_street",
+  worldScene: "dust2_a_site",
+  character: "cs2_agent",
   surfaceType: "cloth_fold",
   lighting: "sunny_direct",
-  distanceM: 4,
+  distanceM: 3.6,
   azimuthDeg: 0,
   elevationDeg: 5,
   model: "yolo11n.pt",
@@ -50,6 +56,10 @@ export const DEFAULT_SIM_SETTINGS: SimSettings = {
 };
 
 const WORLD_OPTIONS = WORLD_SCENES.map((value) => ({ value, label: WORLD_LABELS[value] }));
+const CHARACTER_OPTIONS = DUST2_CHARACTERS.map((value) => ({
+  value,
+  label: CHARACTER_LABELS[value],
+}));
 const SURFACE_OPTIONS = SURFACE_TYPES.map((value) => ({ value, label: SURFACE_LABELS[value] }));
 const LIGHTING_OPTIONS = LIGHTINGS.map((value) => ({ value, label: LIGHTING_LABELS[value] }));
 const MODEL_OPTIONS = SIM_MODELS.map((value) => ({ value, label: MODEL_LABELS[value] }));
@@ -146,6 +156,18 @@ export function SimControls(props: SimControlsProps) {
           disabled={disabled}
         />
       </Field>
+      {isDust2World(settings.worldScene) ? (
+        <Field label="Character">
+          <SegmentedControl
+            size="sm"
+            fullWidth
+            options={CHARACTER_OPTIONS}
+            value={settings.character}
+            onValueChange={(character) => set({ character })}
+            disabled={disabled}
+          />
+        </Field>
+      ) : null}
       <Field label="Surface">
         <Select
           size="sm"

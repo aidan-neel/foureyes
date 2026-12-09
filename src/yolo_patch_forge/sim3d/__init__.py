@@ -1,5 +1,12 @@
 """Differentiable 3D world simulation, printer and camera ISP models, and the 2D EoT baseline."""
 
+from yolo_patch_forge.sim3d.dust2_world import (
+    DUST2_CALLOUTS,
+    DUST2_CHARACTERS,
+    DUST2_WORLD_SCENES,
+    Dust2WorldSimulator,
+    is_dust2_world,
+)
 from yolo_patch_forge.sim3d.eot2d import apply_2d_eot
 from yolo_patch_forge.sim3d.epson_matte import (
     apply_epson_enhanced_matte,
@@ -22,6 +29,10 @@ from yolo_patch_forge.sim3d.mitsuba_world import (
 from yolo_patch_forge.sim3d.physical_eot import Physical3DEoT
 
 __all__ = [
+    "DUST2_CALLOUTS",
+    "DUST2_CHARACTERS",
+    "DUST2_WORLD_SCENES",
+    "Dust2WorldSimulator",
     "MeshGeometry",
     "MitsubaWorldSimulator",
     "Physical3DEoT",
@@ -34,6 +45,7 @@ __all__ = [
     "compute_epson_gamut_loss",
     "compute_vertex_normals",
     "epson_soft_proof_srgb",
+    "is_dust2_world",
     "kelvin_to_rgb_gains",
     "linear_to_srgb",
     "sample_scene_params",

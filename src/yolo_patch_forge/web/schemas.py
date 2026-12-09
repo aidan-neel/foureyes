@@ -6,13 +6,19 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from yolo_patch_forge.config import PatchMode, SimBackend, SurfaceType, WorldSceneType
+from yolo_patch_forge.config import (
+    Dust2CharacterType,
+    PatchMode,
+    SimBackend,
+    SurfaceType,
+    WorldSceneType,
+)
 from yolo_patch_forge.dataset_gen.schema import RenderedSampleRecord
 from yolo_patch_forge.eval.bench3d import ComparisonReport
 from yolo_patch_forge.models.yolo_adapter import Detection
 
 LightingRegime = Literal["sunny_direct", "oblique_shadow", "indoor_warm", "overcast_cool"]
-DetectorName = Literal["yolo11n.pt", "yolov8n.pt"]
+DetectorName = Literal["yolo11n.pt", "yolov8n.pt", "yolo11m.pt"]
 
 
 class HealthResponse(BaseModel):
@@ -67,6 +73,7 @@ class PatchListResponse(BaseModel):
 class SimRenderRequest(BaseModel):
     patch_id: str = Field(max_length=200)
     world_scene: WorldSceneType = "outdoor_street"
+    character: Dust2CharacterType = "cs2_agent"
     surface_type: SurfaceType = "cloth_fold"
     lighting: LightingRegime = "sunny_direct"
     distance_m: float = Field(default=2.5, ge=0.8, le=12.0)
@@ -81,6 +88,7 @@ class SimRenderResponse(BaseModel):
     patch_id: str
     model: DetectorName
     world_scene: WorldSceneType
+    character: Dust2CharacterType = "cs2_agent"
     surface_type: SurfaceType
     lighting: LightingRegime
     distance_m: float

@@ -26,6 +26,7 @@ from yolo_patch_forge.eval.bench3d import Physical3DBenchmark, _Run
 from yolo_patch_forge.eval.conditions import LIGHTING_REGIMES, Condition, plan_conditions
 from yolo_patch_forge.eval.visualize import draw_detections_rgb
 from yolo_patch_forge.models.yolo_adapter import DifferentiableYOLO, YOLOEnsemble
+from yolo_patch_forge.sim3d.dust2_world import Dust2WorldSimulator, is_dust2_world
 from yolo_patch_forge.sim3d.mitsuba_world import MitsubaWorldSimulator
 from yolo_patch_forge.web.catalog import PatchFiles
 from yolo_patch_forge.web.schemas import SimRenderRequest, SimRenderResponse
@@ -135,16 +136,24 @@ class MitsubaEngine:
         self._simulator_factory = simulator_factory
         self._ensemble_factory = ensemble_factory
         self._simulator: MitsubaWorldSimulator | None = None
+        self._dust2: Dust2WorldSimulator | None = None
         self._ensemble: YOLOEnsemble | None = None
+        self._extra_detectors: dict[str, DifferentiableYOLO] = {}
         self._dataset: SceneDataset | None = None
 
     @property
     def loaded(self) -> bool:
-        return self._simulator is not None or self._ensemble is not None
+        return (
+            self._simulator is not None
+            or self._dust2 is not None
+            or self._ensemble is not None
+            or bool(self._extra_detectors)
+        )
 
     def unload(self) -> bool:
         was_loaded = self.loaded
-        self._simulator = self._ensemble = self._dataset = None
+        self._simulator = self._dust2 = self._ensemble = self._dataset = None
+        self._extra_detectors.clear()
         gc.collect()
         if torch.cuda.is_available():
             # Dr.Jit keeps its own CUDA pool, which torch cannot release.
@@ -176,6 +185,25 @@ class MitsubaEngine:
 
         return self._simulator, self._ensemble
 
+    def _detector(self, model_name: str, ensemble: YOLOEnsemble) -> DifferentiableYOLO:
+        for model in ensemble.models:
+            if model.model_name == model_name:
+                return model
+
+        if model_name not in self._extra_detectors:
+            weight = self.settings.weights_dir / model_name
+            self._extra_detectors[model_name] = DifferentiableYOLO(
+                str(weight if weight.is_file() else model_name), device=self.settings.device
+            )
+
+        return self._extra_detectors[model_name]
+
+    def _dust2_simulator(self, sim: Sim3DConfig) -> Dust2WorldSimulator:
+        if self._dust2 is None or self._dust2.cfg != sim:
+            self._dust2 = Dust2WorldSimulator(sim, device=self.settings.device)
+
+        return self._dust2
+
     def _render(self, request: SimRenderRequest, patch: PatchFiles) -> SimRenderResponse:
         started = time.perf_counter()
         train = patch.train_config
@@ -186,13 +214,50 @@ class MitsubaEngine:
         if request.world_scene == "composite_world":
             run = _Run(train, simulator, [detectors[name] for name in _DETECTORS])
             frames = self._composite_frames(run, patch, texture, condition, request)
+        elif is_dust2_world(request.world_scene):
+            frames = self._dust2_frames(patch, texture, condition, request)
         else:
             frames = self._world_frames(simulator, patch, texture, condition, request.spp)
 
-        response = self._describe(request, patch, detectors[request.model], frames)
+        detector = self._detector(request.model, ensemble)
+        response = self._describe(request, patch, detector, frames)
         response.elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
 
         return response
+
+    def _dust2_frames(
+        self,
+        patch: PatchFiles,
+        texture: torch.Tensor,
+        condition: Condition,
+        request: SimRenderRequest,
+    ) -> _Frames:
+        """Render the CS2 character clean in Dust II, then wearing the shirt/vest patch."""
+        dust2 = self._dust2_simulator(patch.train_config.sim3d)
+        clean, char_box, _ = dust2.render_character_world(
+            None,
+            condition.sample,
+            character_id=request.character,
+            img_size=patch.train_config.img_size,
+            calibration=patch.calibration,
+            rng=torch.Generator().manual_seed(condition.pixel_seed),
+            spp=request.spp,
+            deterministic_isp=True,
+            device=self.settings.device,
+        )
+        patched, _, patch_box = dust2.render_character_world(
+            texture,
+            condition.sample,
+            character_id=request.character,
+            img_size=patch.train_config.img_size,
+            calibration=patch.calibration,
+            rng=torch.Generator().manual_seed(condition.pixel_seed),
+            spp=request.spp,
+            deterministic_isp=True,
+            device=self.settings.device,
+        )
+
+        return _Frames(clean, patched, patch_box, char_box)
 
     def _world_frames(
         self,

@@ -1,5 +1,6 @@
 import type {
   Backend,
+  Dust2Character,
   Lighting,
   PatchMode,
   SceneLabel,
@@ -21,11 +22,24 @@ export const BACKEND_LABELS: Record<Backend, string> = {
 };
 
 export const WORLD_LABELS: Record<WorldScene, string> = {
+  dust2_a_site: "Dust II · A-Site",
+  dust2_a_long: "Dust II · A-Long",
+  dust2_catwalk: "Dust II · Catwalk",
+  dust2_ramp: "Dust II · A-Ramp",
+  dust2_goose: "Dust II · Goose",
   outdoor_street: "Street",
   indoor_office: "Office",
   courtyard: "Courtyard",
   composite_world: "COCO Composite",
 };
+
+export const CHARACTER_LABELS: Record<Dust2Character, string> = {
+  cs2_agent: "CS2 Agent",
+  ct_vanguard: "CT Vanguard",
+  t_operative: "T Operative",
+};
+
+export const isDust2World = (world: WorldScene) => world.startsWith("dust2_");
 
 export const SURFACE_LABELS: Record<SurfaceType, string> = {
   cloth_fold: "Cloth Fold",
@@ -41,8 +55,9 @@ export const LIGHTING_LABELS: Record<Lighting, string> = {
 };
 
 export const MODEL_LABELS: Record<SimModel, string> = {
-  "yolo11n.pt": "yolo11n",
-  "yolov8n.pt": "yolov8n",
+  "yolo11n.pt": "11n",
+  "yolov8n.pt": "v8n",
+  "yolo11m.pt": "11m",
 };
 
 export const SCENE_LABEL_NAMES: Record<SceneLabel, string> = {

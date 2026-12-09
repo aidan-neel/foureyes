@@ -11,14 +11,17 @@ import { TopBar, type View } from "./components/top-bar";
 import { useHealth } from "./hooks/use-health";
 import { type Resource, useResource } from "./hooks/use-resource";
 
-const HERO_SUITE = "suite_v3_epson_matte";
+const HERO_SUITES = ["suite_v4_dust2_fni", "suite_v3_epson_matte"] as const;
 
 const loadPatches = async () => (await getPatches()).patches;
 
 function defaultPatchId(patches: readonly Patch[]): string | null {
-  const hero3d = patches.find((patch) => patch.suite === HERO_SUITE && patch.backend !== "2d_eot");
+  for (const suite of HERO_SUITES) {
+    const match = patches.find((patch) => patch.suite === suite && patch.backend !== "2d_eot");
+    if (match) return match.id;
+  }
 
-  return (hero3d ?? patches[0])?.id ?? null;
+  return patches[0]?.id ?? null;
 }
 
 interface LoadedProps<T> {

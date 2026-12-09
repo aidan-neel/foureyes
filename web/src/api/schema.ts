@@ -3,11 +3,17 @@ import { z } from "zod";
 export const PATCH_MODES = ["fni", "fpi", "misclassify"] as const;
 export const BACKENDS = ["3d_world", "phys3d_eot", "2d_eot"] as const;
 export const WORLD_SCENES = [
+  "dust2_a_site",
+  "dust2_a_long",
+  "dust2_catwalk",
+  "dust2_ramp",
+  "dust2_goose",
   "outdoor_street",
   "indoor_office",
   "courtyard",
   "composite_world",
 ] as const;
+export const DUST2_CHARACTERS = ["cs2_agent", "ct_vanguard", "t_operative"] as const;
 export const SURFACE_TYPES = ["cloth_fold", "rigid_board", "curved_panel"] as const;
 export const LIGHTINGS = [
   "sunny_direct",
@@ -15,13 +21,14 @@ export const LIGHTINGS = [
   "indoor_warm",
   "overcast_cool",
 ] as const;
-export const SIM_MODELS = ["yolo11n.pt", "yolov8n.pt"] as const;
+export const SIM_MODELS = ["yolo11n.pt", "yolov8n.pt", "yolo11m.pt"] as const;
 export const SPLITS = ["train", "val", "test"] as const;
 export const SCENE_LABELS = ["adversarial_patch", "benign_overlay", "clean_scene"] as const;
 
 export type PatchMode = (typeof PATCH_MODES)[number];
 export type Backend = (typeof BACKENDS)[number];
 export type WorldScene = (typeof WORLD_SCENES)[number];
+export type Dust2Character = (typeof DUST2_CHARACTERS)[number];
 export type SurfaceType = (typeof SURFACE_TYPES)[number];
 export type Lighting = (typeof LIGHTINGS)[number];
 export type SimModel = (typeof SIM_MODELS)[number];
@@ -89,6 +96,7 @@ export type Detection = z.infer<typeof detectionSchema>;
 export interface RenderRequest {
   readonly patch_id: string;
   readonly world_scene: WorldScene;
+  readonly character?: Dust2Character;
   readonly surface_type: SurfaceType;
   readonly lighting: Lighting;
   readonly distance_m: number;
@@ -103,6 +111,7 @@ export const renderResponseSchema = z.object({
   patch_id: z.string(),
   model: z.string(),
   world_scene: z.string(),
+  character: z.string().optional(),
   surface_type: z.string(),
   lighting: z.string(),
   distance_m: z.number(),

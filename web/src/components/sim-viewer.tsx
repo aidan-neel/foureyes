@@ -44,6 +44,7 @@ function useSimRender() {
         {
           patch_id: patchId,
           world_scene: settings.worldScene,
+          character: settings.character,
           surface_type: settings.surfaceType,
           lighting: settings.lighting,
           distance_m: settings.distanceM,

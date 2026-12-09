@@ -39,6 +39,7 @@ MAX_PAGE_SIZE = 60
 
 _SUITE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _SUITE_LABELS = {
+    "suite_v4_dust2_fni": "v4 Dust II (CS2 T-Shirt FNI)",
     "suite_v3_epson_matte": "v3 Epson Matte (Physical 3D)",
     "suite_v2_hero": "v2 Hero (Ensemble + Pyramid)",
     "suite_final": "v1 Baseline",

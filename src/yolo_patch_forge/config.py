@@ -13,7 +13,25 @@ ParamStyle = Literal["raw", "pyramid"]
 SimBackend = Literal["3d_world", "2d_eot", "phys3d_eot"]
 PrinterProfile = Literal["generic", "epson_enhanced_matte"]
 SurfaceType = Literal["rigid_board", "cloth_fold", "curved_panel"]
-WorldSceneType = Literal["composite_world", "outdoor_street", "indoor_office", "courtyard"]
+Dust2WorldSceneType = Literal[
+    "dust2_a_site",
+    "dust2_a_long",
+    "dust2_catwalk",
+    "dust2_ramp",
+    "dust2_goose",
+]
+Dust2CharacterType = Literal["cs2_agent", "ct_vanguard", "t_operative"]
+WorldSceneType = Literal[
+    "composite_world",
+    "outdoor_street",
+    "indoor_office",
+    "courtyard",
+    "dust2_a_site",
+    "dust2_a_long",
+    "dust2_catwalk",
+    "dust2_ramp",
+    "dust2_goose",
+]
 InitMode = Literal["uniform", "gray", "color_blocks", "spectral_noise"]
 TonemapMode = Literal["aces", "reinhard", "clamp"]
 

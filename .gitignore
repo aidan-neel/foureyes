@@ -10,6 +10,7 @@ build/
 !assets/**/*.pt
 runs/
 datasets/
+assets/
 web/node_modules/
 web/dist/
 .DS_Store
