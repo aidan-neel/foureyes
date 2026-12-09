@@ -13,7 +13,7 @@ export const WORLD_SCENES = [
   "courtyard",
   "composite_world",
 ] as const;
-export const DUST2_CHARACTERS = ["cs2_agent", "ct_vanguard", "t_operative"] as const;
+export const DUST2_CHARACTERS = ["t_phoenix", "ct_sas", "t_number_k", "t_enforcer"] as const;
 export const SURFACE_TYPES = ["cloth_fold", "rigid_board", "curved_panel"] as const;
 export const LIGHTINGS = [
   "sunny_direct",

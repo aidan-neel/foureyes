@@ -44,10 +44,10 @@ type Spp = (typeof SPPS)[number];
 
 export const DEFAULT_SIM_SETTINGS: SimSettings = {
   worldScene: "dust2_a_site",
-  character: "cs2_agent",
+  character: "t_phoenix",
   surfaceType: "cloth_fold",
   lighting: "sunny_direct",
-  distanceM: 3.6,
+  distanceM: 3.4,
   azimuthDeg: 0,
   elevationDeg: 5,
   model: "yolo11n.pt",

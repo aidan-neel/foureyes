@@ -1,19 +1,43 @@
-"""GLB 2.0 mesh and skinned character loader with conforming torso-patch geometry."""
+"""GLB 2.0 full-PBR environment and CS2 skinned character loader."""
 
 from __future__ import annotations
 
 import io
 import json
 import struct
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from PIL import Image
 
-from yolo_patch_forge.config import Dust2CharacterType, MaterialConfig, SurfaceType
-from yolo_patch_forge.sim3d.meshes import MeshGeometry, compute_vertex_normals
+from yolo_patch_forge.config import Dust2CharacterType
+from yolo_patch_forge.sim3d.glb_math import (
+    GLBMeshPart,
+    LoadedCharacter,
+    MaterialSpec,
+    axis_angle_quat,
+    fit_torso_patch_mesh,
+    quat_multiply,
+    quat_to_matrix,
+    trs_matrix,
+)
+from yolo_patch_forge.sim3d.meshes import compute_vertex_normals
+
+__all__ = [
+    "GLBMeshPart",
+    "LoadedCharacter",
+    "MaterialSpec",
+    "axis_angle_quat",
+    "fit_torso_patch_mesh",
+    "load_glb_character",
+    "load_glb_static_meshes",
+    "parse_glb",
+    "quat_multiply",
+    "quat_to_matrix",
+    "read_accessor",
+    "trs_matrix",
+]
 
 _COMPONENT_DTYPES: dict[int, type[np.generic]] = {
     5120: np.int8,
@@ -24,40 +48,6 @@ _COMPONENT_DTYPES: dict[int, type[np.generic]] = {
     5126: np.float32,
 }
 _TYPE_COUNTS: dict[str, int] = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
-
-
-@dataclass(frozen=True)
-class MaterialSpec:
-    """Decoded linear PBR base color or texture for one mesh primitive."""
-
-    base_color_rgb: tuple[float, float, float] | None = None
-    texture_linear: np.ndarray | None = None
-    roughness: float = 0.82
-    sheen: float = 0.0
-    clearcoat: float = 0.0
-
-
-@dataclass(frozen=True)
-class GLBMeshPart:
-    """One posed triangle mesh primitive with optional UVs and material."""
-
-    name: str
-    vertices: np.ndarray
-    faces: np.ndarray
-    uvs: np.ndarray | None
-    normals: np.ndarray
-    material: MaterialSpec
-
-
-@dataclass(frozen=True)
-class LoadedCharacter:
-    """Normalized Y-up standing character facing +Z (feet at y=0) plus torso/shirt geometry."""
-
-    character_id: Dust2CharacterType
-    parts: tuple[GLBMeshPart, ...]
-    torso_vertices: np.ndarray
-    height_m: float
-    shirt_part: GLBMeshPart | None = None
 
 
 def parse_glb(path: Path) -> tuple[dict[str, Any], bytes]:
@@ -105,58 +95,6 @@ def read_accessor(gltf: dict[str, Any], blob: bytes, accessor_idx: int) -> np.nd
     return out
 
 
-def quat_to_matrix(quat: np.ndarray) -> np.ndarray:
-    """Convert a glTF `(x, y, z, w)` unit quaternion into a 4x4 homogeneous rotation matrix."""
-    norm = float(np.linalg.norm(quat))
-    x, y, z, w = (quat / norm) if norm > 1e-12 else (0.0, 0.0, 0.0, 1.0)
-
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 0.0],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 0.0],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y), 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ],
-        dtype=np.float64,
-    )
-
-
-def axis_angle_quat(axis: tuple[float, float, float], deg: float) -> np.ndarray:
-    """Unit `(x, y, z, w)` quaternion for a rotation of `deg` degrees about `axis`."""
-    half = np.radians(deg) * 0.5
-    vec = np.asarray(axis, dtype=np.float64)
-    vec = vec / max(float(np.linalg.norm(vec)), 1e-12)
-
-    return np.array([*(vec * np.sin(half)), np.cos(half)], dtype=np.float64)
-
-
-def quat_multiply(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
-    """Hamilton product of two `(x, y, z, w)` quaternions."""
-    x1, y1, z1, w1 = q1
-    x2, y2, z2, w2 = q2
-
-    return np.array(
-        [
-            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
-            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
-            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
-        ],
-        dtype=np.float64,
-    )
-
-
-def trs_matrix(t: np.ndarray, r: np.ndarray, s: np.ndarray) -> np.ndarray:
-    """Compose translation, `(x, y, z, w)` rotation, and scale into a 4x4 transform."""
-    matrix = quat_to_matrix(r)
-    matrix[:3, 0] *= s[0]
-    matrix[:3, 1] *= s[1]
-    matrix[:3, 2] *= s[2]
-    matrix[:3, 3] = t
-
-    return matrix
-
-
 def _texture_image_index(gltf: dict[str, Any], tex_idx: int) -> int | None:
     tex = gltf["textures"][tex_idx]
     if "source" in tex:
@@ -167,14 +105,20 @@ def _texture_image_index(gltf: dict[str, Any], tex_idx: int) -> int | None:
     return int(webp["source"]) if "source" in webp else None
 
 
-def _decode_linear_image(gltf: dict[str, Any], blob: bytes, img_idx: int) -> np.ndarray:
-    img_def = gltf["images"][img_idx]
-    bv = gltf["bufferViews"][img_def["bufferView"]]
+def _decode_image(
+    gltf: dict[str, Any], blob: bytes, img_idx: int, *, srgb: bool, max_dim: int
+) -> np.ndarray:
+    bv = gltf["bufferViews"][gltf["images"][img_idx]["bufferView"]]
     offset = int(bv.get("byteOffset", 0))
-    raw = blob[offset : offset + int(bv["byteLength"])]
-    rgb = np.asarray(Image.open(io.BytesIO(raw)).convert("RGB"), dtype=np.float32) / 255.0
+    im = Image.open(io.BytesIO(blob[offset : offset + int(bv["byteLength"])])).convert("RGB")
+    if max(im.size) > max_dim:
+        im.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
 
-    return np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4).astype(np.float32)
+    arr = np.asarray(im, dtype=np.float32) / 255.0
+    if not srgb:
+        return arr
+
+    return np.where(arr <= 0.04045, arr / 12.92, ((arr + 0.055) / 1.055) ** 2.4).astype(np.float32)
 
 
 def _node_world_matrices(
@@ -206,18 +150,72 @@ def _node_world_matrices(
     return [compute(idx) for idx in range(len(nodes))]
 
 
-def load_glb_static_meshes(path: Path) -> list[GLBMeshPart]:
-    """Load all static triangle meshes and decoded linear textures from a `.glb` environment."""
+def _decode_pbr_materials(
+    prefix: str, gltf: dict[str, Any], blob: bytes, max_dim: int = 1024
+) -> dict[int, MaterialSpec]:
+    img_cache: dict[tuple[int, bool], np.ndarray] = {}
+    specs: dict[int, MaterialSpec] = {}
+
+    def get_img(tex_idx: int, srgb: bool) -> np.ndarray | None:
+        img_idx = _texture_image_index(gltf, tex_idx)
+        if img_idx is None:
+            return None
+        key = (img_idx, srgb)
+        if key not in img_cache:
+            img_cache[key] = _decode_image(gltf, blob, img_idx, srgb=srgb, max_dim=max_dim)
+        return img_cache[key]
+
+    for mat_idx, mat in enumerate(gltf.get("materials", [])):
+        pbr = mat.get("pbrMetallicRoughness", {})
+        albedo_tex = (
+            get_img(int(pbr["baseColorTexture"]["index"]), True)
+            if "baseColorTexture" in pbr
+            else None
+        )
+        bcf = pbr.get("baseColorFactor", [0.6, 0.55, 0.45, 1.0])
+        base_rgb = None if albedo_tex is not None else (float(bcf[0]), float(bcf[1]), float(bcf[2]))
+
+        rough_factor = float(pbr.get("roughnessFactor", 0.82))
+        metal_factor = float(pbr.get("metallicFactor", 0.0))
+        rough_map: np.ndarray | None = None
+        metal_map: np.ndarray | None = None
+        if "metallicRoughnessTexture" in pbr:
+            mr = get_img(int(pbr["metallicRoughnessTexture"]["index"]), False)
+            if mr is not None:
+                rough_map = np.clip(mr[:, :, 1] * rough_factor, 0.08, 0.98).astype(np.float32)
+                mm = np.clip(mr[:, :, 2] * metal_factor, 0.0, 1.0).astype(np.float32)
+                if float(mm.max()) > 0.05:
+                    metal_map = mm
+
+        normal_map = (
+            get_img(int(mat["normalTexture"]["index"]), False) if "normalTexture" in mat else None
+        )
+        specs[mat_idx] = MaterialSpec(
+            material_key=f"{prefix}_mat_{mat_idx}",
+            base_color_rgb=base_rgb,
+            texture_linear=albedo_tex,
+            roughness=rough_factor,
+            roughness_map=rough_map,
+            metallic=metal_factor,
+            metallic_map=metal_map,
+            normal_map=normal_map,
+        )
+
+    return specs
+
+
+def load_glb_static_meshes(path: Path, max_tex_dim: int = 1024) -> list[GLBMeshPart]:
+    """Load all static triangle meshes with deduplicated full-PBR material specs."""
     gltf, blob = parse_glb(path)
     nodes = gltf.get("nodes", [])
     local_t = [np.asarray(n.get("translation", [0, 0, 0]), dtype=np.float64) for n in nodes]
     local_r = [np.asarray(n.get("rotation", [0, 0, 0, 1]), dtype=np.float64) for n in nodes]
     local_s = [np.asarray(n.get("scale", [1, 1, 1]), dtype=np.float64) for n in nodes]
     worlds = _node_world_matrices(gltf, local_t, local_r, local_s)
+    materials = _decode_pbr_materials(path.stem, gltf, blob, max_dim=max_tex_dim)
+    fallback = MaterialSpec(material_key=f"{path.stem}_fallback", base_color_rgb=(0.5, 0.5, 0.5))
 
-    tex_cache: dict[int, np.ndarray] = {}
     parts: list[GLBMeshPart] = []
-
     for node_idx, node in enumerate(nodes):
         if "mesh" not in node:
             continue
@@ -240,129 +238,99 @@ def load_glb_static_meshes(path: Path) -> list[GLBMeshPart]:
                 if "TEXCOORD_0" in prim["attributes"]
                 else None
             )
-            material = _static_material(gltf, blob, prim.get("material"), tex_cache)
+            spec = materials.get(prim.get("material", -1), fallback)
             normals = compute_vertex_normals(verts, faces)
             parts.append(
-                GLBMeshPart(f"env_{node_idx}_{prim_idx}", verts, faces, uvs, normals, material)
+                GLBMeshPart(f"env_{node_idx}_{prim_idx}", verts, faces, uvs, normals, spec)
             )
 
     return parts
 
 
-def _static_material(
-    gltf: dict[str, Any],
-    blob: bytes,
-    mat_idx: int | None,
-    tex_cache: dict[int, np.ndarray],
-) -> MaterialSpec:
-    if mat_idx is None:
-        return MaterialSpec(base_color_rgb=(0.5, 0.5, 0.5))
-
-    pbr = gltf["materials"][mat_idx].get("pbrMetallicRoughness", {})
-    roughness = float(pbr.get("roughnessFactor", 0.85))
-    bct = pbr.get("baseColorTexture")
-    if bct is not None:
-        img_idx = _texture_image_index(gltf, int(bct["index"]))
-        if img_idx is not None:
-            if img_idx not in tex_cache:
-                tex_cache[img_idx] = _decode_linear_image(gltf, blob, img_idx)
-            return MaterialSpec(texture_linear=tex_cache[img_idx], roughness=roughness)
-
-    factor = pbr.get("baseColorFactor", [0.6, 0.55, 0.45, 1.0])
-
-    return MaterialSpec(
-        base_color_rgb=(float(factor[0]), float(factor[1]), float(factor[2])),
-        roughness=roughness,
-    )
-
-
-def _apply_animation_pose(
-    gltf: dict[str, Any],
-    blob: bytes,
+def _retarget_cs2_pose(
+    anim_path: Path,
+    anim_name: str,
+    target_nodes: list[dict[str, Any]],
     local_t: list[np.ndarray],
     local_r: list[np.ndarray],
-    local_s: list[np.ndarray],
-    anim_name: str,
 ) -> None:
-    anims = gltf.get("animations", [])
+    agltf, ablob = parse_glb(anim_path)
+    anims = agltf.get("animations", [])
     if not anims:
         return
 
-    anim = next((a for a in anims if anim_name.lower() in a.get("name", "").lower()), anims[0])
+    anim = next((a for a in anims if a.get("name") == anim_name), anims[0])
+    anodes = agltf["nodes"]
+    dst_by_name = {n.get("name"): i for i, n in enumerate(target_nodes) if n.get("name")}
     for channel in anim["channels"]:
-        target = channel["target"]
-        node_idx, path = int(target["node"]), target["path"]
+        src_name = anodes[int(channel["target"]["node"])].get("name")
+        if src_name not in dst_by_name:
+            continue
+
+        dst_idx = dst_by_name[src_name]
         sampler = anim["samplers"][int(channel["sampler"])]
-        values = read_accessor(gltf, blob, int(sampler["output"]))
+        values = read_accessor(agltf, ablob, int(sampler["output"]))
         sample = values[1] if sampler.get("interpolation") == "CUBICSPLINE" else values[0]
-        if path == "translation":
-            local_t[node_idx] = sample.astype(np.float64)
-        elif path == "rotation":
-            local_r[node_idx] = sample.astype(np.float64)
-        elif path == "scale":
-            local_s[node_idx] = sample.astype(np.float64)
+        if channel["target"]["path"] == "rotation":
+            local_r[dst_idx] = sample.astype(np.float64)
+        elif channel["target"]["path"] == "translation" and src_name == "pelvis":
+            local_t[dst_idx] = sample.astype(np.float64)
 
 
-def _character_material(
-    character_id: Dust2CharacterType,
-    gltf: dict[str, Any],
-    blob: bytes,
-    mat_idx: int | None,
-    tex_cache: dict[int, np.ndarray],
-) -> tuple[MaterialSpec, bool]:
-    """Return `(MaterialSpec, is_torso_surface)` with CS2 tactical styling per character."""
-    mat_name = gltf["materials"][mat_idx].get("name", "") if mat_idx is not None else ""
-    if character_id == "cs2_agent":
-        if mat_name == "Wolf3D_Outfit_Top":
-            return MaterialSpec(base_color_rgb=(0.07, 0.08, 0.09), roughness=0.88, sheen=0.35), True
-        if mat_name == "Wolf3D_Outfit_Bottom":
-            return MaterialSpec(base_color_rgb=(0.16, 0.15, 0.12), roughness=0.88), False
-        if mat_name == "Wolf3D_Headwear":
-            return MaterialSpec(base_color_rgb=(0.08, 0.09, 0.07), roughness=0.85), False
-        if mat_name == "Wolf3D_Outfit_Footwear":
-            return MaterialSpec(base_color_rgb=(0.05, 0.04, 0.03), roughness=0.65), False
+def _is_cs2_upper_body(mat_name: str) -> bool:
+    low = mat_name.lower()
+    return "body" in low and "legs" not in low and "lowerbody" not in low
 
-    base = _static_material(gltf, blob, mat_idx, tex_cache)
-    if character_id == "ct_vanguard" and "Visor" in mat_name:
-        return MaterialSpec(base_color_rgb=(0.02, 0.03, 0.05), roughness=0.15, clearcoat=0.8), False
-    if character_id == "ct_vanguard" and base.texture_linear is not None:
-        tint = np.array([0.15, 0.23, 0.37], dtype=np.float32)
-        return MaterialSpec(
-            texture_linear=np.clip(base.texture_linear * tint, 0.0, 1.0), roughness=0.72
-        ), True
 
-    return base, (character_id == "t_operative")
+def _merge_torso_for_patch(torso_parts: list[GLBMeshPart], character_id: str) -> GLBMeshPart:
+    """Merge upper-body garment primitives with clean chest-centered planar-cloth UVs."""
+    vert_chunks, face_chunks = [], []
+    offset = 0
+    for part in torso_parts:
+        vert_chunks.append(part.vertices)
+        face_chunks.append(part.faces + offset)
+        offset += len(part.vertices)
+
+    verts = np.concatenate(vert_chunks, axis=0).astype(np.float32)
+    faces = np.concatenate(face_chunks, axis=0).astype(np.uint32)
+    su = np.clip(0.5 + verts[:, 0] / 0.56, 0.0, 1.0)
+    sv = np.clip((1.52 - verts[:, 1]) / 0.62, 0.0, 1.0)
+    uvs = np.stack([su, sv], axis=1).astype(np.float32)
+    normals = compute_vertex_normals(verts, faces)
+    spec = MaterialSpec(
+        material_key=f"{character_id}_patched_shirt",
+        base_color_rgb=(0.5, 0.5, 0.5),
+        roughness=0.84,
+        sheen=0.35,
+    )
+
+    return GLBMeshPart("patch", verts, faces, uvs, normals, spec)
 
 
 def load_glb_character(
     path: Path,
     character_id: Dust2CharacterType,
-    target_height_m: float = 1.78,
+    animations_path: Path | None = None,
+    anim_name: str = "knife/idle",
+    target_height_m: float = 1.80,
+    max_tex_dim: int = 1024,
 ) -> LoadedCharacter:
-    """Load, pose, and normalize a rigged `.glb` character standing at `y=0` facing `+Z`."""
+    """Load, pose, and normalize a real CS2 `.glb` agent standing at `y=0` facing `+Z`."""
     gltf, blob = parse_glb(path)
     nodes = gltf["nodes"]
     local_t = [np.asarray(n.get("translation", [0, 0, 0]), dtype=np.float64) for n in nodes]
     local_r = [np.asarray(n.get("rotation", [0, 0, 0, 1]), dtype=np.float64) for n in nodes]
     local_s = [np.asarray(n.get("scale", [1, 1, 1]), dtype=np.float64) for n in nodes]
 
-    if character_id == "cs2_agent":
-        overrides = {
-            "LeftArm": ((1.0, 0.0, 0.0), 22.0),
-            "RightArm": ((1.0, 0.0, 0.0), 22.0),
-            "LeftForeArm": ((0.0, 0.0, 1.0), -8.0),
-            "RightForeArm": ((0.0, 0.0, 1.0), 8.0),
-        }
-        for idx, node in enumerate(nodes):
-            if (delta := overrides.get(node.get("name", ""))) is not None:
-                local_r[idx] = quat_multiply(local_r[idx], axis_angle_quat(*delta))
-    else:
-        _apply_animation_pose(gltf, blob, local_t, local_r, local_s, "Idle")
+    if animations_path is not None and animations_path.is_file():
+        _retarget_cs2_pose(animations_path, anim_name, nodes, local_t, local_r)
 
     worlds = _node_world_matrices(gltf, local_t, local_r, local_s)
-    tex_cache: dict[int, np.ndarray] = {}
-    raw_parts: list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, MaterialSpec, bool]] = []
+    materials = _decode_pbr_materials(character_id, gltf, blob, max_dim=max_tex_dim)
+    fallback = MaterialSpec(material_key=f"{character_id}_fb", base_color_rgb=(0.3, 0.3, 0.3))
+    mat_names = {i: m.get("name", "") for i, m in enumerate(gltf.get("materials", []))}
 
+    raw_parts: list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, MaterialSpec, bool]] = []
     for node_idx, node in enumerate(nodes):
         if "mesh" not in node:
             continue
@@ -398,103 +366,40 @@ def load_glb_character(
                 if "TEXCOORD_0" in prim["attributes"]
                 else None
             )
-            mat_spec, is_torso = _character_material(
-                character_id, gltf, blob, prim.get("material"), tex_cache
-            )
+            mat_idx = prim.get("material", -1)
+            is_upper = _is_cs2_upper_body(mat_names.get(mat_idx, ""))
+            spec = materials.get(mat_idx, fallback)
             raw_parts.append(
-                (f"{character_id}_{node_idx}_{prim_idx}", verts, faces, uvs, mat_spec, is_torso)
+                (f"{character_id}_{node_idx}_{prim_idx}", verts, faces, uvs, spec, is_upper)
             )
 
     all_verts = np.concatenate([p[1] for p in raw_parts], axis=0)
     lo, hi = all_verts.min(axis=0), all_verts.max(axis=0)
     scale = target_height_m / max(float(hi[1] - lo[1]), 1e-4)
     center = np.array([(lo[0] + hi[0]) * 0.5, lo[1], (lo[2] + hi[2]) * 0.5], dtype=np.float64)
-    flip_xz = character_id != "cs2_agent"
 
-    parts: list[GLBMeshPart] = []
-    torso_chunks: list[np.ndarray] = []
-    shirt_part: GLBMeshPart | None = None
-    for name, verts, faces, uvs, mat_spec, is_torso in raw_parts:
-        norm_v = (verts - center) * scale
-        if flip_xz:
-            norm_v[:, 0] = -norm_v[:, 0]
-            norm_v[:, 2] = -norm_v[:, 2]
-        v32 = norm_v.astype(np.float32)
+    body_parts: list[GLBMeshPart] = []
+    clean_torso: list[GLBMeshPart] = []
+    for name, verts, faces, uvs, spec, is_upper in raw_parts:
+        v32 = ((verts - center) * scale).astype(np.float32)
         normals = compute_vertex_normals(v32, faces)
-        if character_id == "cs2_agent" and is_torso:
-            # Map the adversarial texture directly onto the 3D shirt garment (collar to waist).
-            su = np.clip(0.5 + v32[:, 0] / 0.56, 0.0, 1.0)
-            sv = np.clip((1.54 - v32[:, 1]) / 0.72, 0.0, 1.0)
-            shirt_uvs = np.stack([su, sv], axis=1).astype(np.float32)
-            shirt_part = GLBMeshPart(name, v32, faces, shirt_uvs, normals, mat_spec)
-            torso_chunks.append(v32)
-            continue
+        part = GLBMeshPart(name, v32, faces, uvs, normals, spec)
+        if is_upper:
+            clean_torso.append(part)
+        else:
+            body_parts.append(part)
 
-        parts.append(GLBMeshPart(name, v32, faces, uvs, normals, mat_spec))
-        if is_torso:
-            torso_chunks.append(v32)
+    if not clean_torso:
+        clean_torso = [body_parts.pop(0)]
 
-    torso = np.concatenate(torso_chunks, axis=0) if torso_chunks else parts[0].vertices
+    patched_torso = _merge_torso_for_patch(clean_torso, character_id)
+    torso_verts = np.concatenate([p.vertices for p in clean_torso], axis=0)
 
-    return LoadedCharacter(character_id, tuple(parts), torso, target_height_m, shirt_part)
-
-
-def fit_torso_patch_mesh(
-    torso_vertices: np.ndarray,
-    width_m: float,
-    height_m: float,
-    chest_center_y: float,
-    surface_type: SurfaceType,
-    material_cfg: MaterialConfig,
-    rng: np.random.Generator,
-    deform_strength: float = 0.4,
-    standoff_m: float = 0.009,
-) -> MeshGeometry:
-    """Conform a chest-patch cloth mesh directly to the posed character's front torso surface."""
-    front = torso_vertices[
-        (torso_vertices[:, 2] > 0.0)
-        & (np.abs(torso_vertices[:, 0]) < width_m * 0.85)
-        & (torso_vertices[:, 1] > chest_center_y - height_m * 0.75)
-        & (torso_vertices[:, 1] < chest_center_y + height_m * 0.75)
-    ]
-    if len(front) < 12:
-        front = torso_vertices
-
-    res = material_cfg.mesh_resolution
-    steps = np.linspace(0.0, 1.0, res + 1)
-    u, v = np.meshgrid(steps, steps)
-    px = (u - 0.5) * width_m
-    py = (chest_center_y + 0.5 * height_m) - v * height_m
-
-    query = np.stack([px.ravel(), py.ravel()], axis=1)
-    diff = query[:, None, :] - front[None, :, :2]
-    d2 = np.sum(diff * diff, axis=2)
-    k = min(12, len(front))
-    nearest = np.argpartition(d2, k - 1, axis=1)[:, :k]
-    z_samples = front[nearest, 2]
-    pz = np.percentile(z_samples, 82, axis=1).reshape(res + 1, res + 1) + standoff_m
-
-    if surface_type == "cloth_fold" and deform_strength > 0.0:
-        xn = (u - 0.5) * 2.0
-        yn = (0.5 - v) * 2.0
-        freq = rng.uniform(3.0, 7.0)
-        angle = rng.uniform(0.0, np.pi)
-        phase = rng.uniform(0.0, 2.0 * np.pi)
-        ripple = np.sin(freq * (np.cos(angle) * xn + np.sin(angle) * yn) + phase)
-        pz = pz + (0.005 * deform_strength) * (ripple * 0.5 + 0.5)
-
-    vertices = np.stack([px, py, pz], axis=-1).reshape(-1, 3).astype(np.float32)
-    uvs = np.stack([u, v], axis=-1).reshape(-1, 2).astype(np.float32)
-    row = res + 1
-    jj, ii = np.meshgrid(np.arange(res), np.arange(res), indexing="ij")
-    tl = (jj * row + ii).ravel()
-    faces = np.concatenate(
-        [
-            np.stack([tl, tl + row, tl + 1], axis=1),
-            np.stack([tl + 1, tl + row, tl + row + 1], axis=1),
-        ],
-        axis=0,
-    ).astype(np.uint32)
-    normals = compute_vertex_normals(vertices, faces)
-
-    return MeshGeometry(vertices=vertices, faces=faces, uvs=uvs, normals=normals)
+    return LoadedCharacter(
+        character_id=character_id,
+        parts=tuple(body_parts),
+        clean_torso_parts=tuple(clean_torso),
+        patched_torso=patched_torso,
+        torso_vertices=torso_verts,
+        height_m=target_height_m,
+    )

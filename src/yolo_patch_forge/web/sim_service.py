@@ -232,8 +232,9 @@ class MitsubaEngine:
         condition: Condition,
         request: SimRenderRequest,
     ) -> _Frames:
-        """Render the CS2 character clean in Dust II, then wearing the shirt/vest patch."""
+        """Render the real CS2 agent clean in Dust II, then wearing the shirt/vest patch."""
         dust2 = self._dust2_simulator(patch.train_config.sim3d)
+        cinema_spp = max(request.spp * 3, 24)
         clean, char_box, _ = dust2.render_character_world(
             None,
             condition.sample,
@@ -241,8 +242,9 @@ class MitsubaEngine:
             img_size=patch.train_config.img_size,
             calibration=patch.calibration,
             rng=torch.Generator().manual_seed(condition.pixel_seed),
-            spp=request.spp,
+            spp=cinema_spp,
             deterministic_isp=True,
+            cinema=True,
             device=self.settings.device,
         )
         patched, _, patch_box = dust2.render_character_world(
@@ -252,8 +254,9 @@ class MitsubaEngine:
             img_size=patch.train_config.img_size,
             calibration=patch.calibration,
             rng=torch.Generator().manual_seed(condition.pixel_seed),
-            spp=request.spp,
+            spp=cinema_spp,
             deterministic_isp=True,
+            cinema=True,
             device=self.settings.device,
         )
 

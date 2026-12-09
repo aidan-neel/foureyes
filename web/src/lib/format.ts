@@ -34,9 +34,10 @@ export const WORLD_LABELS: Record<WorldScene, string> = {
 };
 
 export const CHARACTER_LABELS: Record<Dust2Character, string> = {
-  cs2_agent: "CS2 Agent",
-  ct_vanguard: "CT Vanguard",
-  t_operative: "T Operative",
+  t_phoenix: "Phoenix",
+  ct_sas: "SAS",
+  t_number_k: "No. K",
+  t_enforcer: "Enforcer",
 };
 
 export const isDust2World = (world: WorldScene) => world.startsWith("dust2_");

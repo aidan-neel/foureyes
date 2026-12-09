@@ -1,4 +1,4 @@
-"""Differentiable Mitsuba 3 Dust II 3D world with CS2 characters wearing shirt/vest patches."""
+"""Full-PBR OptiX-denoised & differentiable Mitsuba 3 Dust II world with real CS2 agents."""
 
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ from yolo_patch_forge.sim3d.glb_loader import (
     GLBMeshPart,
     LoadedCharacter,
     MaterialSpec,
-    fit_torso_patch_mesh,
     load_glb_character,
     load_glb_static_meshes,
 )
@@ -31,10 +30,10 @@ from yolo_patch_forge.sim3d.isp import (
     apply_camera_isp,
     apply_printer_model,
     kelvin_to_rgb_gains,
+    linear_to_srgb,
     luminance,
 )
 from yolo_patch_forge.sim3d.meshes import (
-    compute_vertex_normals,
     look_at_matrix,
     orbit_camera,
     project_points,
@@ -49,6 +48,7 @@ from yolo_patch_forge.sim3d.mitsuba_world import (
 )
 
 DEFAULT_ASSETS_DIR = Path("assets/dust2")
+CS2_ASSETS_DIR = Path("assets/cs2")
 DUST2_WORLD_SCENES: tuple[Dust2WorldSceneType, ...] = (
     "dust2_a_site",
     "dust2_a_long",
@@ -56,28 +56,28 @@ DUST2_WORLD_SCENES: tuple[Dust2WorldSceneType, ...] = (
     "dust2_ramp",
     "dust2_goose",
 )
-DUST2_CHARACTERS: tuple[Dust2CharacterType, ...] = ("cs2_agent", "ct_vanguard", "t_operative")
+DUST2_CHARACTERS: tuple[Dust2CharacterType, ...] = (
+    "t_phoenix",
+    "ct_sas",
+    "t_number_k",
+    "t_enforcer",
+)
 
 _PATCH_BSDF = "patch.bsdf.brdf_0"
-_AWB_RESIDUAL = 0.35
+_AWB_RESIDUAL = 0.30
 _PARKED_OFFSET = np.array([0.0, -40.0, 0.0], dtype=np.float32)
 
 _CHARACTER_FILES: dict[Dust2CharacterType, str] = {
-    "cs2_agent": "rpm_character.glb",
-    "ct_vanguard": "soldier.glb",
-    "t_operative": "bot_wrap_goggles.glb",
-}
-_TORSO_FIT: dict[Dust2CharacterType, tuple[float, float, float, float]] = {
-    # (width_m, height_m, chest_center_y_m, standoff_m) — full-front t-shirt / chest-rig print
-    "cs2_agent": (0.37, 0.48, 1.21, 0.011),
-    "ct_vanguard": (0.40, 0.44, 1.24, 0.017),
-    "t_operative": (0.38, 0.46, 1.21, 0.015),
+    "t_phoenix": "t-phoenix.glb",
+    "ct_sas": "ct-sas.glb",
+    "t_number_k": "t-number-k.glb",
+    "t_enforcer": "t-enforcer.glb",
 }
 
 
 @dataclass(frozen=True)
 class Dust2Callout:
-    """Verified unobstructed Dust II character stand point and default sightline orientation."""
+    """Verified unobstructed Dust II agent stand point and sightline orientation."""
 
     scene_id: Dust2WorldSceneType
     label: str
@@ -90,49 +90,31 @@ class Dust2Callout:
 
 DUST2_CALLOUTS: dict[Dust2WorldSceneType, Dust2Callout] = {
     "dust2_a_site": Dust2Callout(
-        scene_id="dust2_a_site",
-        label="Dust II · A-Site",
-        position=(0.0, 0.0, 0.5),
-        facing_yaw_deg=0.0,
-        default_distance_m=3.9,
-        default_elevation_deg=5.0,
-        sun_direction=(-0.45, -0.75, -0.48),
+        "dust2_a_site", "Dust II · A-Site", (0.0, 0.0, 0.5), 0.0, 3.6, 5.0, (-0.48, -0.68, -0.55)
     ),
     "dust2_a_long": Dust2Callout(
-        scene_id="dust2_a_long",
-        label="Dust II · A-Long",
-        position=(-34.0, 0.0, -9.5),
-        facing_yaw_deg=-90.0,
-        default_distance_m=4.1,
-        default_elevation_deg=5.0,
-        sun_direction=(-0.38, -0.78, -0.50),
+        "dust2_a_long",
+        "Dust II · A-Long",
+        (-34.0, 0.0, -9.5),
+        -90.0,
+        3.8,
+        5.0,
+        (-0.40, -0.74, -0.52),
     ),
     "dust2_catwalk": Dust2Callout(
-        scene_id="dust2_catwalk",
-        label="Dust II · Catwalk",
-        position=(-10.5, 2.5, 8.5),
-        facing_yaw_deg=90.0,
-        default_distance_m=4.0,
-        default_elevation_deg=4.0,
-        sun_direction=(-0.45, -0.75, -0.48),
+        "dust2_catwalk",
+        "Dust II · Catwalk",
+        (-10.5, 2.5, 8.5),
+        90.0,
+        3.7,
+        4.0,
+        (-0.46, -0.72, -0.50),
     ),
     "dust2_ramp": Dust2Callout(
-        scene_id="dust2_ramp",
-        label="Dust II · A-Ramp",
-        position=(12.5, 0.0, 13.6),
-        facing_yaw_deg=0.0,
-        default_distance_m=4.1,
-        default_elevation_deg=5.0,
-        sun_direction=(-0.42, -0.74, -0.52),
+        "dust2_ramp", "Dust II · A-Ramp", (12.5, 0.0, 13.6), 0.0, 3.8, 5.0, (-0.44, -0.70, -0.54)
     ),
     "dust2_goose": Dust2Callout(
-        scene_id="dust2_goose",
-        label="Dust II · Goose",
-        position=(11.5, 0.0, -8.5),
-        facing_yaw_deg=-45.0,
-        default_distance_m=4.1,
-        default_elevation_deg=5.0,
-        sun_direction=(-0.48, -0.72, -0.50),
+        "dust2_goose", "Dust II · Goose", (11.5, 0.0, -8.5), -45.0, 3.8, 5.0, (-0.48, -0.70, -0.52)
     ),
 }
 
@@ -142,37 +124,48 @@ def is_dust2_world(world_scene: WorldSceneType | str) -> bool:
     return world_scene in DUST2_CALLOUTS
 
 
-def _material_dict(spec: MaterialSpec, *, principled: bool) -> dict[str, Any]:
-    if principled:
-        base: dict[str, Any] = (
-            {"type": "bitmap", "bitmap": mi.Bitmap(spec.texture_linear), "raw": True}
-            if spec.texture_linear is not None
-            else {"type": "rgb", "value": list(spec.base_color_rgb or (0.3, 0.3, 0.3))}
-        )
-        inner: dict[str, Any] = {
-            "type": "principled",
-            "base_color": base,
-            "roughness": spec.roughness,
-        }
-        if spec.sheen > 0.0:
-            inner["sheen"] = spec.sheen
-        if spec.clearcoat > 0.0:
-            inner["clearcoat"] = spec.clearcoat
+def _bitmap(array: np.ndarray) -> dict[str, Any]:
+    return {"type": "bitmap", "bitmap": mi.Bitmap(array), "raw": True}
 
-        return {"type": "twosided", "bsdf": inner}
 
-    reflectance: dict[str, Any] = (
-        {"type": "bitmap", "bitmap": mi.Bitmap(spec.texture_linear), "raw": True}
+def _load_pbr_bsdf(spec: MaterialSpec, cache: dict[str, Any]) -> Any:
+    if spec.material_key in cache:
+        return cache[spec.material_key]
+
+    base: dict[str, Any] = (
+        _bitmap(spec.texture_linear)
         if spec.texture_linear is not None
-        else {"type": "rgb", "value": list(spec.base_color_rgb or (0.55, 0.50, 0.42))}
+        else {"type": "rgb", "value": list(spec.base_color_rgb or (0.5, 0.5, 0.5))}
     )
+    principled: dict[str, Any] = {
+        "type": "principled",
+        "base_color": base,
+        "roughness": _bitmap(spec.roughness_map)
+        if spec.roughness_map is not None
+        else spec.roughness,
+    }
+    if spec.metallic_map is not None:
+        principled["metallic"] = _bitmap(spec.metallic_map)
+    elif spec.metallic > 0.05:
+        principled["metallic"] = spec.metallic
+    if spec.sheen > 0.0:
+        principled["sheen"] = spec.sheen
+    if spec.clearcoat > 0.0:
+        principled["clearcoat"] = spec.clearcoat
 
-    return {"type": "twosided", "bsdf": {"type": "diffuse", "reflectance": reflectance}}
+    bsdf_dict: dict[str, Any] = {"type": "twosided", "bsdf": principled}
+    if spec.normal_map is not None:
+        bsdf_dict = {"type": "normalmap", "normalmap": _bitmap(spec.normal_map), "bsdf": bsdf_dict}
+
+    loaded = mi.load_dict(bsdf_dict)
+    cache[spec.material_key] = loaded
+
+    return loaded
 
 
-def _mi_mesh(part: GLBMeshPart, *, principled: bool) -> Any:
+def _mi_mesh(part: GLBMeshPart, bsdf_obj: Any) -> Any:
     props = mi.Properties()
-    props["bsdf"] = mi.load_dict(_material_dict(part.material, principled=principled))
+    props["bsdf"] = bsdf_obj
     has_uv = part.uvs is not None and len(part.uvs) == len(part.vertices)
     mesh = mi.Mesh(
         part.name,
@@ -212,136 +205,139 @@ def _project_bbox(points: np.ndarray, to_world: np.ndarray, fov_deg: float, size
     return (float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max()))
 
 
+def _cinema_aces_srgb(radiance: torch.Tensor) -> torch.Tensor:
+    """Rich filmic ACES exposure & sRGB grade for noise-free studio preview renders."""
+    mean_luma = luminance(radiance).mean().clamp_min(1e-4)
+    exposed = (radiance * (0.22 / mean_luma).clamp(0.05, 8.0)).clamp_min(0.0)
+    aces = (exposed * (2.51 * exposed + 0.03)) / (exposed * (2.43 * exposed + 0.59) + 0.14)
+
+    return linear_to_srgb(aces.clamp(0.0, 1.0))
+
+
 class Dust2WorldSimulator:
-    """Cached Mitsuba 3 Dust II renderer with differentiable character shirt patches."""
+    """Cached Mitsuba 3 full-PBR Dust II simulator with OptiX denoising and CS2 agents."""
 
     def __init__(
         self,
         cfg: Sim3DConfig,
         device: str = "cuda",
         assets_dir: Path = DEFAULT_ASSETS_DIR,
+        cs2_dir: Path = CS2_ASSETS_DIR,
     ) -> None:
         self.cfg = cfg
         self.assets_dir = Path(assets_dir)
+        self.cs2_dir = Path(cs2_dir)
         self.variant = _select_variant(cfg, device)
         mi.set_variant(self.variant)
         self._env_parts: list[GLBMeshPart] | None = None
         self._characters: dict[Dust2CharacterType, LoadedCharacter] = {}
-        self._scenes: dict[tuple[int, Dust2CharacterType], tuple[Any, Any]] = {}
+        self._scenes: dict[tuple[int, Dust2CharacterType, bool], tuple[Any, Any]] = {}
+        self._denoisers: dict[int, Any] = {}
 
-    def _require_asset(self, filename: str) -> Path:
-        path = self.assets_dir / filename
+    def _require(self, path: Path) -> Path:
         if not path.is_file():
-            raise FileNotFoundError(
-                f"Dust II asset missing at {path}; run asset setup to populate {self.assets_dir}"
-            )
-
+            raise FileNotFoundError(f"Required Dust II / CS2 asset missing at {path}")
         return path
 
     def _env_meshes(self) -> list[GLBMeshPart]:
         if self._env_parts is None:
-            self._env_parts = load_glb_static_meshes(self._require_asset("dust2_a.webp.glb"))
-
+            self._env_parts = load_glb_static_meshes(
+                self._require(self.assets_dir / "dust2_a.webp.glb"), max_tex_dim=1024
+            )
         return self._env_parts
 
     def _character(self, character_id: Dust2CharacterType) -> LoadedCharacter:
         if character_id not in self._characters:
-            path = self._require_asset(_CHARACTER_FILES[character_id])
-            self._characters[character_id] = load_glb_character(path, character_id)
-
+            agent_path = self._require(self.cs2_dir / _CHARACTER_FILES[character_id])
+            anim_path = self.cs2_dir / "animations.glb"
+            self._characters[character_id] = load_glb_character(
+                agent_path,
+                character_id,
+                animations_path=anim_path if anim_path.is_file() else None,
+                anim_name="knife/idle",
+                max_tex_dim=1024,
+            )
         return self._characters[character_id]
 
     def _patch_shape(self, character: LoadedCharacter) -> Any:
-        if character.shirt_part is not None:
-            verts = character.shirt_part.vertices
-            faces = character.shirt_part.faces
-            uvs = character.shirt_part.uvs
-            normals = character.shirt_part.normals
-        else:
-            width, height, center_y, standoff = _TORSO_FIT[character.character_id]
-            geom = fit_torso_patch_mesh(
-                character.torso_vertices,
-                width,
-                height,
-                center_y,
-                "rigid_board",
-                self.cfg.material,
-                np.random.default_rng(0),
-                deform_strength=0.0,
-                standoff_m=standoff,
-            )
-            verts, faces, uvs, normals = geom.vertices, geom.faces, geom.uvs, geom.normals
+        part = character.patched_torso
         texture = mi.Bitmap(np.full((4, 4, 3), 0.5, dtype=np.float32))
         principled = {
             "type": "principled",
             "base_color": {"type": "bitmap", "bitmap": texture, "raw": True},
-            "roughness": 0.85,
+            "roughness": 0.84,
             "sheen": 0.35,
         }
-        props = mi.Properties()
-        props["bsdf"] = mi.load_dict({"type": "twosided", "bsdf": principled})
-        mesh = mi.Mesh(
-            "patch",
-            len(verts),
-            len(faces),
-            props,
-            has_vertex_normals=True,
-            has_vertex_texcoords=True,
-        )
-        params = mi.traverse(mesh)
-        params["faces"] = mi.UInt32(faces.ravel())
-        params["vertex_positions"] = mi.Float(verts.ravel())
-        params["vertex_normals"] = mi.Float(normals.ravel())
-        assert uvs is not None
-        params["vertex_texcoords"] = mi.Float(uvs.ravel())
-        params.update()
+        bsdf = mi.load_dict({"type": "twosided", "bsdf": principled})
 
-        return mesh
+        return _mi_mesh(part, bsdf)
 
-    def _scene_for(self, img_size: int, character_id: Dust2CharacterType) -> tuple[Any, Any]:
-        key = (img_size, character_id)
+    def _scene_for(
+        self, img_size: int, character_id: Dust2CharacterType, cinema: bool
+    ) -> tuple[Any, Any]:
+        key = (img_size, character_id, cinema)
         if key in self._scenes:
             return self._scenes[key]
 
         if mi.variant() != self.variant:
             mi.set_variant(self.variant)
 
+        # Keep VRAM compact by holding only the active character's GPU scene at a time.
+        self._scenes.clear()
         character = self._character(character_id)
+        bsdf_cache: dict[str, Any] = {}
         env_exr = self.assets_dir / "goegap_2k.exr"
         eye = look_at_matrix(
-            np.array([0.0, 1.4, 4.0]), np.array([0.0, 1.0, 0.0]), np.array([0, 1, 0])
+            np.array([0.0, 1.35, 4.0]), np.array([0.0, 1.0, 0.0]), np.array([0.0, 1.0, 0.0])
         )
+        integrator: dict[str, Any] = (
+            {
+                "type": "aov",
+                "aovs": "albedo:albedo, normals:sh_normal",
+                "integrator": {"type": "path", "max_depth": 4},
+            }
+            if cinema
+            else {"type": "prb", "max_depth": max(self.cfg.max_depth, 3)}
+        )
+        sensor: dict[str, Any] = {
+            "type": "thinlens" if cinema else "perspective",
+            "fov": 44.0 if cinema else 50.0,
+            "to_world": _transform(eye),
+            "film": {
+                "type": "hdrfilm",
+                "width": img_size,
+                "height": img_size,
+                "pixel_format": "rgb",
+            },
+            "sampler": {
+                "type": "independent",
+                "sample_count": 32 if cinema else self.cfg.spp_train,
+            },
+        }
+        if cinema:
+            sensor["aperture_radius"] = 0.011
+            sensor["focus_distance"] = 3.6
+
         scene_dict: dict[str, Any] = {
             "type": "scene",
-            "integrator": {"type": "prb", "max_depth": max(self.cfg.max_depth, 3)},
-            "sensor": {
-                "type": "perspective",
-                "fov": 52.0,
-                "to_world": _transform(eye),
-                "film": {
-                    "type": "hdrfilm",
-                    "width": img_size,
-                    "height": img_size,
-                    "pixel_format": "rgb",
-                },
-                "sampler": {"type": "independent", "sample_count": self.cfg.spp_train},
-            },
+            "integrator": integrator,
+            "sensor": sensor,
             "sun": {
                 "type": "directional",
-                "direction": [-0.45, -0.75, -0.48],
-                "irradiance": {"type": "rgb", "value": [2.4, 2.2, 1.85]},
+                "direction": [-0.48, -0.68, -0.55],
+                "irradiance": {"type": "rgb", "value": [3.4, 2.95, 2.35]},
             },
             "sky": (
-                {"type": "envmap", "filename": str(env_exr), "scale": 2.2}
+                {"type": "envmap", "filename": str(env_exr), "scale": 1.9}
                 if env_exr.is_file()
                 else {"type": "constant", "radiance": {"type": "rgb", "value": [0.75, 0.88, 1.05]}}
             ),
             "patch": self._patch_shape(character),
         }
         for part in self._env_meshes():
-            scene_dict[part.name] = _mi_mesh(part, principled=False)
-        for part in character.parts:
-            scene_dict[part.name] = _mi_mesh(part, principled=True)
+            scene_dict[part.name] = _mi_mesh(part, _load_pbr_bsdf(part.material, bsdf_cache))
+        for part in (*character.parts, *character.clean_torso_parts):
+            scene_dict[part.name] = _mi_mesh(part, _load_pbr_bsdf(part.material, bsdf_cache))
 
         scene = mi.load_dict(scene_dict, optimize=False)
         params = mi.traverse(scene)
@@ -349,62 +345,59 @@ class Dust2WorldSimulator:
 
         return self._scenes[key]
 
+    def _denoiser_for(self, img_size: int) -> Any | None:
+        if not self.variant.startswith("cuda") or not hasattr(mi, "OptixDenoiser"):
+            return None
+        if img_size not in self._denoisers:
+            self._denoisers[img_size] = mi.OptixDenoiser(
+                mi.ScalarVector2u(img_size, img_size), albedo=True, normals=True, temporal=False
+            )
+        return self._denoisers[img_size]
+
     def render_character_world(
         self,
         patch_srgb: torch.Tensor | None,
         sample: SceneSample,
         *,
-        character_id: Dust2CharacterType = "cs2_agent",
+        character_id: Dust2CharacterType = "t_phoenix",
         img_size: int = 640,
         calibration: CameraCalibrationProfile | None = None,
         rng: torch.Generator | None = None,
         spp: int | None = None,
         deterministic_isp: bool = False,
+        cinema: bool = False,
         device: str | torch.device | None = None,
     ) -> tuple[torch.Tensor, BoxXYXY, BoxXYXY]:
-        """Render the CS2 character in Dust II with or without the differentiable shirt patch.
-
-        Returns `(frame_srgb, character_box_xyxy, patch_box_xyxy)`.
-        """
+        """Render the real CS2 agent in Dust II (either OptiX cinema or differentiable PRB)."""
         callout_key: Dust2WorldSceneType = (
             sample.world_scene if sample.world_scene in DUST2_CALLOUTS else "dust2_a_site"
         )
         callout = DUST2_CALLOUTS[callout_key]
         character = self._character(character_id)
-        scene, params = self._scene_for(img_size, character_id)
+        use_cinema = cinema and (patch_srgb is None or not patch_srgb.requires_grad)
+        scene, params = self._scene_for(img_size, character_id, use_cinema)
 
         char_pos = np.asarray(callout.position, dtype=np.float32)
         rot_char = _yaw_matrix(callout.facing_yaw_deg)
 
-        if character.shirt_part is not None:
-            patch_world_verts = (character.shirt_part.vertices @ rot_char.T) + char_pos
-            patch_world_norms = character.shirt_part.normals @ rot_char.T
-        else:
-            width, height, center_y, standoff = _TORSO_FIT[character_id]
-            patch_geom = fit_torso_patch_mesh(
-                character.torso_vertices,
-                width,
-                height,
-                center_y,
-                sample.surface_type,
-                self.cfg.material,
-                np.random.default_rng(sample.seed),
-                deform_strength=sample.deform_strength,
-                standoff_m=standoff,
-            )
-            patch_world_verts = (patch_geom.vertices @ rot_char.T) + char_pos
-            patch_world_norms = compute_vertex_normals(patch_world_verts, patch_geom.faces)
+        placed_body: list[tuple[str, np.ndarray, np.ndarray]] = []
+        placed_clean_torso: list[tuple[str, np.ndarray, np.ndarray]] = []
+        all_char_verts: list[np.ndarray] = []
 
-        placed_parts: list[tuple[str, np.ndarray, np.ndarray]] = []
-        all_char_verts: list[np.ndarray] = [patch_world_verts]
         for part in character.parts:
             vw = (part.vertices @ rot_char.T) + char_pos
-            nw = part.normals @ rot_char.T
-            placed_parts.append((part.name, vw, nw))
+            placed_body.append((part.name, vw, part.normals @ rot_char.T))
+            all_char_verts.append(vw)
+        for part in character.clean_torso_parts:
+            vw = (part.vertices @ rot_char.T) + char_pos
+            placed_clean_torso.append((part.name, vw, part.normals @ rot_char.T))
             all_char_verts.append(vw)
 
+        patch_verts = (character.patched_torso.vertices @ rot_char.T) + char_pos
+        patch_norms = character.patched_torso.normals @ rot_char.T
+
         chest_world = char_pos + np.array([0.0, 1.05, 0.0], dtype=np.float32)
-        distance = float(np.clip(sample.distance_m, 2.2, 8.5))
+        distance = float(np.clip(sample.distance_m, 2.0, 8.5))
         world_azimuth = callout.facing_yaw_deg + sample.azimuth_deg
         elevation = float(np.clip(sample.elevation_deg, -6.0, 22.0))
         to_world = orbit_camera(
@@ -416,63 +409,85 @@ class Dust2WorldSimulator:
             sample.roll_deg,
             min_height_m=float(char_pos[1]) + 0.55,
         )
-        fov = float(np.clip(sample.fov_deg, 42.0, 62.0))
+        fov = float(np.clip(sample.fov_deg, 40.0, 58.0)) if not use_cinema else 44.0
 
         sun_tint = [g**_AWB_RESIDUAL for g in kelvin_to_rgb_gains(sample.color_temp_kelvin)]
-        sun_scale = max(float(sample.sun_irradiance), 0.35)
+        sun_scale = max(float(sample.sun_irradiance), 0.45) * (1.25 if use_cinema else 1.0)
         sun_dir = spherical_direction(sample.sun_azimuth_deg, max(sample.sun_elevation_deg, 25.0))
-        sun_travel = -0.6 * np.asarray(callout.sun_direction) + 0.4 * sun_dir
+        sun_travel = -0.65 * np.asarray(callout.sun_direction) + 0.35 * sun_dir
         sun_travel /= max(float(np.linalg.norm(sun_travel)), 1e-6)
         sun_frame = look_at_matrix(np.zeros(3), -sun_travel, np.array([0.0, 1.0, 0.0]))
 
-        parked_verts = patch_world_verts + _PARKED_OFFSET
-        is_full_shirt = character.shirt_part is not None
-        active_patch_verts = (
-            patch_world_verts if (is_full_shirt or patch_srgb is not None) else parked_verts
-        )
+        show_patch = patch_srgb is not None
 
         def configure() -> None:
-            for name, vw, nw in placed_parts:
+            for name, vw, nw in placed_body:
                 params[f"{name}.vertex_positions"] = mi.Float(vw.astype(np.float32).ravel())
                 params[f"{name}.vertex_normals"] = mi.Float(nw.astype(np.float32).ravel())
-            params["patch.vertex_positions"] = mi.Float(
-                active_patch_verts.astype(np.float32).ravel()
-            )
-            params["patch.vertex_normals"] = mi.Float(patch_world_norms.astype(np.float32).ravel())
-            params[f"{_PATCH_BSDF}.roughness.value"] = max(sample.roughness, 0.72)
-            params[f"{_PATCH_BSDF}.sheen.value"] = max(sample.sheen, 0.25)
+            for name, vw, nw in placed_clean_torso:
+                active = vw + _PARKED_OFFSET if show_patch else vw
+                params[f"{name}.vertex_positions"] = mi.Float(active.astype(np.float32).ravel())
+                params[f"{name}.vertex_normals"] = mi.Float(nw.astype(np.float32).ravel())
+            active_patch = patch_verts if show_patch else (patch_verts + _PARKED_OFFSET)
+            params["patch.vertex_positions"] = mi.Float(active_patch.astype(np.float32).ravel())
+            params["patch.vertex_normals"] = mi.Float(patch_norms.astype(np.float32).ravel())
+            params[f"{_PATCH_BSDF}.roughness.value"] = max(sample.roughness, 0.78)
+            params[f"{_PATCH_BSDF}.sheen.value"] = max(sample.sheen, 0.30)
             params["sensor.to_world"] = _transform(to_world)
             params["sensor.x_fov"] = fov
+            if use_cinema and "sensor.focus_distance" in params:
+                params["sensor.focus_distance"] = distance
             params["sun.to_world"] = _transform(sun_frame)
             params["sun.irradiance.value"] = mi.Color3f(*(sun_scale * t for t in sun_tint))
 
+        out_dev = (
+            patch_srgb.device
+            if patch_srgb is not None
+            else torch.device(device or ("cuda" if self.variant.startswith("cuda") else "cpu"))
+        )
         if patch_srgb is None:
-            out_dev = device or ("cuda" if self.variant.startswith("cuda") else "cpu")
-            # Clean full-shirt renders as charcoal tactical fabric; clean chest-rig is parked.
-            clean_rgb = torch.tensor([0.07, 0.08, 0.09], device=out_dev).view(1, 3, 1, 1)
-            reflectance = clean_rgb.expand(1, 3, 4, 4).contiguous()
+            reflectance = torch.full((1, 3, 4, 4), 0.5, device=out_dev)
         else:
             if patch_srgb.shape[0] != 1:
                 raise ValueError("render_character_world expects batch size 1 for patch_srgb")
             reflectance = apply_printer_model(patch_srgb, self.cfg.printer, rng, deterministic_isp)
 
-        call = _RenderCall(
-            self.variant, scene, params, configure, spp or self.cfg.spp_train, sample.seed
-        )
-        texture_hwc = reflectance[0].permute(1, 2, 0).float()
-        image = _MitsubaRender.apply(texture_hwc, call)
-        radiance = image.permute(2, 0, 1).unsqueeze(0)
-
-        exposure = (0.24 / luminance(radiance).mean().clamp_min(1e-4)).clamp(0.05, 12.0).detach()
-        frame = apply_camera_isp(
-            radiance * exposure,
-            self.cfg.isp,
-            calibration,
-            rng,
-            deterministic=deterministic_isp,
-        )
+        if use_cinema:
+            configure()
+            tex_hwc = reflectance[0].detach().permute(1, 2, 0).float().contiguous()
+            dlpack_src: Any = tex_hwc.to("cuda" if self.variant.startswith("cuda") else "cpu")
+            params[f"{_PATCH_BSDF}.base_color.data"] = mi.TensorXf(dlpack_src)
+            params.update()
+            mi.render(scene, params, spp=max(spp or 32, 16), seed=mi.UInt32(sample.seed))
+            bmp = scene.sensors()[0].film().bitmap()
+            denoiser = self._denoiser_for(img_size)
+            if denoiser is not None:
+                to_sensor = scene.sensors()[0].world_transform().inverse()
+                bmp = denoiser(bmp, albedo_ch="albedo", normals_ch="normals", to_sensor=to_sensor)
+            arr_lin = np.asarray(bmp, dtype=np.float32)[:, :, :3].copy()
+            radiance = (
+                torch.from_numpy(arr_lin).to(out_dev).permute(2, 0, 1).unsqueeze(0).clamp_min(0.0)
+            )
+            frame = _cinema_aces_srgb(radiance)
+        else:
+            call = _RenderCall(
+                self.variant, scene, params, configure, spp or self.cfg.spp_train, sample.seed
+            )
+            texture_hwc = reflectance[0].permute(1, 2, 0).float()
+            image = _MitsubaRender.apply(texture_hwc, call)
+            radiance = image.permute(2, 0, 1).unsqueeze(0)
+            exposure = (
+                (0.22 / luminance(radiance).mean().clamp_min(1e-4)).clamp(0.05, 10.0).detach()
+            )
+            frame = apply_camera_isp(
+                radiance * exposure,
+                self.cfg.isp,
+                calibration,
+                rng,
+                deterministic=deterministic_isp,
+            )
 
         char_box = _project_bbox(np.concatenate(all_char_verts, axis=0), to_world, fov, img_size)
-        patch_box = _project_bbox(patch_world_verts, to_world, fov, img_size)
+        patch_box = _project_bbox(patch_verts, to_world, fov, img_size)
 
         return frame, char_box, patch_box

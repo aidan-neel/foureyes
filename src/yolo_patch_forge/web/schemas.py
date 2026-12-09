@@ -73,7 +73,7 @@ class PatchListResponse(BaseModel):
 class SimRenderRequest(BaseModel):
     patch_id: str = Field(max_length=200)
     world_scene: WorldSceneType = "outdoor_street"
-    character: Dust2CharacterType = "cs2_agent"
+    character: Dust2CharacterType = "t_phoenix"
     surface_type: SurfaceType = "cloth_fold"
     lighting: LightingRegime = "sunny_direct"
     distance_m: float = Field(default=2.5, ge=0.8, le=12.0)
@@ -88,7 +88,7 @@ class SimRenderResponse(BaseModel):
     patch_id: str
     model: DetectorName
     world_scene: WorldSceneType
-    character: Dust2CharacterType = "cs2_agent"
+    character: Dust2CharacterType = "t_phoenix"
     surface_type: SurfaceType
     lighting: LightingRegime
     distance_m: float

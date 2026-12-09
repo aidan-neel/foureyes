@@ -65,10 +65,6 @@ def _sample_dust2_scene(
     )
 
 
-def _select_character(rng: np.random.Generator) -> Dust2CharacterType:
-    return "cs2_agent" if float(rng.random()) < 0.78 else "ct_vanguard"
-
-
 def _cosine_lr(step: int, total: int, peak: float, warmup: int = 12) -> float:
     if step < warmup:
         return peak * float(step + 1) / float(max(warmup, 1))
@@ -84,7 +80,7 @@ def train_dust2_tshirt_patch(
     settings: ForgeSettings,
     calibration: CameraCalibrationProfile | None = None,
     assets_dir: Path = DEFAULT_ASSETS_DIR,
-    characters: tuple[Dust2CharacterType, ...] = ("cs2_agent", "ct_vanguard"),
+    characters: tuple[Dust2CharacterType, ...] = ("t_phoenix", "ct_sas", "t_number_k"),
     log_every: int = 15,
 ) -> dict[str, object]:
     """Train a differentiable 3D T-shirt patch directly inside Mitsuba 3 Dust II."""
@@ -115,15 +111,13 @@ def train_dust2_tshirt_patch(
         attack_accum = 0.0
         max_conf_accum = 0.0
 
+        char_id: Dust2CharacterType = characters[(step // 16) % len(characters)]
         for view_idx in range(cfg.batch_size):
             patch = pyramid.render()
             callout = DUST2_WORLD_SCENES[
                 (step * cfg.batch_size + view_idx) % len(DUST2_WORLD_SCENES)
             ]
             sample = _sample_dust2_scene(cfg, np_rng, progress, callout=callout)
-            char_id: Dust2CharacterType = (
-                characters[0] if len(characters) == 1 else _select_character(np_rng)
-            )
             frame, char_box, patch_box = sim.render_character_world(
                 patch,
                 sample,

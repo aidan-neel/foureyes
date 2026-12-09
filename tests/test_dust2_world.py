@@ -78,15 +78,15 @@ def test_dust2_callouts_and_request_schema_validate() -> None:
     assert set(DUST2_CALLOUTS) == set(DUST2_WORLD_SCENES)
     assert is_dust2_world("dust2_a_site")
     assert not is_dust2_world("outdoor_street")
-    assert "cs2_agent" in DUST2_CHARACTERS
+    assert "t_phoenix" in DUST2_CHARACTERS
 
     req = SimRenderRequest(
         patch_id="suite_v4_dust2_fni:dust2_person_fni_3d_world",
         world_scene="dust2_catwalk",
-        character="ct_vanguard",
+        character="ct_sas",
         model="yolo11m.pt",
     )
     assert req.world_scene == "dust2_catwalk"
-    assert req.character == "ct_vanguard"
+    assert req.character == "ct_sas"
     assert req.model == "yolo11m.pt"
     assert Sim3DConfig().max_depth >= 2

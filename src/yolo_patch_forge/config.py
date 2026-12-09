@@ -20,7 +20,7 @@ Dust2WorldSceneType = Literal[
     "dust2_ramp",
     "dust2_goose",
 ]
-Dust2CharacterType = Literal["cs2_agent", "ct_vanguard", "t_operative"]
+Dust2CharacterType = Literal["t_phoenix", "ct_sas", "t_number_k", "t_enforcer"]
 WorldSceneType = Literal[
     "composite_world",
     "outdoor_street",
