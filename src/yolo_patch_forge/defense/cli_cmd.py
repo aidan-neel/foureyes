@@ -7,6 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 from yolo_patch_forge.config import ForgeSettings
+from yolo_patch_forge.defense.cli_pipeline import register_pipeline_commands
 from yolo_patch_forge.defense.leak_audit import audit_manifest, v1_view
 from yolo_patch_forge.defense.sources import (
     YOLO_PATCH_LENS_CAL_PATCH_IDS,
@@ -33,7 +34,7 @@ _MANIFEST = Path("runs/defense/split_manifest.json")
 def register_defense_subcommand(
     subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> None:
-    """Register `defense split` and `defense audit` on the main CLI parser."""
+    """Register `defense split`, `defense audit`, and the detector pipeline commands."""
     defense = subparsers.add_parser("defense", help="leak-free splits for patch defenses")
     actions = defense.add_subparsers(dest="defense_command", required=True)
 
@@ -63,6 +64,7 @@ def register_defense_subcommand(
         help="v1 audits patch_forge_v1's original split assignment instead",
     )
     audit.set_defaults(handler=run_audit_command)
+    register_pipeline_commands(actions)
 
 
 def _collect_sources(args: argparse.Namespace, settings: ForgeSettings) -> list[PatchSource]:

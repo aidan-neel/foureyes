@@ -137,6 +137,20 @@ class SceneDataset:
 
         return "train" if image_id % 5 != 0 else "val"
 
+    def image_paths(self) -> dict[int, Path]:
+        """Every COCO image id and its file path."""
+        images = self._instances.images
+
+        return {image.id: self.coco_dir / "images" / image.file_name for image in images}
+
+    def object_boxes(self, image_id: int) -> list[tuple[int, Box]]:
+        """Non-crowd objects of an image as `(YOLO class id, xyxy in original pixels)`."""
+        return [
+            (self.category_to_class_id[a.category_id], _xywh_to_xyxy(a.bbox))
+            for a in self._annotations_by_image.get(image_id, [])
+            if not a.iscrowd
+        ]
+
     def _split_images(self, split: TrainSplit) -> list[_CocoImage]:
         images = sorted(self._instances.images, key=lambda image: image.id)
         return [image for image in images if self.split_for(image.id) == split]
@@ -228,6 +242,12 @@ class SceneDataset:
             )
             for frame in selected
         ]
+
+
+def _xywh_to_xyxy(bbox: Box) -> Box:
+    x, y, width, height = bbox
+
+    return x, y, x + width, y + height
 
 
 def _visible_box(bbox: Box, image: _CocoImage, min_box_frac: float) -> Box | None:

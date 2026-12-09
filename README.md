@@ -41,6 +41,25 @@ uv run yolo-patch-forge suite --steps 450 --batch-size 8 --eval-samples 32 --eva
 uv run yolo-patch-forge dataset --output-dir datasets/patch_forge_v1 --scenes-per-patch 8
 ```
 
+## Patch detection and mitigation (defense)
+
+`src/yolo_patch_forge/defense/` trains and tests patch detectors without leaking test data.
+Every step reads `runs/defense/split_manifest.json`, which puts each patch lineage in one split.
+
+```bash
+uv run yolo-patch-forge defense split          # lineage-grouped split manifest
+uv run yolo-patch-forge defense build-data     # train/val, v1 test, Dust II FNI/FPI, APRICOT, reserved COCO
+uv run yolo-patch-forge defense train          # LR-ASPP MobileNetV3 segmenter; checkpoint picked on val
+uv run yolo-patch-forge defense calibrate      # freeze thresholds + mitigation recipe on val only
+uv run yolo-patch-forge defense eval           # score each test suite once (refuses a rescore)
+uv run yolo-patch-forge defense mitigate       # mask, fill, re-run YOLO on the test suites
+uv run yolo-patch-forge defense report         # runs/defense/report.json, REPORT.md, figures/
+uv run yolo-patch-forge defense audit          # leak audit, including edits after a test run
+```
+
+Training-free baselines (local gradient energy, local entropy, colourfulness) are scored next to
+the learned segmenter. Negatives go through the same compositing and post-processing as patches.
+
 ## Verification
 
 ```bash
