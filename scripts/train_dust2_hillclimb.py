@@ -1,0 +1,88 @@
+"""CLI runner for Dust II 3D G-buffer baking and hillclimb patch training."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from yolo_patch_forge.attacks.dust2_gbuffer_trainer import (
+    Dust2GBufferTrainConfig,
+    train_dust2_gbuffer_patch,
+)
+from yolo_patch_forge.config import ForgeSettings
+from yolo_patch_forge.sim3d.dust2_gbuffer import (
+    DEFAULT_TRAIN_VIEWPOINTS,
+    Dust2GBufferEoT,
+    bake_dust2_gbuffer_bank,
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Bake 3D Dust II G-buffers & train FNI patch")
+    parser.add_argument("--name", type=str, default="dust2_round1")
+    parser.add_argument("--cache-dir", type=Path, default=Path("runs/dust2_gbuffer_cache"))
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        default=["yolo11n.pt", "yolov8n.pt", "yolo11s.pt", "yolov8s.pt"],
+    )
+    parser.add_argument("--steps", type=int, default=1200)
+    parser.add_argument("--batch-size", type=int, default=12)
+    parser.add_argument("--lr", type=float, default=0.14)
+    parser.add_argument("--tv-weight", type=float, default=0.35)
+    parser.add_argument("--nps-weight", type=float, default=0.12)
+    parser.add_argument("--gamut-weight", type=float, default=0.20)
+    parser.add_argument("--lse-beta", type=float, default=6.0)
+    parser.add_argument("--topk", type=int, default=64)
+    parser.add_argument("--worst-model-weight", type=float, default=0.0)
+    parser.add_argument("--patch-resolution", type=int, default=256)
+    parser.add_argument("--spp", type=int, default=16)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--init-patch", type=str, default=None)
+    parser.add_argument("--scale-crop-min", type=float, default=0.86)
+    parser.add_argument("--uv-shift", type=float, default=0.025)
+    parser.add_argument("--sensor-noise", type=float, default=0.012)
+    parser.add_argument("--log-every", type=int, default=100)
+    args = parser.parse_args()
+
+    if "yolo11m.pt" in args.models:
+        raise ValueError("yolo11m.pt is strictly held out for unseen transfer evaluation!")
+
+    settings = ForgeSettings()
+    views = bake_dust2_gbuffer_bank(
+        args.cache_dir,
+        viewpoints=DEFAULT_TRAIN_VIEWPOINTS,
+        spp=args.spp,
+        device=settings.device,
+    )
+    eot = Dust2GBufferEoT(
+        uv_shift_max=args.uv_shift,
+        scale_crop_range=(args.scale_crop_min, 1.0),
+        sensor_noise_std=args.sensor_noise,
+    )
+    cfg = Dust2GBufferTrainConfig(
+        name=args.name,
+        models=tuple(args.models),
+        steps=args.steps,
+        batch_size=args.batch_size,
+        patch_resolution=args.patch_resolution,
+        init_patch_path=args.init_patch,
+        lr=args.lr,
+        tv_weight=args.tv_weight,
+        nps_weight=args.nps_weight,
+        gamut_weight=args.gamut_weight,
+        lse_beta=args.lse_beta,
+        topk_anchors=args.topk,
+        worst_model_weight=args.worst_model_weight,
+        seed=args.seed,
+        eot=eot,
+    )
+    train_dust2_gbuffer_patch(cfg, views, args.out_dir, settings, log_every=args.log_every)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

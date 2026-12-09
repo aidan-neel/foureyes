@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +15,15 @@ from yolo_patch_forge.config import (
     Dust2CharacterType,
     Dust2WorldSceneType,
     Sim3DConfig,
-    WorldSceneType,
+)
+from yolo_patch_forge.sim3d.dust2_callouts import (
+    CS2_ASSETS_DIR,
+    DEFAULT_ASSETS_DIR,
+    DUST2_CALLOUTS,
+    DUST2_CHARACTERS,
+    DUST2_WORLD_SCENES,
+    Dust2Callout,
+    is_dust2_world,
 )
 from yolo_patch_forge.sim3d.eot2d import BoxXYXY
 from yolo_patch_forge.sim3d.glb_loader import (
@@ -47,22 +54,6 @@ from yolo_patch_forge.sim3d.mitsuba_world import (
     _transform,
 )
 
-DEFAULT_ASSETS_DIR = Path("assets/dust2")
-CS2_ASSETS_DIR = Path("assets/cs2")
-DUST2_WORLD_SCENES: tuple[Dust2WorldSceneType, ...] = (
-    "dust2_a_site",
-    "dust2_a_long",
-    "dust2_catwalk",
-    "dust2_ramp",
-    "dust2_goose",
-)
-DUST2_CHARACTERS: tuple[Dust2CharacterType, ...] = (
-    "t_phoenix",
-    "ct_sas",
-    "t_number_k",
-    "t_enforcer",
-)
-
 _PATCH_BSDF = "patch.bsdf.brdf_0"
 _AWB_RESIDUAL = 0.30
 _PARKED_OFFSET = np.array([0.0, -40.0, 0.0], dtype=np.float32)
@@ -74,54 +65,17 @@ _CHARACTER_FILES: dict[Dust2CharacterType, str] = {
     "t_enforcer": "t-enforcer.glb",
 }
 
-
-@dataclass(frozen=True)
-class Dust2Callout:
-    """Verified unobstructed Dust II agent stand point and sightline orientation."""
-
-    scene_id: Dust2WorldSceneType
-    label: str
-    position: tuple[float, float, float]
-    facing_yaw_deg: float
-    default_distance_m: float
-    default_elevation_deg: float
-    sun_direction: tuple[float, float, float]
-
-
-DUST2_CALLOUTS: dict[Dust2WorldSceneType, Dust2Callout] = {
-    "dust2_a_site": Dust2Callout(
-        "dust2_a_site", "Dust II · A-Site", (0.0, 0.0, 0.5), 0.0, 3.6, 5.0, (-0.48, -0.68, -0.55)
-    ),
-    "dust2_a_long": Dust2Callout(
-        "dust2_a_long",
-        "Dust II · A-Long",
-        (-34.0, 0.0, -9.5),
-        -90.0,
-        3.8,
-        5.0,
-        (-0.40, -0.74, -0.52),
-    ),
-    "dust2_catwalk": Dust2Callout(
-        "dust2_catwalk",
-        "Dust II · Catwalk",
-        (-10.5, 2.5, 8.5),
-        90.0,
-        3.7,
-        4.0,
-        (-0.46, -0.72, -0.50),
-    ),
-    "dust2_ramp": Dust2Callout(
-        "dust2_ramp", "Dust II · A-Ramp", (12.5, 0.0, 13.6), 0.0, 3.8, 5.0, (-0.44, -0.70, -0.54)
-    ),
-    "dust2_goose": Dust2Callout(
-        "dust2_goose", "Dust II · Goose", (11.5, 0.0, -8.5), -45.0, 3.8, 5.0, (-0.48, -0.70, -0.52)
-    ),
-}
-
-
-def is_dust2_world(world_scene: WorldSceneType | str) -> bool:
-    """Return True when `world_scene` names one of the Dust II callout scenes."""
-    return world_scene in DUST2_CALLOUTS
+__all__ = [
+    "CS2_ASSETS_DIR",
+    "DEFAULT_ASSETS_DIR",
+    "DUST2_CALLOUTS",
+    "DUST2_CHARACTERS",
+    "DUST2_WORLD_SCENES",
+    "Dust2Callout",
+    "Dust2WorldSimulator",
+    "cinema_aces_srgb",
+    "is_dust2_world",
+]
 
 
 def _bitmap(array: np.ndarray) -> dict[str, Any]:
@@ -205,9 +159,9 @@ def _project_bbox(points: np.ndarray, to_world: np.ndarray, fov_deg: float, size
     return (float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max()))
 
 
-def _cinema_aces_srgb(radiance: torch.Tensor) -> torch.Tensor:
-    """Rich filmic ACES exposure & sRGB grade for noise-free studio preview renders."""
-    mean_luma = luminance(radiance).mean().clamp_min(1e-4)
+def cinema_aces_srgb(radiance: torch.Tensor) -> torch.Tensor:
+    """Rich filmic ACES exposure & sRGB grade for noise-free studio renders (supports batched B)."""
+    mean_luma = luminance(radiance).mean(dim=(1, 2, 3), keepdim=True).clamp_min(1e-4)
     exposed = (radiance * (0.22 / mean_luma).clamp(0.05, 8.0)).clamp_min(0.0)
     aces = (exposed * (2.51 * exposed + 0.03)) / (exposed * (2.43 * exposed + 0.59) + 0.14)
 
@@ -354,63 +308,46 @@ class Dust2WorldSimulator:
             )
         return self._denoisers[img_size]
 
-    def render_character_world(
+    def _prepare_frame(
         self,
-        patch_srgb: torch.Tensor | None,
         sample: SceneSample,
-        *,
-        character_id: Dust2CharacterType = "t_phoenix",
-        img_size: int = 640,
-        calibration: CameraCalibrationProfile | None = None,
-        rng: torch.Generator | None = None,
-        spp: int | None = None,
-        deterministic_isp: bool = False,
-        cinema: bool = False,
-        device: str | torch.device | None = None,
-    ) -> tuple[torch.Tensor, BoxXYXY, BoxXYXY]:
-        """Render the real CS2 agent in Dust II (either OptiX cinema or differentiable PRB)."""
+        character_id: Dust2CharacterType,
+        img_size: int,
+        use_cinema: bool,
+        show_patch: bool,
+    ) -> tuple[Any, Any, Any, BoxXYXY, BoxXYXY]:
         callout_key: Dust2WorldSceneType = (
             sample.world_scene if sample.world_scene in DUST2_CALLOUTS else "dust2_a_site"
         )
         callout = DUST2_CALLOUTS[callout_key]
         character = self._character(character_id)
-        use_cinema = cinema and (patch_srgb is None or not patch_srgb.requires_grad)
         scene, params = self._scene_for(img_size, character_id, use_cinema)
-
         char_pos = np.asarray(callout.position, dtype=np.float32)
         rot_char = _yaw_matrix(callout.facing_yaw_deg)
 
-        placed_body: list[tuple[str, np.ndarray, np.ndarray]] = []
-        placed_clean_torso: list[tuple[str, np.ndarray, np.ndarray]] = []
-        all_char_verts: list[np.ndarray] = []
-
-        for part in character.parts:
-            vw = (part.vertices @ rot_char.T) + char_pos
-            placed_body.append((part.name, vw, part.normals @ rot_char.T))
-            all_char_verts.append(vw)
-        for part in character.clean_torso_parts:
-            vw = (part.vertices @ rot_char.T) + char_pos
-            placed_clean_torso.append((part.name, vw, part.normals @ rot_char.T))
-            all_char_verts.append(vw)
-
+        placed_body = [
+            (p.name, (p.vertices @ rot_char.T) + char_pos, p.normals @ rot_char.T)
+            for p in character.parts
+        ]
+        placed_clean = [
+            (p.name, (p.vertices @ rot_char.T) + char_pos, p.normals @ rot_char.T)
+            for p in character.clean_torso_parts
+        ]
         patch_verts = (character.patched_torso.vertices @ rot_char.T) + char_pos
         patch_norms = character.patched_torso.normals @ rot_char.T
 
         chest_world = char_pos + np.array([0.0, 1.05, 0.0], dtype=np.float32)
         distance = float(np.clip(sample.distance_m, 2.0, 8.5))
-        world_azimuth = callout.facing_yaw_deg + sample.azimuth_deg
-        elevation = float(np.clip(sample.elevation_deg, -6.0, 22.0))
         to_world = orbit_camera(
             chest_world,
             chest_world,
-            world_azimuth,
-            elevation,
+            callout.facing_yaw_deg + sample.azimuth_deg,
+            float(np.clip(sample.elevation_deg, -6.0, 22.0)),
             distance,
             sample.roll_deg,
             min_height_m=float(char_pos[1]) + 0.55,
         )
-        fov = float(np.clip(sample.fov_deg, 40.0, 58.0)) if not use_cinema else 44.0
-
+        fov = 44.0 if use_cinema else float(np.clip(sample.fov_deg, 40.0, 58.0))
         sun_tint = [g**_AWB_RESIDUAL for g in kelvin_to_rgb_gains(sample.color_temp_kelvin)]
         sun_scale = max(float(sample.sun_irradiance), 0.45) * (1.25 if use_cinema else 1.0)
         sun_dir = spherical_direction(sample.sun_azimuth_deg, max(sample.sun_elevation_deg, 25.0))
@@ -418,13 +355,11 @@ class Dust2WorldSimulator:
         sun_travel /= max(float(np.linalg.norm(sun_travel)), 1e-6)
         sun_frame = look_at_matrix(np.zeros(3), -sun_travel, np.array([0.0, 1.0, 0.0]))
 
-        show_patch = patch_srgb is not None
-
         def configure() -> None:
             for name, vw, nw in placed_body:
                 params[f"{name}.vertex_positions"] = mi.Float(vw.astype(np.float32).ravel())
                 params[f"{name}.vertex_normals"] = mi.Float(nw.astype(np.float32).ravel())
-            for name, vw, nw in placed_clean_torso:
+            for name, vw, nw in placed_clean:
                 active = vw + _PARKED_OFFSET if show_patch else vw
                 params[f"{name}.vertex_positions"] = mi.Float(active.astype(np.float32).ravel())
                 params[f"{name}.vertex_normals"] = mi.Float(nw.astype(np.float32).ravel())
@@ -440,6 +375,87 @@ class Dust2WorldSimulator:
             params["sun.to_world"] = _transform(sun_frame)
             params["sun.irradiance.value"] = mi.Color3f(*(sun_scale * t for t in sun_tint))
 
+        all_verts = np.concatenate([vw for _, vw, _ in (*placed_body, *placed_clean)], axis=0)
+        char_box = _project_bbox(all_verts, to_world, fov, img_size)
+        patch_box = _project_bbox(patch_verts, to_world, fov, img_size)
+
+        return scene, params, configure, char_box, patch_box
+
+    def _run_cinema_pass(
+        self, scene: Any, params: Any, tex_hwc: torch.Tensor, img_size: int, spp: int, seed: int
+    ) -> torch.Tensor:
+        dlpack_src: Any = (
+            tex_hwc.detach()
+            .float()
+            .contiguous()
+            .to("cuda" if self.variant.startswith("cuda") else "cpu")
+        )
+        params[f"{_PATCH_BSDF}.base_color.data"] = mi.TensorXf(dlpack_src)
+        params.update()
+        mi.render(scene, params, spp=max(spp, 16), seed=mi.UInt32(seed))
+        bmp = scene.sensors()[0].film().bitmap()
+        denoiser = self._denoiser_for(img_size)
+        if denoiser is not None:
+            to_sensor = scene.sensors()[0].world_transform().inverse()
+            bmp = denoiser(bmp, albedo_ch="albedo", normals_ch="normals", to_sensor=to_sensor)
+        arr = np.asarray(bmp, dtype=np.float32)[:, :, :3].copy()
+
+        return torch.from_numpy(arr).permute(2, 0, 1).clamp_min(0.0)
+
+    def render_cinema_gbuffer_passes(
+        self,
+        uv_ramp_hwc: torch.Tensor,
+        sample: SceneSample,
+        *,
+        character_id: Dust2CharacterType = "t_phoenix",
+        img_size: int = 640,
+        spp: int = 16,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, BoxXYXY, BoxXYXY]:
+        """Render `(l_black, l_white, uv_albedo)` in one configured OptiX cinema scene."""
+        scene, params, configure, char_box, patch_box = self._prepare_frame(
+            sample, character_id, img_size, use_cinema=True, show_patch=True
+        )
+        configure()
+        l_black = self._run_cinema_pass(
+            scene, params, torch.zeros((4, 4, 3)), img_size, spp, sample.seed
+        )
+        l_white = self._run_cinema_pass(
+            scene, params, torch.ones((4, 4, 3)), img_size, spp, sample.seed
+        )
+        dlpack_src: Any = (
+            uv_ramp_hwc.detach()
+            .float()
+            .contiguous()
+            .to("cuda" if self.variant.startswith("cuda") else "cpu")
+        )
+        params[f"{_PATCH_BSDF}.base_color.data"] = mi.TensorXf(dlpack_src)
+        params.update()
+        mi.render(scene, params, spp=8, seed=mi.UInt32(sample.seed))
+        channels = dict(scene.sensors()[0].film().bitmap().split())
+        alb = np.asarray(channels["albedo"], dtype=np.float32)[:, :, :2].copy()
+        uv_albedo = torch.from_numpy(alb).clamp(0.0, 1.0)
+
+        return l_black, l_white, uv_albedo, char_box, patch_box
+
+    def render_character_world(
+        self,
+        patch_srgb: torch.Tensor | None,
+        sample: SceneSample,
+        *,
+        character_id: Dust2CharacterType = "t_phoenix",
+        img_size: int = 640,
+        calibration: CameraCalibrationProfile | None = None,
+        rng: torch.Generator | None = None,
+        spp: int | None = None,
+        deterministic_isp: bool = False,
+        cinema: bool = False,
+        device: str | torch.device | None = None,
+    ) -> tuple[torch.Tensor, BoxXYXY, BoxXYXY]:
+        """Render the real CS2 agent in Dust II (either OptiX cinema or differentiable PRB)."""
+        use_cinema = cinema and (patch_srgb is None or not patch_srgb.requires_grad)
+        scene, params, configure, char_box, patch_box = self._prepare_frame(
+            sample, character_id, img_size, use_cinema, show_patch=patch_srgb is not None
+        )
         out_dev = (
             patch_srgb.device
             if patch_srgb is not None
@@ -454,27 +470,15 @@ class Dust2WorldSimulator:
 
         if use_cinema:
             configure()
-            tex_hwc = reflectance[0].detach().permute(1, 2, 0).float().contiguous()
-            dlpack_src: Any = tex_hwc.to("cuda" if self.variant.startswith("cuda") else "cpu")
-            params[f"{_PATCH_BSDF}.base_color.data"] = mi.TensorXf(dlpack_src)
-            params.update()
-            mi.render(scene, params, spp=max(spp or 32, 16), seed=mi.UInt32(sample.seed))
-            bmp = scene.sensors()[0].film().bitmap()
-            denoiser = self._denoiser_for(img_size)
-            if denoiser is not None:
-                to_sensor = scene.sensors()[0].world_transform().inverse()
-                bmp = denoiser(bmp, albedo_ch="albedo", normals_ch="normals", to_sensor=to_sensor)
-            arr_lin = np.asarray(bmp, dtype=np.float32)[:, :, :3].copy()
-            radiance = (
-                torch.from_numpy(arr_lin).to(out_dev).permute(2, 0, 1).unsqueeze(0).clamp_min(0.0)
+            rad = self._run_cinema_pass(
+                scene, params, reflectance[0].permute(1, 2, 0), img_size, spp or 32, sample.seed
             )
-            frame = _cinema_aces_srgb(radiance)
+            frame = cinema_aces_srgb(rad.unsqueeze(0).to(out_dev))
         else:
             call = _RenderCall(
                 self.variant, scene, params, configure, spp or self.cfg.spp_train, sample.seed
             )
-            texture_hwc = reflectance[0].permute(1, 2, 0).float()
-            image = _MitsubaRender.apply(texture_hwc, call)
+            image = _MitsubaRender.apply(reflectance[0].permute(1, 2, 0).float(), call)
             radiance = image.permute(2, 0, 1).unsqueeze(0)
             exposure = (
                 (0.22 / luminance(radiance).mean().clamp_min(1e-4)).clamp(0.05, 10.0).detach()
@@ -486,8 +490,5 @@ class Dust2WorldSimulator:
                 rng,
                 deterministic=deterministic_isp,
             )
-
-        char_box = _project_bbox(np.concatenate(all_char_verts, axis=0), to_world, fov, img_size)
-        patch_box = _project_bbox(patch_verts, to_world, fov, img_size)
 
         return frame, char_box, patch_box
