@@ -19,7 +19,7 @@ from yolo_patch_forge.defense.mitigate import (
 )
 from yolo_patch_forge.defense.mitigation_select import selection_groups
 from yolo_patch_forge.defense.records import SampleRecord, Surface
-from yolo_patch_forge.defense.train_data import augment, sample_weights
+from yolo_patch_forge.defense.train_data import augment, photometric, sample_weights
 from yolo_patch_forge.defense.val_metrics import SampleResult, val_report
 from yolo_patch_forge.models.yolo_adapter import Detection
 
@@ -158,3 +158,14 @@ def test_topk_score_ranks_maps_whose_probabilities_all_saturate_to_one() -> None
 
     assert torch.sigmoid(confident).min() == torch.sigmoid(less_confident).min() == 1.0
     assert topk_score(confident, 16) > topk_score(less_confident, 16)
+
+
+def test_photometric_jitter_keeps_shape_and_dtype_and_is_off_at_zero_strength() -> None:
+    image = np.random.default_rng(1).integers(0, 256, size=(64, 64, 3), dtype=np.uint8)
+
+    unchanged = photometric(image, np.random.default_rng(0), 0.0)
+    jittered = photometric(image, np.random.default_rng(0), 1.0)
+
+    assert np.array_equal(unchanged, image)
+    assert jittered.shape == image.shape and jittered.dtype == np.uint8
+    assert not np.array_equal(jittered, image)

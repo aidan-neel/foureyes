@@ -105,7 +105,7 @@ def train_variant(
     run_dir = _run_dir(defense_dir, variant.name)
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "history.jsonl").unlink(missing_ok=True)
-    train = AugmentedTrainSet(cache_dir, variant.crop, variant.zoom)
+    train = AugmentedTrainSet(cache_dir, variant.crop, variant.zoom, variant.photometric)
     val = FitDataset("val", cache_dir)
     model = _model(variant, device)
     optimizer = torch.optim.AdamW(

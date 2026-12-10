@@ -21,6 +21,7 @@ class TrainVariant(BaseModel):
     samples_per_epoch: int = 6000
     shares: dict[str, float] | None = None
     hard_weight: float = 1.5
+    photometric: float = 0.0
     pos_weight: float = 4.0
     dice_weight: float = 1.0
     weight_decay: float = 1e-4
@@ -33,5 +34,23 @@ _ALL: tuple[TrainVariant, ...] = (
     TrainVariant(name="deeplab_mnv3_mix_a", arch="deeplabv3_mnv3", lr=1e-3),
     TrainVariant(name="deeplab_r50_mix_a", arch="deeplabv3_r50", lr=3e-4, epochs=12),
     TrainVariant(name="fcn_r50_mix_a", arch="fcn_r50", lr=3e-4, epochs=12),
+    TrainVariant(
+        name="lraspp_aug_b",
+        arch="lraspp_mnv3",
+        lr=3e-4,
+        epochs=8,
+        photometric=0.8,
+        hard_weight=2.5,
+        weight_decay=1e-3,
+    ),
+    TrainVariant(
+        name="deeplab_r50_aug_b",
+        arch="deeplabv3_r50",
+        lr=1e-4,
+        epochs=8,
+        photometric=0.8,
+        hard_weight=2.5,
+        weight_decay=1e-3,
+    ),
 )
 VARIANTS: dict[str, TrainVariant] = {variant.name: variant for variant in _ALL}

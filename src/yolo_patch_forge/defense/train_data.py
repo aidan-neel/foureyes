@@ -3,6 +3,8 @@
 The sampler draws each (domain, label) group at a fixed share, so the many 2D renders cannot
 drown out the Dust II shirts and posters. Augmentation zooms in and out (far-range shirt
 patches are tiny), crops around the patch most of the time, mirrors, and jitters exposure.
+Photometric augmentation (hue, saturation, blur, noise, JPEG) at a variant's strength stops
+the segmenter from memorising the colours of the few train patches.
 """
 
 from __future__ import annotations
@@ -31,6 +33,11 @@ DEFAULT_SHARES: dict[str, float] = {
 PATCH_CENTRED_CROP = 0.7
 EXPOSURE = (0.8, 1.2)
 CONTRAST = (0.85, 1.15)
+HUE_SHIFT_DEG = 40.0
+SATURATION = (0.6, 1.4)
+BLUR_SIGMA = (0.3, 1.5)
+NOISE_SIGMA = 0.03
+JPEG_QUALITY = (30, 90)
 
 
 def group_of(record: SampleRecord) -> str:
@@ -82,6 +89,30 @@ def _crop_origin(
     return int(rng.integers(0, height - crop + 1)), int(rng.integers(0, width - crop + 1))
 
 
+def photometric(image: np.ndarray, rng: np.random.Generator, strength: float) -> np.ndarray:
+    """Hue, saturation, blur, noise, and JPEG jitter of a uint8 RGB image; each step fires with
+    probability `strength` (colour) or `strength / 2` (the rest)."""
+    if rng.uniform() < strength:
+        hsv = cv2.cvtColor(image, cv2.COLOR_RGB2HSV).astype(np.float32)
+        hsv[..., 0] = (hsv[..., 0] + rng.uniform(-1, 1) * HUE_SHIFT_DEG / 2) % 180
+        hsv[..., 1] = np.clip(hsv[..., 1] * rng.uniform(*SATURATION), 0, 255)
+        image = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
+
+    if rng.uniform() < strength / 2:
+        image = cv2.GaussianBlur(image, (0, 0), rng.uniform(*BLUR_SIGMA))
+
+    if rng.uniform() < strength / 2:
+        noise = rng.normal(0.0, rng.uniform(0, NOISE_SIGMA) * 255, image.shape)
+        image = np.clip(image + noise, 0, 255).astype(np.uint8)
+
+    if rng.uniform() < strength / 2:
+        quality = int(rng.integers(*JPEG_QUALITY))
+        _, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        image = cv2.imdecode(encoded, cv2.IMREAD_UNCHANGED)
+
+    return image
+
+
 def augment(
     image: np.ndarray,
     mask: np.ndarray,
@@ -89,8 +120,10 @@ def augment(
     crop: int,
     zoom: tuple[float, float],
     positive: bool,
+    strength: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Zoom, crop to `crop` x `crop`, mirror, and jitter exposure of a uint8 image and mask."""
+    """Zoom, crop to `crop` x `crop`, mirror, and jitter exposure of a uint8 image and mask,
+    plus photometric jitter at `strength`."""
     scale = float(np.exp(rng.uniform(np.log(zoom[0]), np.log(zoom[1]))))
     height, width = image.shape[:2]
     size = (max(crop, round(width * scale)), max(crop, round(height * scale)))
@@ -99,7 +132,8 @@ def augment(
     mask = cv2.resize(mask.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST).astype(bool)
     centred = positive and rng.uniform() < PATCH_CENTRED_CROP
     top, left = _crop_origin(mask, crop, rng, centred)
-    image = image[top : top + crop, left : left + crop].astype(np.float32) / 255.0
+    image = photometric(image[top : top + crop, left : left + crop], rng, strength)
+    image = image.astype(np.float32) / 255.0
     mask = mask[top : top + crop, left : left + crop]
     if rng.uniform() < 0.5:
         image, mask = image[:, ::-1], mask[:, ::-1]
@@ -114,16 +148,22 @@ def augment(
 class AugmentedTrainSet(FitDataset):
     """The train suite with `augment` applied; seeded per worker and sample."""
 
-    def __init__(self, cache_dir: Path, crop: int, zoom: tuple[float, float]) -> None:
+    def __init__(
+        self, cache_dir: Path, crop: int, zoom: tuple[float, float], strength: float = 0.0
+    ) -> None:
         super().__init__("train", cache_dir)
         self.crop = crop
         self.zoom = zoom
+        self.strength = strength
 
     def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         sample = load_sample(self.records[index], self.cache_dir)
         rng = np.random.default_rng((torch.initial_seed() + index) % 2**63)
         target = sample.mask & bool(sample.label)
-        image, mask = augment(sample.image, target, rng, self.crop, self.zoom, bool(sample.label))
+        positive = bool(sample.label)
+        image, mask = augment(
+            sample.image, target, rng, self.crop, self.zoom, positive, self.strength
+        )
         image_t = torch.from_numpy(image).permute(2, 0, 1)
         mask_t = torch.from_numpy(mask).float()[None]
 
