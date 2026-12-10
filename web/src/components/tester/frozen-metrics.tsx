@@ -30,7 +30,7 @@ const summaryOf = (patch: FrozenPatch) => patch.test ?? patch.val;
 
 export function headlineMetric(patch: FrozenPatch, model: string) {
   const headline = HEADLINE[patch.objective];
-  const value = summaryOf(patch).per_model[model]?.[headline.key];
+  const value = summaryOf(patch)?.per_model[model]?.[headline.key];
 
   return value === undefined ? null : { label: headline.label, value };
 }
@@ -57,6 +57,14 @@ export function FrozenMetrics({ frozen, heldOut }: FrozenMetricsProps) {
 
   const summary = summaryOf(frozen);
   const metrics = METRICS[frozen.objective];
+
+  if (!summary) {
+    return (
+      <p className="text-fg-muted text-meta">
+        Metrics unavailable: {frozen.id}'s benchmark files could not be read.
+      </p>
+    );
+  }
 
   return (
     <section aria-labelledby="frozen-heading" className="flex flex-col gap-2">

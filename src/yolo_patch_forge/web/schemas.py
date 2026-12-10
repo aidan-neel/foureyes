@@ -42,7 +42,7 @@ class FrozenPatch(BaseModel):
     sha256_matches: bool
     image_url: str
     test: BenchmarkSummary | None
-    val: BenchmarkSummary
+    val: BenchmarkSummary | None
 
 
 class GalleryPhoto(BaseModel):

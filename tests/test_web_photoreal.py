@@ -13,7 +13,7 @@ from yolo_patch_forge.config import ForgeSettings
 from yolo_patch_forge.models.yolo_adapter import Detection
 from yolo_patch_forge.web.app import WebSettings, create_app
 from yolo_patch_forge.web.gpu import RenderTimeoutError
-from yolo_patch_forge.web.photoreal_catalog import CocoPhoto
+from yolo_patch_forge.web.photoreal_catalog import CocoPhoto, PhotorealCatalog
 from yolo_patch_forge.web.photoreal_tester import (
     Deadline,
     Scene,
@@ -86,7 +86,7 @@ def _png_bytes(size: tuple[int, int]) -> bytes:
     return buffer.getvalue()
 
 
-def _frozen(root: Path, run: str, objective: str) -> None:
+def _frozen(root: Path, run: str, objective: str, **overrides: object) -> None:
     patch = root / run / "patch_raw.png"
     _png(patch)
     metrics = {"split": "val", "image_count": 2, "per_model": {"yolo11n.pt": {"rate": 0.5}}}
@@ -103,6 +103,7 @@ def _frozen(root: Path, run: str, objective: str) -> None:
         "val_metrics": metrics,
         "frozen_at": "2026-12-10T00:00:00+00:00",
         "test_benchmark_path": f"runs/photoreal/{run}/benchmark_{objective}_test.json",
+        **overrides,
     }
     (root / run / "frozen.json").write_text(json.dumps(frozen))
 
@@ -184,6 +185,24 @@ def test_catalog_lists_frozen_patches_with_metrics_and_every_gallery_photo(clien
         "stock-street_walker",
     ]
     assert body["held_out_model"] == "yolo11m.pt"
+
+
+def test_newer_frozen_json_fields_and_unknown_compositor_options_still_list_the_patch(
+    tmp_path: Path,
+):
+    root = tmp_path / "runs" / "photoreal"
+    config = {"objective": "fni", "composite": {"fni_future_option": 2, "deterministic": True}}
+    _frozen(root, "fni_new", "fni", compositor_mode="v9", config=config, test_scored=True)
+    _frozen(root, "fni_bad_val", "fni", val_metrics={"split": "val"})
+
+    files = {
+        item.entry.id: item for item in PhotorealCatalog(tmp_path / "runs", tmp_path).patches()
+    }
+
+    assert sorted(files) == ["fni_bad_val", "fni_new"]
+    assert files["fni_new"].bench.composite.deterministic
+    assert "composite.fni_future_option" in files["fni_new"].notes[0]
+    assert files["fni_bad_val"].entry.val is None and files["fni_bad_val"].entry.test is not None
 
 
 def test_gallery_thumbs_are_small_jpegs_and_unknown_ids_are_404(client):

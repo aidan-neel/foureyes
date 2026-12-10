@@ -51,6 +51,7 @@ class PatchSpec:
     bench: PhotorealBenchConfig
     physical_side_cm: float
     frozen: FrozenPatch | None
+    notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -262,6 +263,7 @@ class TesterEngine:
                 bench=files.bench,
                 physical_side_cm=files.entry.physical_side_cm,
                 frozen=files.entry,
+                notes=files.notes,
             )
 
         entry = self.store.get(ref.upload_id, "patch")
@@ -304,7 +306,7 @@ class TesterEngine:
         patch = self.resolve_patch(request.patch)
         photo = self.resolve_photo(request, patch.objective)
         device = self.backend.pick_device()
-        notes: list[str] = []
+        notes: list[str] = list(patch.notes)
         try:
             scene, results = self._render_on(patch, photo, device)
         except torch.OutOfMemoryError:

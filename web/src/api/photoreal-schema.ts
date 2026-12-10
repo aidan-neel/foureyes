@@ -33,7 +33,7 @@ export const frozenPatchSchema = z.object({
   sha256_matches: z.boolean(),
   image_url: z.string(),
   test: benchmarkSummarySchema.nullable(),
-  val: benchmarkSummarySchema,
+  val: benchmarkSummarySchema.nullable(),
 });
 export type FrozenPatch = z.infer<typeof frozenPatchSchema>;
 

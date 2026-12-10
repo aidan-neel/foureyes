@@ -11,11 +11,11 @@ from pathlib import Path
 from typing import Literal
 
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from yolo_patch_forge.photoreal.coco_photos import FniPhotoRecord, FpiPhotoRecord
 from yolo_patch_forge.photoreal.config import PhotorealBenchConfig
-from yolo_patch_forge.photoreal.frozen import FrozenCandidate, sha256_file
+from yolo_patch_forge.photoreal.frozen import sha256_file
 from yolo_patch_forge.web.catalog import NotFoundError, confined_file
 from yolo_patch_forge.web.schemas import (
     BenchmarkSummary,
@@ -49,11 +49,68 @@ class _GallerySplits(BaseModel):
     fpi_test: list[FpiPhotoRecord]
 
 
+class _FrozenFile(BaseModel):
+    """The frozen.json fields the tester reads; fields newer trainers add are ignored."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    objective: Objective
+    patch_path: str
+    patch_sha256: str = ""
+    physical_side_cm: float
+    config: dict[str, object] = Field(default_factory=dict)
+    val_metrics: dict[str, object] | None = None
+    frozen_at: str = ""
+    test_benchmark_path: str | None = None
+
+
 @dataclass(frozen=True)
 class FrozenPatchFiles:
     entry: FrozenPatch
     patch_path: Path
     bench: PhotorealBenchConfig
+    notes: tuple[str, ...] = ()
+
+
+def _known_fields(model: type[BaseModel], data: dict[str, object]) -> tuple[dict, list[str]]:
+    """Keep only the keys `model` declares, recursing into nested models; report the rest."""
+    kept: dict[str, object] = {}
+    dropped: list[str] = []
+    for name, value in data.items():
+        field = model.model_fields.get(name)
+        if field is None:
+            dropped.append(name)
+            continue
+        nested = field.annotation
+        if isinstance(nested, type) and issubclass(nested, BaseModel) and isinstance(value, dict):
+            value, inner = _known_fields(nested, value)
+            dropped.extend(f"{name}.{key}" for key in inner)
+        kept[name] = value
+
+    return kept, dropped
+
+
+def bench_config(
+    objective: Objective, raw: dict[str, object], run: str
+) -> tuple[PhotorealBenchConfig, tuple[str, ...]]:
+    """The run's bench config with options this build doesn't know dropped and noted."""
+    known, dropped = _known_fields(PhotorealBenchConfig, raw)
+    try:
+        bench = PhotorealBenchConfig.model_validate({**known, "objective": objective})
+    except ValidationError as error:
+        logger.warning("Using default bench config for %s: %s", run, error)
+        note = f"{run} records a bench config this server can't read, so it rendered with defaults."
+        return PhotorealBenchConfig(objective=objective), (note,)
+
+    if not dropped:
+        return bench, ()
+    shown = ", ".join(dropped[:4]) + (" …" if len(dropped) > 4 else "")
+    note = (
+        f"{run} was trained with compositor options this server doesn't support yet ({shown}); "
+        "it rendered with this server's compositor, so scores can differ from the benchmark."
+    )
+
+    return bench, (note,)
 
 
 @dataclass(frozen=True)
@@ -94,9 +151,7 @@ def _repo_relative(root: Path, recorded: str) -> Path | None:
 
 def _load_frozen(root: Path, run_dir: Path) -> FrozenPatchFiles | None:
     try:
-        frozen = FrozenCandidate.model_validate_json((run_dir / "frozen.json").read_bytes())
-        bench = PhotorealBenchConfig.model_validate(frozen.config)
-        val = _summary(frozen.val_metrics, None)
+        frozen = _FrozenFile.model_validate_json((run_dir / "frozen.json").read_bytes())
     except (OSError, ValidationError) as error:
         logger.warning("Skipping %s: unreadable frozen.json (%s)", run_dir.name, error)
         return None
@@ -106,14 +161,18 @@ def _load_frozen(root: Path, run_dir: Path) -> FrozenPatchFiles | None:
         logger.warning("Skipping %s: patch %s is missing", run_dir.name, frozen.patch_path)
         return None
 
+    bench, notes = bench_config(frozen.objective, frozen.config, run_dir.name)
+    val = _optional_summary(frozen.val_metrics, None, run_dir.name, "val metrics")
     test = None
     test_path = _repo_relative(root, frozen.test_benchmark_path or "")
     if test_path is not None:
         try:
             report = json.loads(test_path.read_text(encoding="utf-8"))
-            test = _summary(report, _artifact_url(str(test_path.relative_to(root))))
         except (OSError, ValueError) as error:
             logger.warning("Ignoring %s test benchmark: %s", run_dir.name, error)
+        else:
+            url = _artifact_url(str(test_path.relative_to(root)))
+            test = _optional_summary(report, url, run_dir.name, "test benchmark")
 
     entry = FrozenPatch(
         id=run_dir.name,
@@ -127,7 +186,19 @@ def _load_frozen(root: Path, run_dir: Path) -> FrozenPatchFiles | None:
         val=val,
     )
 
-    return FrozenPatchFiles(entry=entry, patch_path=patch_path, bench=bench)
+    return FrozenPatchFiles(entry=entry, patch_path=patch_path, bench=bench, notes=notes)
+
+
+def _optional_summary(
+    report: object, json_url: str | None, run: str, what: str
+) -> BenchmarkSummary | None:
+    if report is None:
+        return None
+    try:
+        return _summary(report, json_url)
+    except ValidationError as error:
+        logger.warning("Ignoring %s %s: %s", run, what, error)
+        return None
 
 
 class PhotorealCatalog:
