@@ -1,4 +1,4 @@
-"""Read-only view of the patch detection and mitigation reports under `runs/defense*/`.
+"""Read-only view of the patch detection and mitigation report under `runs/defense_v2/`.
 
 The models mirror `report.json` field by field instead of importing `yolo_patch_forge.defense`,
 so a report written by an older or newer pipeline still loads as long as these fields exist.
@@ -15,7 +15,7 @@ from pydantic import BaseModel, ValidationError
 
 logger = logging.getLogger(__name__)
 
-DEFENSE_RUNS = {"defense": "v1", "defense_v2": "v2"}
+DEFENSE_RUNS = {"defense_v2": "v2"}
 _KEPT_GROUPS = ("mode:", "negative:", "benign_family:")
 _SECTION = re.compile(r"^## (.+)$", re.MULTILINE)
 _NOTE_SECTIONS = ("Protocol", "Limitations")
@@ -247,7 +247,7 @@ def _run(runs_dir: Path, run: str, label: str) -> DefenseRun | None:
 
 
 def list_defense_runs(runs_dir: Path) -> DefenseResponse:
-    """Every defense run with a readable `report.json`; a run still in progress is left out."""
+    """The defense run when its `report.json` is readable; a run still in progress is left out."""
     runs = (_run(runs_dir, run, label) for run, label in DEFENSE_RUNS.items())
 
     return DefenseResponse(runs=[run for run in runs if run is not None])

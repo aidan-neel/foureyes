@@ -1,15 +1,13 @@
 import type { z } from "zod";
 import {
-  benchmarksSchema,
-  type DatasetQuery,
-  datasetSchema,
-  defenseSchema,
-  healthSchema,
-  patchesSchema,
+  catalogSchema,
   type RenderRequest,
+  renderRequestSchema,
   renderResponseSchema,
-  unloadSchema,
-} from "./schema";
+  type UploadRole,
+  uploadResponseSchema,
+} from "./photoreal-schema";
+import { defenseSchema, healthSchema } from "./schema";
 
 async function errorDetail(response: Response): Promise<string> {
   const fallback = `${response.status} ${response.statusText}`.trim();
@@ -34,31 +32,20 @@ async function request<T>(path: string, schema: z.ZodType<T>, init?: RequestInit
 
 export const getHealth = () => request("/healthz", healthSchema);
 
-export const unloadSim = () => request("/api/sim/unload", unloadSchema, { method: "POST" });
-
-export const getPatches = () => request("/api/patches", patchesSchema);
-
-export const getBenchmarks = () => request("/api/benchmarks", benchmarksSchema);
-
 export const getDefense = () => request("/api/defense", defenseSchema);
 
-export const renderSim = (body: RenderRequest, signal?: AbortSignal) =>
-  request("/api/sim/render", renderResponseSchema, {
+export const getPhotorealCatalog = () => request("/api/photoreal/catalog", catalogSchema);
+
+export const uploadImage = (role: UploadRole, file: File) =>
+  request(`/api/photoreal/uploads/${role}`, uploadResponseSchema, {
+    method: "POST",
+    headers: { "Content-Type": file.type },
+    body: file,
+  });
+
+export const renderTest = (body: RenderRequest) =>
+  request("/api/photoreal/render", renderResponseSchema, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    ...(signal ? { signal } : {}),
+    body: JSON.stringify(renderRequestSchema.parse(body)),
   });
-
-export function getDataset(query: DatasetQuery, signal?: AbortSignal) {
-  const params = new URLSearchParams({
-    page: String(query.page),
-    page_size: String(query.pageSize),
-  });
-  if (query.split) params.set("split", query.split);
-  if (query.label) params.set("label", query.label);
-  if (query.mode) params.set("mode", query.mode);
-  if (query.targetClass) params.set("target_class", query.targetClass);
-
-  return request(`/api/dataset?${params}`, datasetSchema, signal ? { signal } : undefined);
-}

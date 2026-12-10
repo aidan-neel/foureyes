@@ -7,7 +7,6 @@ const POLL_MS = 4000;
 export interface HealthState {
   readonly health: Health | null;
   readonly offline: boolean;
-  readonly refresh: () => Promise<void>;
 }
 
 export function useHealth(): HealthState {
@@ -30,5 +29,5 @@ export function useHealth(): HealthState {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
-  return { health, offline, refresh };
+  return { health, offline };
 }

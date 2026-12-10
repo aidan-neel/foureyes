@@ -1,13 +1,4 @@
-import {
-  cn,
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  Skeleton,
-  SkeletonGroup,
-} from "@neel-ui/react";
+import { cn, Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from "@neel-ui/react";
 import { type ReactNode, useState } from "react";
 
 const FRAME = "overflow-hidden rounded-card bg-chrome shadow-[inset_0_0_0_1px_var(--color-line)]";
@@ -17,11 +8,11 @@ interface FrameProps {
   readonly className?: string | undefined;
 }
 
-export function Frame({ children, className }: FrameProps) {
+function Frame({ children, className }: FrameProps) {
   return <div className={cn(FRAME, className)}>{children}</div>;
 }
 
-export function FrameEmpty({ label }: { readonly label: string }) {
+function FrameEmpty({ label }: { readonly label: string }) {
   return (
     <div className="grid size-full min-h-24 place-items-center text-fg-faint text-meta">
       {label}
@@ -35,7 +26,7 @@ interface ImageDialogProps {
   readonly onClose: () => void;
 }
 
-export function ImageDialog({ src, title, onClose }: ImageDialogProps) {
+function ImageDialog({ src, title, onClose }: ImageDialogProps) {
   return (
     <Dialog open={src !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent size="full">
@@ -110,23 +101,5 @@ export function Stat({ label, value }: StatProps) {
       <dt className="truncate text-fg-muted text-meta">{label}</dt>
       <dd className="truncate font-mono text-label tabular-nums">{value}</dd>
     </div>
-  );
-}
-
-const SKELETON_KEYS = ["a", "b", "c", "d", "e", "f", "g", "h"] as const;
-
-interface SkeletonGridProps {
-  readonly label: string;
-  readonly aspect: string;
-  readonly className: string;
-}
-
-export function SkeletonGrid({ label, aspect, className }: SkeletonGridProps) {
-  return (
-    <SkeletonGroup label={label} delayMs={120} className={className}>
-      {SKELETON_KEYS.map((key) => (
-        <Skeleton key={key} className={cn(aspect, "w-full rounded-card")} />
-      ))}
-    </SkeletonGroup>
   );
 }

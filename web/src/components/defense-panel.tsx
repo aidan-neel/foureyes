@@ -1,5 +1,5 @@
-import { cn, EmptyState, Markdown, Pill, SegmentedControl, Switch } from "@neel-ui/react";
-import { useId, useState } from "react";
+import { cn, EmptyState, Markdown, Pill, Switch } from "@neel-ui/react";
+import { useState } from "react";
 import type { Defense, DefenseRun, DefenseSuite, RecipeResult } from "../api/schema";
 import { formatRate, formatSigned, humanize } from "../lib/format";
 import {
@@ -356,16 +356,13 @@ function RunView({ run }: { readonly run: DefenseRun }) {
 }
 
 export function DefensePanel({ defense }: { readonly defense: Defense }) {
-  const latest = defense.runs.at(-1);
-  const [runId, setRunId] = useState(latest?.run ?? "");
-  const labelId = useId();
-  const run = defense.runs.find((item) => item.run === runId) ?? latest;
+  const run = defense.runs.at(-1);
 
   if (!run) {
     return (
       <EmptyState
         title="No defense report yet"
-        description="Results appear here once runs/defense/report.json exists."
+        description="Results appear here once runs/defense_v2/report.json exists."
         compact
       />
     );
@@ -373,21 +370,8 @@ export function DefensePanel({ defense }: { readonly defense: Defense }) {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-        <h2 className="font-semibold text-title">Patch detection & mitigation</h2>
-        <div className="flex-1" />
-        <span id={labelId} className="text-fg-muted text-label">
-          Run
-        </span>
-        <SegmentedControl
-          size="sm"
-          aria-labelledby={labelId}
-          options={defense.runs.map((item) => ({ value: item.run, label: item.label }))}
-          value={run.run}
-          onValueChange={setRunId}
-        />
-      </div>
-      <RunView key={run.run} run={run} />
+      <h2 className="font-semibold text-title">Patch detection & mitigation</h2>
+      <RunView run={run} />
     </div>
   );
 }

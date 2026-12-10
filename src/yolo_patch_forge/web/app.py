@@ -7,56 +7,68 @@ import contextlib
 import ipaddress
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Annotated
+from typing import Literal
 
-from fastapi import FastAPI, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from yolo_patch_forge.config import ForgeSettings
-from yolo_patch_forge.web import catalog
+from yolo_patch_forge.photoreal.config import DEFAULT_EVAL_MODELS, HELD_OUT_MODEL
+from yolo_patch_forge.web import catalog, uploads
 from yolo_patch_forge.web.defense import DefenseResponse, list_defense_runs
-from yolo_patch_forge.web.schemas import (
-    BenchmarksResponse,
-    DatasetPageResponse,
-    HealthResponse,
-    PatchListResponse,
-    SimRenderRequest,
-    SimRenderResponse,
-    UnloadResponse,
-)
-from yolo_patch_forge.web.sim_service import (
-    MitsubaEngine,
-    RenderEngine,
-    SimBusyError,
-    SimQueueFullError,
-    SimService,
-    SimUnavailableError,
+from yolo_patch_forge.web.gpu import (
+    BusyError,
+    GpuQueue,
+    QueueFullError,
+    RenderTimeoutError,
+    UnavailableError,
     read_gpu_info,
+)
+from yolo_patch_forge.web.photoreal_backend import PhotorealBackend
+from yolo_patch_forge.web.photoreal_catalog import PhotorealCatalog, thumbnail_jpeg
+from yolo_patch_forge.web.photoreal_tester import PhotoUnsuitableError, TesterBackend, TesterEngine
+from yolo_patch_forge.web.schemas import (
+    GalleryId,
+    HealthResponse,
+    PhotorealCatalogResponse,
+    TesterRenderRequest,
+    TesterRenderResponse,
+    UploadResponse,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ERROR_STATUS: dict[type[Exception], int] = {
     catalog.UnsafePathError: 400,
     catalog.NotFoundError: 404,
-    SimBusyError: 409,
-    SimQueueFullError: 503,
-    SimUnavailableError: 503,
+    uploads.UploadError: 400,
+    uploads.UploadTooLargeError: 413,
+    uploads.UnsupportedMediaError: 415,
+    uploads.UploadExpiredError: 404,
+    PhotoUnsuitableError: 422,
+    BusyError: 409,
+    QueueFullError: 503,
+    UnavailableError: 503,
+    RenderTimeoutError: 504,
 }
 
 
 class WebSettings(BaseSettings):
-    """`YPF_WEB_HOST`, `YPF_WEB_PORT`, `YPF_IDLE_UNLOAD_SECONDS`, and served folders."""
+    """`YPF_WEB_HOST`, `YPF_WEB_PORT`, `YPF_IDLE_UNLOAD_SECONDS`, and the patch tester limits."""
 
     model_config = SettingsConfigDict(env_prefix="YPF_", extra="ignore")
 
     web_host: str = "127.0.0.1"
     web_port: int = Field(default=8097, ge=1, le=65535)
     idle_unload_seconds: float = Field(default=300.0, gt=0.0)
-    web_dataset_dir: Path = _REPO_ROOT / "datasets" / "patch_forge_v1"
     web_dist_dir: Path = _REPO_ROOT / "web" / "dist"
+    tester_cache_dir: Path = Path.home() / ".cache" / "yolo-patch-forge" / "photoreal-tester"
+    tester_cache_size: int = Field(default=32, ge=1, le=256)
+    render_timeout_seconds: float = Field(default=120.0, gt=0.0, le=600.0)
+    tester_vram_budget_mb: int = Field(default=1536, ge=256)
+    tester_min_free_vram_mb: int = Field(default=2048, ge=0)
 
     @field_validator("web_host")
     @classmethod
@@ -73,8 +85,36 @@ async def _handle_known_error(request: Request, error: Exception) -> JSONRespons
     return JSONResponse({"detail": str(error)}, status_code=_ERROR_STATUS[type(error)])
 
 
+async def _read_upload(request: Request) -> bytes:
+    """The raw request body, refused early when it is not a PNG/JPEG or exceeds the byte limit."""
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type not in uploads.ALLOWED_CONTENT_TYPES:
+        raise uploads.UnsupportedMediaError(
+            f"Content-Type {content_type or 'missing'} is not allowed; send image/png or image/jpeg"
+        )
+
+    limit_mb = uploads.MAX_UPLOAD_BYTES >> 20
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > uploads.MAX_UPLOAD_BYTES:
+        raise uploads.UploadTooLargeError(f"the upload is over {limit_mb} MB; send a smaller file")
+
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > uploads.MAX_UPLOAD_BYTES:
+            raise uploads.UploadTooLargeError(
+                f"the upload is over {limit_mb} MB; send a smaller file"
+            )
+
+    return bytes(body)
+
+
 def _add_api_routes(
-    app: FastAPI, web: WebSettings, forge: ForgeSettings, service: SimService
+    app: FastAPI,
+    forge: ForgeSettings,
+    photoreal: PhotorealCatalog,
+    engine: TesterEngine,
+    queue: GpuQueue,
 ) -> None:
     runs_dir = forge.runs_dir
 
@@ -87,61 +127,49 @@ def _add_api_routes(
             gpu_name=gpu.name,
             vram_used_mb=gpu.used_mb,
             vram_total_mb=gpu.total_mb,
-            sim_loaded=service.engine.loaded,
-            busy=service.busy,
+            models_loaded=engine.loaded,
+            busy=queue.busy,
         )
 
-    @app.post("/api/sim/unload")
-    async def unload() -> UnloadResponse:
-        return UnloadResponse(unloaded=await service.unload())
+    @app.get("/api/photoreal/catalog")
+    def photoreal_catalog() -> PhotorealCatalogResponse:
+        photos = [photo.entry for photo in (*photoreal.coco_photos(), *photoreal.stock_photos())]
 
-    @app.post("/api/sim/render")
-    async def render(request: SimRenderRequest) -> SimRenderResponse:
-        patch = await asyncio.to_thread(catalog.find_patch, runs_dir, request.patch_id)
-
-        return await service.render(request, patch)
-
-    @app.get("/api/patches")
-    def patches() -> PatchListResponse:
-        return PatchListResponse(patches=catalog.list_patches(runs_dir))
-
-    @app.get("/api/patches/{patch_id}/raw")
-    def patch_raw(patch_id: str) -> FileResponse:
-        return FileResponse(catalog.find_patch(runs_dir, patch_id).raw_path, media_type="image/png")
-
-    @app.get("/api/patches/{patch_id}/print")
-    def patch_print(patch_id: str) -> FileResponse:
-        files = catalog.find_patch(runs_dir, patch_id)
-        filename = f"{files.item.preset}_{files.item.backend}_print_ready.png"
-
-        return FileResponse(
-            files.print_path or files.raw_path, media_type="image/png", filename=filename
+        return PhotorealCatalogResponse(
+            patches=[item.entry for item in photoreal.patches()],
+            photos=photos,
+            eval_models=list(DEFAULT_EVAL_MODELS),
+            held_out_model=HELD_OUT_MODEL,
         )
+
+    @app.get("/api/photoreal/photos/{photo_id}/thumb")
+    def photo_thumb(photo_id: GalleryId) -> Response:
+        path = photoreal.photo_file(photoreal.photo(photo_id))
+        jpeg = thumbnail_jpeg(path, path.stat().st_mtime_ns)
+
+        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
+    @app.get("/api/photoreal/photos/{photo_id}/image")
+    def photo_image(photo_id: GalleryId) -> FileResponse:
+        return FileResponse(photoreal.photo_file(photoreal.photo(photo_id)))
+
+    @app.post("/api/photoreal/uploads/{role}")
+    async def upload(role: Literal["photo", "patch"], request: Request) -> UploadResponse:
+        data = await _read_upload(request)
+
+        return await asyncio.to_thread(engine.upload, data, role)
+
+    @app.post("/api/photoreal/render")
+    async def render(request: TesterRenderRequest) -> TesterRenderResponse:
+        return await queue.submit(lambda: engine.render(request))
 
     @app.get("/api/artifacts/{suite}/{relpath:path}")
     def artifact(suite: str, relpath: str) -> FileResponse:
         return FileResponse(catalog.artifact_file(runs_dir, suite, relpath))
 
-    @app.get("/api/benchmarks")
-    def benchmarks() -> BenchmarksResponse:
-        return BenchmarksResponse(
-            suites=catalog.list_benchmarks(runs_dir),
-            hillclimb_log=catalog.read_hillclimb_log(runs_dir),
-        )
-
     @app.get("/api/defense")
     def defense() -> DefenseResponse:
         return list_defense_runs(runs_dir)
-
-    @app.get("/api/dataset")
-    def dataset(query: Annotated[catalog.DatasetQuery, Query()]) -> DatasetPageResponse:
-        return catalog.dataset_page(web.web_dataset_dir, query)
-
-    @app.get("/api/dataset/file/{relpath:path}")
-    def dataset_file(relpath: str) -> FileResponse:
-        path = catalog.confined_file(web.web_dataset_dir, relpath, catalog.DATASET_SUFFIXES)
-
-        return FileResponse(path)
 
 
 def _add_spa_routes(app: FastAPI, dist: Path) -> None:
@@ -164,18 +192,33 @@ def _add_spa_routes(app: FastAPI, dist: Path) -> None:
             return FileResponse(index)
 
 
+def _default_backend(web: WebSettings, forge: ForgeSettings) -> TesterBackend:
+    return PhotorealBackend(
+        weights_dir=forge.weights_dir,
+        drapes_dir=forge.runs_dir / "photoreal" / "drapes",
+        coco_dir=forge.coco_dir,
+        vram_budget_mb=web.tester_vram_budget_mb,
+        min_free_vram_mb=web.tester_min_free_vram_mb,
+    )
+
+
 def create_app(
     web: WebSettings | None = None,
     forge: ForgeSettings | None = None,
-    engine: RenderEngine | None = None,
+    backend: TesterBackend | None = None,
 ) -> FastAPI:
     web = web or WebSettings()
     forge = forge or ForgeSettings()
-    service = SimService(engine or MitsubaEngine(forge), web.idle_unload_seconds)
+    photoreal = PhotorealCatalog(forge.runs_dir, forge.coco_dir)
+    store = uploads.UploadStore(web.tester_cache_dir, web.tester_cache_size)
+    engine = TesterEngine(
+        photoreal, store, backend or _default_backend(web, forge), web.render_timeout_seconds
+    )
+    queue = GpuQueue(engine, web.idle_unload_seconds, web.render_timeout_seconds)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        unloader = asyncio.create_task(service.unload_when_idle_forever())
+        unloader = asyncio.create_task(queue.unload_when_idle_forever())
         try:
             yield
         finally:
@@ -184,11 +227,11 @@ def create_app(
                 await unloader
 
     app = FastAPI(title="yolo-patch-forge", lifespan=lifespan)
-    app.state.sim_service = service
+    app.state.gpu_queue = queue
     for error_type in _ERROR_STATUS:
         app.add_exception_handler(error_type, _handle_known_error)
 
-    _add_api_routes(app, web, forge, service)
+    _add_api_routes(app, forge, photoreal, engine, queue)
     _add_spa_routes(app, web.web_dist_dir)
 
     return app

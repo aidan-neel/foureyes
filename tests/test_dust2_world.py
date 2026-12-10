@@ -24,7 +24,6 @@ from yolo_patch_forge.sim3d.glb_math import (
     MaterialSpec,
     wrap_square_on_shirt_meshes,
 )
-from yolo_patch_forge.web.schemas import SimRenderRequest
 
 
 def test_quaternion_helpers_produce_orthonormal_rotations() -> None:
@@ -85,15 +84,6 @@ def test_dust2_callouts_and_request_schema_validate() -> None:
     assert not is_dust2_world("outdoor_street")
     assert "t_phoenix" in DUST2_CHARACTERS
 
-    req = SimRenderRequest(
-        patch_id="suite_v4_dust2_fni:dust2_person_fni_3d_world",
-        world_scene="dust2_catwalk",
-        character="ct_sas",
-        model="yolo11m.pt",
-    )
-    assert req.world_scene == "dust2_catwalk"
-    assert req.character == "ct_sas"
-    assert req.model == "yolo11m.pt"
     assert Sim3DConfig().max_depth >= 2
 
 

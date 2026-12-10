@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,7 +8,6 @@ from PIL import Image
 from yolo_patch_forge.config import ForgeSettings
 from yolo_patch_forge.web.app import WebSettings, create_app
 from yolo_patch_forge.web.defense import report_notes
-from yolo_patch_forge.web.sim_service import MitsubaEngine
 
 REPORT_MD = """# Patch detection
 
@@ -121,19 +119,27 @@ def _report() -> dict:
                 "results": [result],
             }
         },
-        "figures": ["runs/defense/figures/test_id.png"],
+        "figures": ["runs/defense_v2/figures/test_id.png"],
     }
+
+
+class IdleBackend:
+    loaded = False
+
+    def unload(self) -> bool:
+        return False
 
 
 @pytest.fixture
 def runs(tmp_path: Path) -> Path:
     runs = tmp_path / "runs"
-    defense = runs / "defense"
+    defense = runs / "defense_v2"
     (defense / "figures").mkdir(parents=True)
     (defense / "report.json").write_text(json.dumps(_report()))
     (defense / "REPORT.md").write_text(REPORT_MD)
     Image.new("RGB", (8, 8)).save(defense / "figures" / "test_id.png")
-    (runs / "defense_v2" / "logs").mkdir(parents=True)
+    (runs / "defense").mkdir()
+    (runs / "defense" / "report.json").write_text(json.dumps(_report()))
 
     return runs
 
@@ -141,18 +147,17 @@ def runs(tmp_path: Path) -> Path:
 @pytest.fixture
 def client(runs: Path, tmp_path: Path):
     forge = ForgeSettings(runs_dir=runs, device="cpu")
-    engine = MitsubaEngine(forge, cast(Any, object), cast(Any, object))
-    web = WebSettings(web_dataset_dir=tmp_path / "dataset", web_dist_dir=tmp_path / "dist")
-    with TestClient(create_app(web, forge, engine)) as test_client:
+    web = WebSettings(web_dist_dir=tmp_path / "dist", tester_cache_dir=tmp_path / "cache")
+    with TestClient(create_app(web, forge, IdleBackend())) as test_client:
         yield test_client
 
 
-def test_defense_lists_only_runs_with_a_finished_report(client):
+def test_defense_lists_only_the_v2_run_even_when_a_v1_report_exists(client):
     body = client.get("/api/defense").json()
 
-    assert [run["run"] for run in body["runs"]] == ["defense"]
+    assert [run["run"] for run in body["runs"]] == ["defense_v2"]
     run = body["runs"][0]
-    assert run["label"] == "v1" and run["frozen"]["primary_detector"] == "segnet"
+    assert run["label"] == "v2" and run["frozen"]["primary_detector"] == "segnet"
     assert run["frozen"]["detectors"]["segnet"]["operating_points"][0]["target_fpr"] == 0.01
     assert [suite["suite"] for suite in run["suites"]] == ["test_id", "apricot"]
     assert client.get(run["report_url"]).text == REPORT_MD
@@ -169,12 +174,10 @@ def test_defense_suite_keeps_summary_groups_mitigation_and_figure(client):
     assert apricot["detection"][0]["auroc"] is None
 
 
-def test_defense_v2_appears_once_its_report_lands_and_bad_reports_are_skipped(client, runs):
-    (runs / "defense_v2" / "report.json").write_text(json.dumps(_report()))
-    assert [run["label"] for run in client.get("/api/defense").json()["runs"]] == ["v1", "v2"]
+def test_defense_v2_is_skipped_while_its_report_is_unreadable(client, runs):
+    (runs / "defense_v2" / "report.json").write_text(json.dumps({"frozen": {}}))
 
-    (runs / "defense" / "report.json").write_text(json.dumps({"frozen": {}}))
-    assert [run["label"] for run in client.get("/api/defense").json()["runs"]] == ["v2"]
+    assert client.get("/api/defense").json()["runs"] == []
 
 
 def test_report_notes_keep_protocol_and_limitation_bullets_with_wrapped_lines():
