@@ -1,3 +1,5 @@
+import type { GalleryPatch } from "../api/photoreal-schema";
+
 const MODEL_LABELS = new Map<string, string>([
   ["yolo11n.pt", "YOLO11n"],
   ["yolov8n.pt", "YOLOv8n"],
@@ -7,6 +9,30 @@ const MODEL_LABELS = new Map<string, string>([
 export const modelLabel = (model: string) => MODEL_LABELS.get(model) ?? model.replace(/\.pt$/, "");
 
 export const humanize = (value: string) => value.replaceAll("_", " ");
+
+const MOUNT_LABELS: Record<string, string> = {
+  poster_handheld: "handheld board",
+  poster_wall: "wall poster",
+  v1: "shirt print",
+  v4: "shirt print",
+  v5: "shirt print",
+  cloth_v1: "hanging banner",
+  cloth_v2: "hanging banner",
+};
+
+export const physicalLabel = (
+  patch: Pick<GalleryPatch, "physical_side_cm" | "media" | "render_mode">,
+) => {
+  const side = patch.physical_side_cm;
+  const size =
+    patch.media === "paper"
+      ? `${Math.round(side / 2.54)} × ${Math.round(side / 2.54)} in`
+      : `${Math.round(side)} × ${Math.round(side)} cm`;
+  const medium = patch.media === "paper" ? "matte paper" : "cloth";
+  const mount = MOUNT_LABELS[patch.render_mode] ?? humanize(patch.render_mode);
+
+  return `${size} · ${medium} · ${mount}`;
+};
 
 export const formatGb = (mb: number) => (mb / 1024).toFixed(1);
 

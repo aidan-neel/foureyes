@@ -37,8 +37,8 @@ export interface Selection {
 const SPLITS: readonly GallerySplit[] = ["test", "val", "stock"];
 
 export const OBJECTIVE_NAMES: Record<Objective, string> = {
-  fni: "FNI shirt print",
-  fpi: "FPI wall banner",
+  fni: "FNI handheld poster",
+  fpi: "FPI wall poster",
 };
 
 export function objectiveOf(catalog: Catalog, selection: Selection): Objective | null {

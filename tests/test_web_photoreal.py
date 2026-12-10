@@ -211,7 +211,7 @@ def test_uploaded_patch_and_photo_render_with_default_benchmark_settings(client,
 
     assert response.status_code == 200 and response.json()["patch"] is None
     spec, uploaded, _ = backend.composed[-1]
-    assert spec.objective == "fpi" and spec.physical_side_cm == 61.0
+    assert spec.objective == "fpi" and spec.physical_side_cm == 101.6
     assert isinstance(uploaded, UploadedPhoto) and uploaded.upload.width == 400
     assert (uploaded.root / "images" / uploaded.upload.file_name).is_file()
 

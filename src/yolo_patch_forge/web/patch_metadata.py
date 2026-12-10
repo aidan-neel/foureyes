@@ -133,6 +133,8 @@ class _FrozenFile(BaseModel):
     objective: Objective
     patch_sha256: str = ""
     physical_side_cm: float
+    media: str | None = None
+    compositor_mode: str | None = None
     config: dict[str, object] = Field(default_factory=dict)
     val_metrics: dict[str, object] | None = None
     frozen_at: str = ""
@@ -144,6 +146,8 @@ class FrozenRun:
     entry: FrozenPatch
     bench: PhotorealBenchConfig
     notes: tuple[str, ...]
+    mode: str | None = None
+    media: str | None = None
 
 
 def photoreal_artifact_url(relpath: str) -> str:
@@ -189,4 +193,10 @@ def load_frozen(root: Path, patch_path: Path) -> FrozenRun | None:
         val=benchmark_summary(frozen.val_metrics, None, default_split="val"),
     )
 
-    return FrozenRun(entry=entry, bench=bench, notes=notes)
+    return FrozenRun(
+        entry=entry,
+        bench=bench,
+        notes=notes,
+        mode=frozen.compositor_mode,
+        media=frozen.media,
+    )

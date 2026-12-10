@@ -2,7 +2,7 @@ import type { NeelTone } from "@neel-ui/react";
 import { cn, Pill, SegmentedControl } from "@neel-ui/react";
 import type { ReactNode } from "react";
 import type { GalleryPatch, Objective, PatchBadge } from "../../api/photoreal-schema";
-import { formatRate, humanize, modelLabel } from "../../lib/format";
+import { formatRate, humanize, modelLabel, physicalLabel } from "../../lib/format";
 import { headlineMetric } from "./patch-metrics";
 import { OBJECTIVE_NAMES, type UploadedPatch } from "./selection";
 
@@ -14,8 +14,8 @@ export const BADGES: Record<PatchBadge, { readonly label: string; readonly tone:
 };
 
 const OBJECTIVE_OPTIONS = [
-  { value: "fni", label: "Shirt print (FNI)" },
-  { value: "fpi", label: "Wall banner (FPI)" },
+  { value: "fni", label: "Handheld poster (FNI)" },
+  { value: "fpi", label: "Wall poster (FPI)" },
 ] as const;
 
 const objectiveName = (patch: GalleryPatch) =>
@@ -99,7 +99,7 @@ export function SelectedPatch({ patch, heldOut }: SelectedPatchProps) {
       <dl className="flex flex-col gap-0.5 text-meta">
         <Fact term="Objective">{objectiveName(patch)}</Fact>
         <Fact term="Target">{humanize(patch.target_class)}</Fact>
-        <Fact term="Print">{Math.round(patch.physical_side_cm)} cm square</Fact>
+        <Fact term="Print">{physicalLabel(patch)}</Fact>
         {patch.split ? <Fact term="Split">{patch.split}</Fact> : null}
         <Fact term="Source">
           <span className="font-mono" title={patch.source}>
@@ -153,7 +153,7 @@ export function UploadedPatchCard({
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate font-medium text-label">{patch.name}</span>
           <span className="truncate text-fg-muted text-meta">
-            Uploaded · {OBJECTIVE_NAMES[patch.objective]}
+            Uploaded · 40 × 40 in · matte paper · {OBJECTIVE_NAMES[patch.objective]}
           </span>
         </span>
       </button>

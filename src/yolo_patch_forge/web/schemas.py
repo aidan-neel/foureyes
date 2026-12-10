@@ -67,6 +67,8 @@ class GalleryPatch(BaseModel):
     target_class_id: int
     split: str | None
     physical_side_cm: float
+    media: Literal["paper", "cloth"]
+    render_mode: str
     metrics: BenchmarkSummary | None
     metrics_note: str | None
     trained_score: TrainedScore | None

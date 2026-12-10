@@ -23,8 +23,8 @@ import { BADGES } from "./patch-detail";
 
 const OBJECTIVE_FILTERS: readonly { value: ObjectiveFilter; label: string }[] = [
   { value: "all", label: "All" },
-  { value: "fni", label: "Shirt (FNI)" },
-  { value: "fpi", label: "Banner (FPI)" },
+  { value: "fni", label: "FNI" },
+  { value: "fpi", label: "FPI" },
 ];
 
 const GROUP_FILTERS: readonly { value: GroupFilter; label: string }[] = [

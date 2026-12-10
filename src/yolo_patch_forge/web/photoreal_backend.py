@@ -23,9 +23,11 @@ from yolo_patch_forge.photoreal.coco_photos import (
 )
 from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite_fpi_batch
 from yolo_patch_forge.photoreal.config import CompositeConfig, DrapeKind
-from yolo_patch_forge.photoreal.depth_model import MetricDepthEstimator
+from yolo_patch_forge.photoreal.depth_model import DEFAULT_DEPTH_CACHE_DIR, MetricDepthEstimator
 from yolo_patch_forge.photoreal.depth_surface import find_best_support_mount
 from yolo_patch_forge.photoreal.drape_render import BakedDrape, load_drape_bank
+from yolo_patch_forge.photoreal.eligibility import fni_handheld_poster_eligible
+from yolo_patch_forge.photoreal.paper_mounts import find_best_poster_wall_mount
 from yolo_patch_forge.photoreal.photo_analysis import compute_torso_patch_quad
 from yolo_patch_forge.web.gpu import UnavailableError
 from yolo_patch_forge.web.photoreal_catalog import CocoPhoto
@@ -89,13 +91,25 @@ def _box_iou(a: np.ndarray, b: np.ndarray) -> float:
 
 def composite_config(patch: PatchSpec) -> CompositeConfig:
     """The benchmark's deterministic compositor settings for this patch."""
+    side_key = "fni_physical_side_cm" if patch.objective == "fni" else "fpi_physical_side_cm"
+
     return patch.bench.composite.model_copy(
         update={
             "deterministic": True,
             "jpeg_prob": 0.0,
-            "fpi_physical_side_cm": patch.bench.fpi_physical_side_cm,
+            side_key: patch.physical_side_cm,
         }
     )
+
+
+def is_paper_poster(comp: CompositeConfig, objective: Objective) -> bool:
+    """Whether this objective composes a printed paper poster rather than cloth."""
+    if comp.media != "paper":
+        return False
+
+    mode = comp.fni_mode if objective == "fni" else comp.fpi_mode
+
+    return mode == ("poster_handheld" if objective == "fni" else "poster_wall")
 
 
 class PhotorealBackend:
@@ -228,8 +242,10 @@ class PhotorealBackend:
         deadline: Deadline,
     ) -> Scene:
         comp = composite_config(patch)
+        poster = is_paper_poster(comp, "fni")
         drapes = self._drape_bank("fni")
         notes: list[str] = []
+        depth_dir = DEFAULT_DEPTH_CACHE_DIR
         if isinstance(photo, CocoPhoto):
             record = photo.record
             if not isinstance(record, FniPhotoRecord):
@@ -238,9 +254,16 @@ class PhotorealBackend:
             drape = drapes[photo.index % len(drapes)]
         else:
             deadline.check("finding the person")
-            record = self._annotate_person(photo, device)
+            record = self._annotate_person(photo, device, estimate_depth=poster)
+            if poster and not fni_handheld_poster_eligible(record):
+                raise PhotoUnsuitableError(
+                    "this photo does not show a person who can hold a 40 in poster: stand "
+                    "upright facing the camera with the head, both shoulders and both hips "
+                    "visible, the whole torso in frame, and clear space below the chin"
+                )
             img_size = upload_img_size(record.width, record.height)
             coco_dir, drape = photo.root, drapes[0]
+            depth_dir = photo.depth_path.parent
             notes.append(
                 "Person box, keypoints and mask come from yolo11n-pose and yolo11n-seg, "
                 "not from COCO annotations."
@@ -248,7 +271,11 @@ class PhotorealBackend:
 
         deadline.check("preparing the photo")
         prepared = prepare_fni_photo(
-            record, coco_dir, img_size, remove_shirt_logo=comp.remove_shirt_logo
+            record,
+            coco_dir,
+            img_size,
+            remove_shirt_logo=comp.remove_shirt_logo,
+            depth_cache_dir=depth_dir,
         )
         deadline.check("compositing")
         with torch.no_grad():
@@ -280,6 +307,7 @@ class PhotorealBackend:
         deadline: Deadline,
     ) -> Scene:
         comp = composite_config(patch)
+        poster = is_paper_poster(comp, "fpi")
         drapes = self._drape_bank("fpi")
         notes: list[str] = []
         if isinstance(photo, CocoPhoto):
@@ -290,7 +318,7 @@ class PhotorealBackend:
             prepared = prepare_fpi_photo(record, self.coco_dir, patch.bench.img_size)
         else:
             deadline.check("estimating depth")
-            record = self._find_mount(photo, patch.physical_side_cm, device)
+            record = self._find_mount(photo, patch.physical_side_cm, poster, device)
             wanted = _MOUNT_DRAPE[record.mount_kind]
             drape = next((d for d in drapes if d.kind == wanted), drapes[0])
             prepared = prepare_fpi_photo(
@@ -317,7 +345,9 @@ class PhotorealBackend:
             notes=notes,
         )
 
-    def _annotate_person(self, photo: UploadedPhoto, device: str) -> FniPhotoRecord:
+    def _annotate_person(
+        self, photo: UploadedPhoto, device: str, *, estimate_depth: bool = False
+    ) -> FniPhotoRecord:
         """Person box, COCO keypoints, and polygon mask from the pose and segmentation models."""
         upload = photo.upload
         with Image.open(photo.root / "images" / upload.file_name) as source:
@@ -356,6 +386,10 @@ class PhotorealBackend:
         if ious[match] < _MASK_MIN_IOU or len(polygon) < 3:
             raise no_person
 
+        if estimate_depth:
+            depth = self._depth_model(device).predict_depth_m(np.asarray(image, dtype=np.uint8))
+            np.save(photo.depth_path, depth.astype(np.float16))
+
         width, height = upload.width, upload.height
         quad = compute_torso_patch_quad(kp, width, height)
 
@@ -372,18 +406,30 @@ class PhotorealBackend:
             person_count=int(len(boxes)),
         )
 
-    def _find_mount(self, photo: UploadedPhoto, side_cm: float, device: str) -> FpiPhotoRecord:
-        """A wall, rail, or table edge that fits the banner, found from estimated metric depth."""
+    def _find_mount(
+        self, photo: UploadedPhoto, side_cm: float, poster: bool, device: str
+    ) -> FpiPhotoRecord:
+        """A surface that fits the patch, found from estimated metric depth."""
         upload = photo.upload
         with Image.open(photo.root / "images" / upload.file_name) as source:
             rgb = np.asarray(source.convert("RGB"), dtype=np.uint8)
         depth = self._depth_model(device).predict_depth_m(rgb)
-        mount = find_best_support_mount(rgb, depth, side_cm=side_cm)
-        if mount is None or not mount.valid:
-            raise PhotoUnsuitableError(
+        if poster:
+            mount = find_best_poster_wall_mount(
+                depth, upload.width, upload.height, side_cm=side_cm, rgb_u8=rgb
+            )
+            missing = (
+                f"no flat wall big enough for a {side_cm:g} cm ({side_cm / 2.54:.0f} in) matte "
+                "poster was found; point the camera at a clear, uncluttered wall a few metres away"
+            )
+        else:
+            mount = find_best_support_mount(rgb, depth, side_cm=side_cm)
+            missing = (
                 f"no flat wall, rail or table edge big enough for a {side_cm:g} cm banner was "
                 "found; use a photo with a clear, uncluttered wall in view"
             )
+        if mount is None or not mount.valid:
+            raise PhotoUnsuitableError(missing)
         np.save(photo.depth_path, depth.astype(np.float16))
 
         return FpiPhotoRecord(

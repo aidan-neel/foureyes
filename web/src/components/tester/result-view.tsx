@@ -19,7 +19,7 @@ function region(result: RenderResponse): Region | null {
     return result.target_box ? { box: result.target_box, label: "target" } : null;
   }
 
-  return result.patch_box ? { box: result.patch_box, label: "banner" } : null;
+  return result.patch_box ? { box: result.patch_box, label: "patch" } : null;
 }
 
 function boxCount(count: number, target: string) {
@@ -43,7 +43,7 @@ interface VerdictTableProps {
 }
 
 function VerdictTable({ result, selected }: VerdictTableProps) {
-  const confLabel = result.objective === "fni" ? "Target conf" : "Banner conf";
+  const confLabel = result.objective === "fni" ? "Person conf" : "Fake person conf";
 
   return (
     <table className="w-full text-label tabular-nums">

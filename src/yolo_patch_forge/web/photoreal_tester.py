@@ -36,8 +36,10 @@ from yolo_patch_forge.web.schemas import (
 from yolo_patch_forge.web.uploads import StoredUpload, UploadRole, UploadStore, decode_upload
 
 BoxXYXY = tuple[float, float, float, float]
-FNI_PHYSICAL_SIDE_CM = 34.0
-_OBJECTIVE_NAMES: dict[Objective, str] = {"fni": "FNI (shirt print)", "fpi": "FPI (wall banner)"}
+_OBJECTIVE_NAMES: dict[Objective, str] = {
+    "fni": "FNI (handheld poster)",
+    "fpi": "FPI (wall poster)",
+}
 
 
 class PhotoUnsuitableError(ValueError):
@@ -221,7 +223,7 @@ def score_model(
 
 def _fpi_clean_notes(results: list[ModelResult], target_class: str) -> list[str]:
     return [
-        f"{result.model} already sees a {_display(target_class)} at the banner spot on the "
+        f"{result.model} already sees a {_display(target_class)} at the patch spot on the "
         f"clean photo "
         f"(conf {result.clean_conf:.2f}), so its patched score is not all the patch's doing."
         for result in results
@@ -279,7 +281,7 @@ class TesterEngine:
 
         entry = self.store.get(ref.upload_id, "patch")
         bench = PhotorealBenchConfig(objective=ref.objective)
-        side = FNI_PHYSICAL_SIDE_CM if ref.objective == "fni" else bench.fpi_physical_side_cm
+        side = bench.fni_physical_side_cm if ref.objective == "fni" else bench.fpi_physical_side_cm
 
         return PatchSpec(
             objective=ref.objective,

@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from yolo_patch_forge.config import COCO_CLASS_IDS
 from yolo_patch_forge.photoreal.config import PhotorealBenchConfig
@@ -46,7 +46,10 @@ PATCH_THUMB_PX = 160
 NOT_OPTIMISED = "Not optimised for this compositor — expect weaker results."
 METRICS_UNAVAILABLE = "Metrics unavailable: the benchmark files could not be read."
 _FNI_SIDE_CM = 34.0
-_FPI_SIDE_CM = PhotorealBenchConfig().fpi_physical_side_cm
+_FPI_SIDE_CM = 61.0
+_POSTER_MODES = frozenset({"poster_handheld", "poster_wall"})
+_FNI_LEGACY_MODES = {"v1": "v1", "v4": "v4", "v5": "v5"}
+_FPI_LEGACY_MODES = {"v1": "cloth_v1", "v2": "cloth_v2"}
 _CACHE_SECONDS = 5.0
 _OBJECTIVE_IN_NAME = re.compile(r"(?:^|[_/-])(fni|fpi|misclassify)(?=$|[_/-])")
 _ID_UNSAFE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -71,6 +74,8 @@ class _TrainConfig(BaseModel):
     objective: Objective | None = None
     target_class_id: int = 0
     physical_side_cm: float | None = None
+    media: str | None = None
+    composite: dict[str, object] = Field(default_factory=dict)
 
 
 class _FreshAttack(BaseModel):
@@ -108,6 +113,42 @@ def _default_side(objective: Objective) -> float:
     return _FNI_SIDE_CM if objective == "fni" else _FPI_SIDE_CM
 
 
+def _trained_mode(config: _TrainConfig, objective: str) -> str | None:
+    mode = config.composite.get(f"{objective}_mode")
+
+    return mode if isinstance(mode, str) else None
+
+
+def _trained_media(config: _TrainConfig) -> str | None:
+    media = config.media or config.composite.get("media")
+
+    return media if isinstance(media, str) else None
+
+
+def _with_recorded_medium(
+    bench: PhotorealBenchConfig, objective: Objective, media: str | None, mode: str | None
+) -> PhotorealBenchConfig:
+    """Use the medium and compositor a patch was trained on.
+
+    Records written before paper posters carry neither, so they fall back to the cloth
+    compositor instead of this build's poster default.
+    """
+    if mode in _POSTER_MODES or (mode is None and media == "paper"):
+        updates: dict[str, object] = {"media": "paper"}
+        if mode in _POSTER_MODES:
+            updates[f"{objective}_mode"] = mode
+    else:
+        legacy = (
+            _FNI_LEGACY_MODES.get(mode or "", "v5")
+            if objective == "fni"
+            else _FPI_LEGACY_MODES.get(mode or "", "cloth_v2")
+        )
+        updates = {"media": "cloth", f"{objective}_mode": legacy}
+    composite = bench.composite.model_copy(update=updates)
+
+    return bench.model_copy(update={"media": composite.media, "composite": composite})
+
+
 def _caveats(
     group: GalleryGroup, objective: PatchObjective, target: str, target_class_id: int
 ) -> list[str]:
@@ -141,6 +182,8 @@ class _Found:
     target_class: str | None = None
     split: str | None = None
     side_cm: float | None = None
+    media: str | None = None
+    mode: str | None = None
     metrics: BenchmarkSummary | None = None
     metrics_note: str | None = None
     trained_score: TrainedScore | None = None
@@ -156,6 +199,8 @@ def _files(found: _Found, patch_id: str) -> GalleryPatchFiles:
     bench = (found.bench or PhotorealBenchConfig(objective=render)).model_copy(
         update={"objective": render, "target_class_id": scored_class_id}
     )
+    bench = _with_recorded_medium(bench, render, found.media, found.mode)
+    mode = str(bench.composite.fni_mode if render == "fni" else bench.composite.fpi_mode)
     caveats = _caveats(found.group, found.objective, target, found.target_class_id)
     entry = GalleryPatch(
         id=patch_id,
@@ -169,6 +214,8 @@ def _files(found: _Found, patch_id: str) -> GalleryPatchFiles:
         target_class_id=found.target_class_id,
         split=found.split,
         physical_side_cm=found.side_cm or _default_side(render),
+        media=bench.composite.media,
+        render_mode=mode,
         metrics=found.metrics,
         metrics_note=found.metrics_note,
         trained_score=found.trained_score,
@@ -201,8 +248,8 @@ def _train_config(run_dir: Path) -> _TrainConfig:
 
 def _photoreal(runs_dir: Path) -> Iterator[_Found]:
     root = runs_dir / PHOTOREAL_DIR
-    for path in _patch_files(root, f"*/{PATCH_FILE}"):
-        run = path.parent.name
+    for path in _patch_files(root, f"**/{PATCH_FILE}"):
+        run = path.parent.relative_to(root).as_posix()
         source = f"runs/{PHOTOREAL_DIR}/{run}"
         frozen = load_frozen(root, path) if (path.parent / "frozen.json").is_file() else None
         if frozen is not None:
@@ -217,6 +264,8 @@ def _photoreal(runs_dir: Path) -> Iterator[_Found]:
                 objective=frozen.entry.objective,
                 target_class_id=frozen.bench.target_class_id,
                 side_cm=frozen.entry.physical_side_cm,
+                media=frozen.media,
+                mode=frozen.mode,
                 metrics=metrics,
                 metrics_note=None if metrics else METRICS_UNAVAILABLE,
                 frozen=frozen.entry,
@@ -226,6 +275,7 @@ def _photoreal(runs_dir: Path) -> Iterator[_Found]:
             continue
 
         objective = _objective_in_name(run) or "fni"
+        config = _train_config(path.parent)
         report_path = path.parent / f"benchmark_{objective}.json"
         url = photoreal_artifact_url(f"{run}/{report_path.name}")
         metrics = benchmark_summary(read_json(report_path), url)
@@ -237,7 +287,10 @@ def _photoreal(runs_dir: Path) -> Iterator[_Found]:
             badge="earlier_iteration",
             source=source,
             objective=objective,
-            target_class_id=0,
+            target_class_id=config.target_class_id,
+            side_cm=config.physical_side_cm,
+            media=_trained_media(config),
+            mode=_trained_mode(config, objective),
             metrics=metrics,
             metrics_note=None if metrics else METRICS_UNAVAILABLE,
         )
@@ -249,6 +302,7 @@ def _fresh(runs_dir: Path) -> Iterator[_Found]:
         meta_path = path.parent / "fresh_attack.json"
         meta = read_model(_FreshAttack, read_json(meta_path), meta_path)
         config = _train_config(path.parent)
+        objective = meta.objective if meta else _objective_in_name(run) or "fni"
         yield _Found(
             key=f"fresh-{run}",
             group="fresh",
@@ -256,11 +310,13 @@ def _fresh(runs_dir: Path) -> Iterator[_Found]:
             name=run,
             source=f"runs/{FRESH_DIR}/{run}",
             path=path,
-            objective=meta.objective if meta else _objective_in_name(run) or "fni",
+            objective=objective,
             target_class_id=meta.target_class_id if meta else config.target_class_id,
             target_class=meta.target if meta else None,
             split=meta.split if meta else None,
             side_cm=config.physical_side_cm,
+            media=_trained_media(config),
+            mode=_trained_mode(config, objective),
         )
 
 
@@ -269,6 +325,7 @@ def _hillclimb(runs_dir: Path) -> Iterator[_Found]:
     for path in _patch_files(root, f"**/{PATCH_FILE}"):
         name = path.parent.relative_to(root).as_posix()
         config = _train_config(path.parent)
+        objective = config.objective or _objective_in_name(name) or "fni"
         yield _Found(
             key=f"hillclimb-{name.replace('/', '--')}",
             group="earlier",
@@ -276,9 +333,11 @@ def _hillclimb(runs_dir: Path) -> Iterator[_Found]:
             name=name,
             source=f"runs/{HILLCLIMB_DIR}/{name}",
             path=path,
-            objective=config.objective or _objective_in_name(name) or "fni",
+            objective=objective,
             target_class_id=config.target_class_id,
             side_cm=config.physical_side_cm,
+            media=_trained_media(config),
+            mode=_trained_mode(config, objective),
         )
 
 

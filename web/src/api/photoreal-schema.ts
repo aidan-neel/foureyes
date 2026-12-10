@@ -52,6 +52,8 @@ const galleryPatchSchema = z.object({
   target_class_id: z.number(),
   split: z.string().nullable(),
   physical_side_cm: z.number(),
+  media: z.enum(["paper", "cloth"]),
+  render_mode: z.string(),
   metrics: benchmarkSummarySchema.nullable(),
   metrics_note: z.string().nullable(),
   trained_score: z.object({ label: z.string(), value: z.number() }).nullable(),

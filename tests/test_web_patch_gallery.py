@@ -129,6 +129,61 @@ def test_unreadable_metadata_never_hides_a_patch(tmp_path: Path):
     assert files["fni_bad_frozen"].entry.badge == "earlier_iteration"
 
 
+def test_legacy_cloth_patches_keep_their_mode_and_posters_stay_paper(tmp_path: Path):
+    root = tmp_path / "runs" / "photoreal"
+    shirt_config = {"objective": "fni", "composite": {"fni_mode": "v4"}}
+    _frozen(
+        root,
+        "fni_v4",
+        physical_side_cm=34.0,
+        compositor_mode="v4",
+        config=shirt_config,
+    )
+    cloth_config = {"objective": "fpi", "composite": {"fpi_physical_side_cm": 61.0}}
+    _frozen(
+        root,
+        "fpi_v2",
+        objective="fpi",
+        physical_side_cm=61.0,
+        compositor_mode="v2",
+        test_benchmark_path=None,
+        config=cloth_config,
+    )
+    poster_config = {
+        "objective": "fni",
+        "media": "paper",
+        "composite": {"media": "paper", "fni_mode": "poster_handheld", "fpi_mode": "poster_wall"},
+    }
+    _frozen(
+        root,
+        "fni_v6/final",
+        physical_side_cm=101.6,
+        media="paper",
+        compositor_mode="poster_handheld",
+        config=poster_config,
+    )
+    png(root / "fni_v2" / "patch_raw.png")
+    (root / "fni_v2" / "train_metrics.json").write_text(
+        json.dumps({"config": {"objective": "fni", "physical_side_cm": 34.0}})
+    )
+
+    files = {
+        item.entry.name: item for item in PatchGallery(tmp_path / "runs", tmp_path / "v1").patches()
+    }
+
+    assert files["fni_v4"].bench.composite.fni_mode == "v4"
+    assert files["fni_v4"].bench.composite.media == "cloth"
+    assert files["fni_v4"].entry.render_mode == "v4"
+    assert files["fpi_v2"].bench.composite.fpi_mode == "cloth_v2"
+    assert files["fpi_v2"].bench.composite.media == "cloth"
+    assert files["fni_v6/final"].bench.composite.fni_mode == "poster_handheld"
+    assert files["fni_v6/final"].bench.composite.media == "paper"
+    assert files["fni_v6/final"].entry.media == "paper"
+    assert files["fni_v6/final"].entry.render_mode == "poster_handheld"
+    assert files["fni_v2"].bench.composite.fni_mode == "v5"
+    assert files["fni_v2"].bench.composite.media == "cloth"
+
+
 def test_a_symlink_out_of_the_runs_folder_is_not_listed(tmp_path: Path):
     runs = tmp_path / "runs"
     png(tmp_path / "secret" / "patch_raw.png")
