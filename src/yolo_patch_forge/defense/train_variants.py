@@ -32,7 +32,7 @@ class TrainVariant(BaseModel):
 _ALL: tuple[TrainVariant, ...] = (
     TrainVariant(name="lraspp_mix_a", arch="lraspp_mnv3", lr=1e-3),
     TrainVariant(name="deeplab_mnv3_mix_a", arch="deeplabv3_mnv3", lr=1e-3),
-    TrainVariant(name="deeplab_r50_mix_a", arch="deeplabv3_r50", lr=3e-4, epochs=12),
+    TrainVariant(name="deeplab_r50_mix_a", arch="deeplabv3_r50", lr=3e-4, epochs=5),
     TrainVariant(name="fcn_r50_mix_a", arch="fcn_r50", lr=3e-4, epochs=12),
     TrainVariant(
         name="lraspp_aug_b",
