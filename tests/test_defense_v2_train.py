@@ -6,7 +6,9 @@ from typing import Literal
 
 import numpy as np
 import pytest
+import torch
 
+from yolo_patch_forge.defense.detectors.segnet import topk_score
 from yolo_patch_forge.defense.mitigate import (
     CONF_THRESHOLD,
     MitigationRecipe,
@@ -148,3 +150,11 @@ def test_selection_scores_fni_on_shirts_and_fpi_on_posters_only() -> None:
 
     assert groups["shirt_fni"] == ["s_fni"]
     assert groups["poster_fpi"] == ["p_fpi"]
+
+
+def test_topk_score_ranks_maps_whose_probabilities_all_saturate_to_one() -> None:
+    confident = torch.full((1, 1, 8, 8), 30.0)
+    less_confident = torch.full((1, 1, 8, 8), 20.0)
+
+    assert torch.sigmoid(confident).min() == torch.sigmoid(less_confident).min() == 1.0
+    assert topk_score(confident, 16) > topk_score(less_confident, 16)

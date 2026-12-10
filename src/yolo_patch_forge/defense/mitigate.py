@@ -176,9 +176,9 @@ def detector_outputs(
 ) -> tuple[list[float], np.ndarray]:
     """Image score and raw pixel mask of each image."""
     batch = torch.from_numpy(np.stack(images)).permute(0, 3, 1, 2).float() / 255.0
-    maps = detector.maps(batch)
+    maps, scores = detector.outputs(batch)
 
-    return detector.scores(maps).cpu().tolist(), rule.apply(maps).cpu().numpy()[:, 0]
+    return scores.cpu().tolist(), rule.apply(maps).cpu().numpy()[:, 0]
 
 
 def defend_batch(

@@ -21,7 +21,7 @@ from yolo_patch_forge.defense.data import FitDataset
 from yolo_patch_forge.defense.detectors.segnet import (
     PatchSegNet,
     SegnetInference,
-    segnet_maps,
+    segnet_logits,
     topk_score,
 )
 from yolo_patch_forge.defense.metrics import auroc, mask_iou, rate_at_threshold, threshold_at_fpr
@@ -84,9 +84,9 @@ def score_val(
     loader = DataLoader(dataset, batch_size=batch_size, num_workers=6)
     start = 0
     for images, masks, labels in loader:
-        probs = segnet_maps(model, images.to(device), inference.upscale)
-        scores = topk_score(probs, inference.topk).cpu().tolist()
-        predicted = (probs >= PIXEL_THRESHOLD).cpu().numpy()[:, 0]
+        logits = segnet_logits(model, images.to(device), inference.upscale)
+        scores = topk_score(logits, inference.topk).cpu().tolist()
+        predicted = (torch.sigmoid(logits) >= PIXEL_THRESHOLD).cpu().numpy()[:, 0]
         for offset, score in enumerate(scores):
             record = dataset.records[start + offset]
             truth = masks[offset, 0].numpy() > 0.5

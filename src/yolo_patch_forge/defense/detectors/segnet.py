@@ -67,9 +67,13 @@ class SegnetInference(BaseModel):
     topk: int = TOPK_PIXELS
 
 
-def topk_score(probs: torch.Tensor, k: int = TOPK_PIXELS) -> torch.Tensor:
-    """Image score: mean of the `k` highest pixel probabilities, shape `(B,)`."""
-    flat = probs.flatten(1)
+def topk_score(logits: torch.Tensor, k: int = TOPK_PIXELS) -> torch.Tensor:
+    """Image score: mean of the `k` highest pixel logits, shape `(B,)`.
+
+    Logits, not probabilities: a confident segmenter pushes many maps to probability exactly
+    1.0 in float32, which ties patches with false alarms at the top of the ranking.
+    """
+    flat = logits.flatten(1)
 
     return flat.topk(min(k, flat.shape[1]), dim=1).values.mean(dim=1)
 
@@ -92,8 +96,8 @@ def load_segnet(checkpoint: Path, device: str) -> PatchSegNet:
     return model.to(device).eval()
 
 
-def segnet_maps(model: PatchSegNet, images: torch.Tensor, upscale: float) -> torch.Tensor:
-    """`(B, 1, H, W)` patch probabilities, run at `upscale` times the input size."""
+def segnet_logits(model: PatchSegNet, images: torch.Tensor, upscale: float) -> torch.Tensor:
+    """`(B, 1, H, W)` float32 patch logits, run at `upscale` times the input size."""
     height, width = images.shape[-2:]
     if upscale != 1.0:
         size = (round(height * upscale), round(width * upscale))
@@ -102,8 +106,7 @@ def segnet_maps(model: PatchSegNet, images: torch.Tensor, upscale: float) -> tor
     with torch.autocast(images.device.type, dtype=torch.bfloat16):
         logits = model(images).float()
 
-    probs = torch.sigmoid(logits)
     if upscale == 1.0:
-        return probs
+        return logits
 
-    return F.interpolate(probs, size=(height, width), mode="bilinear", align_corners=False)
+    return F.interpolate(logits, size=(height, width), mode="bilinear", align_corners=False)

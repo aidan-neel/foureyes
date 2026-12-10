@@ -14,7 +14,7 @@ from yolo_patch_forge.defense.detectors.baselines import BASELINES, BaselineName
 from yolo_patch_forge.defense.detectors.segnet import (
     SegnetInference,
     load_segnet,
-    segnet_maps,
+    segnet_logits,
     topk_score,
 )
 from yolo_patch_forge.defense.metrics import mask_iou
@@ -31,8 +31,7 @@ SEGNET_PIXEL_GRID = (0.3, 0.4, 0.5, 0.6, 0.7)
 RELATIVE_PIXEL_GRID = (0.5, 0.6, 0.7, 0.8, 0.9)
 BATCH_SIZE = 8
 
-MapFn = Callable[[torch.Tensor], torch.Tensor]
-ScoreFn = Callable[[torch.Tensor], torch.Tensor]
+OutputFn = Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
 
 
 class PixelRule(BaseModel):
@@ -60,7 +59,7 @@ def pixel_grid(name: DetectorName) -> list[PixelRule]:
 
 
 class Detector:
-    """A score-map function and its image score, ready on one device."""
+    """A detector on one device: pixel score maps and image scores of an image batch."""
 
     def __init__(
         self,
@@ -76,21 +75,30 @@ class Detector:
                 raise ValueError("the segnet detector needs a checkpoint path")
             model = load_segnet(checkpoint, device)
             config = inference or SegnetInference(arch=model.arch)
-            self._map: MapFn = lambda images: segnet_maps(model, images, config.upscale)
-            self._score: ScoreFn = lambda maps: topk_score(maps, config.topk)
+
+            def segnet(images: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+                logits = segnet_logits(model, images, config.upscale)
+
+                return torch.sigmoid(logits), topk_score(logits, config.topk)
+
+            self._outputs: OutputFn = segnet
         else:
-            baseline: BaselineName = name
-            self._map = BASELINES[baseline]
-            self._score = peak_score
+            baseline_name: BaselineName = name
+            baseline = BASELINES[baseline_name]
+
+            def peak(images: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+                maps = baseline(images)
+
+                return maps, peak_score(maps)
+
+            self._outputs = peak
 
     @torch.no_grad()
-    def maps(self, images: torch.Tensor) -> torch.Tensor:
-        """`(B, 1, H, W)` score maps of `(B, 3, H, W)` images in `[0, 1]`."""
-        return self._map(images.to(self.device)).float()
+    def outputs(self, images: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """`(B, 1, H, W)` float maps and `(B,)` image scores of `(B, 3, H, W)` images in [0, 1]."""
+        maps, scores = self._outputs(images.to(self.device))
 
-    def scores(self, maps: torch.Tensor) -> torch.Tensor:
-        """`(B,)` image scores from maps."""
-        return self._score(maps)
+        return maps.float(), scores.float()
 
 
 class SampleScore(BaseModel):
@@ -128,8 +136,8 @@ def score_records(
     """Image score plus mask IoU and area under every rule, for every record."""
     results: list[SampleScore] = []
     for chunk in batches(records, cache_dir):
-        maps = detector.maps(to_tensor(chunk))
-        scores = detector.scores(maps).cpu().tolist()
+        maps, image_scores = detector.outputs(to_tensor(chunk))
+        scores = image_scores.cpu().tolist()
         masks = [rule.apply(maps).cpu().numpy()[:, 0] for rule in rules]
         for index, sample in enumerate(chunk):
             truth = sample.mask & bool(sample.label)
