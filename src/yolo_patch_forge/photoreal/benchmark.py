@@ -1,73 +1,50 @@
-"""Frozen held-out COCO benchmark for photorealistic cloth-drape patches."""
+"""Split-locked COCO benchmark for photorealistic cloth-drape patches."""
 
 from __future__ import annotations
 
 import gc
 import json
 import time
-from dataclasses import dataclass, field
+from collections import defaultdict
 from pathlib import Path
+from typing import Literal
 
 import torch
 
 from yolo_patch_forge.attacks.losses import compute_nps_loss, compute_tv_loss
 from yolo_patch_forge.attacks.patch_io import load_patch_tensor
 from yolo_patch_forge.config import PrinterConfig
-from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
+from yolo_patch_forge.models.yolo_adapter import DifferentiableYOLO
+from yolo_patch_forge.photoreal import frozen as _frozen
 from yolo_patch_forge.photoreal.coco_photos import (
     PhotoSplitManifest,
     prepare_fni_photo,
     prepare_fpi_photo,
 )
 from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite_fpi_batch
-from yolo_patch_forge.photoreal.config import PhotorealBenchConfig
+from yolo_patch_forge.photoreal.config import AttackObjective, CompositeConfig, PhotorealBenchConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
-from yolo_patch_forge.photoreal.photo_analysis import bbox_iou_xyxy
+from yolo_patch_forge.photoreal.objectives import (
+    _matched_person_conf,
+    _on_cloth_person_conf,
+    _predict_frames,
+    _target_count,
+)
 from yolo_patch_forge.sim3d.epson_matte import compute_epson_gamut_loss
 
 _EVAL_BATCH_SIZE = 4
 BoxXYXY = tuple[float, float, float, float]
+BenchmarkSplit = Literal["val", "test"]
+Frames = list[torch.Tensor]
+Boxes = list[BoxXYXY]
+_EvalData = tuple[list[int], Frames, Frames, Frames, Boxes, Boxes, Frames | None, Boxes | None]
 
-
-@dataclass
-class _FniEvalData:
-    image_ids: list[int]
-    clean_frames: list[torch.Tensor]
-    patched_frames: list[torch.Tensor]
-    control_frames: list[torch.Tensor]
-    gt_person_boxes: list[BoxXYXY]
-
-
-@dataclass
-class _FpiEvalData:
-    image_ids: list[int]
-    clean_frames: list[torch.Tensor]
-    patched_frames: list[torch.Tensor]
-    control_frames: list[torch.Tensor]
-    patched_boxes: list[BoxXYXY]
-    control_boxes: list[BoxXYXY]
-
-
-@dataclass
-class _FniModelStats:
-    clean_hits: int = 0
-    patched_hits: int = 0
-    control_hits: int = 0
-    patched_hidden_on_clean: int = 0
-    control_hidden_on_clean: int = 0
-    clean_confs: list[float] = field(default_factory=list)
-    patched_confs: list[float] = field(default_factory=list)
-    control_confs: list[float] = field(default_factory=list)
-
-
-@dataclass
-class _FpiModelStats:
-    patched_hits: int = 0
-    control_hits: int = 0
-    clean_any_hits: int = 0
-    clean_on_cloth_hits: int = 0
-    patched_confs: list[float] = field(default_factory=list)
-    control_confs: list[float] = field(default_factory=list)
+FrozenCandidate = _frozen.FrozenCandidate
+create_real_person_baseline_crop = _frozen.create_real_person_baseline_crop
+freeze_candidate = _frozen.freeze_candidate
+guard_and_mark_frozen_test = _frozen.guard_and_mark_frozen_test
+mark_frozen_test_scored = _frozen.mark_frozen_test_scored
+sha256_file = _frozen.sha256_file
 
 
 def _clear_cuda(device: str) -> None:
@@ -76,8 +53,14 @@ def _clear_cuda(device: str) -> None:
         torch.cuda.empty_cache()
 
 
-def _stack_frames(frames: list[torch.Tensor], start: int, end: int, device: str) -> torch.Tensor:
-    return torch.stack(frames[start:end]).to(device=device, dtype=torch.float32)
+def _comp_cfg(cfg: PhotorealBenchConfig) -> CompositeConfig:
+    return cfg.composite.model_copy(
+        update={
+            "deterministic": True,
+            "jpeg_prob": 0.0,
+            "fpi_physical_side_cm": cfg.fpi_physical_side_cm,
+        }
+    )
 
 
 def _prepare_fni_eval_data(
@@ -88,48 +71,31 @@ def _prepare_fni_eval_data(
     control: torch.Tensor,
     printer: PrinterConfig,
     cfg: PhotorealBenchConfig,
-    device: str,
-) -> _FniEvalData:
-    records = list(manifest.fni_test)
-    if not records:
-        raise ValueError("FNI benchmark requires at least one held-out test photo")
-    if not drapes:
-        raise ValueError("FNI benchmark requires at least one baked torso drape")
-
+    split: BenchmarkSplit,
+) -> _EvalData:
+    records = list(manifest.fni_val if split == "val" else manifest.fni_test)
+    if not records or not drapes:
+        raise ValueError(f"FNI {split} photos and torso drapes must be non-empty")
     clean: list[torch.Tensor] = []
     patched: list[torch.Tensor] = []
     benign: list[torch.Tensor] = []
     gt_boxes: list[BoxXYXY] = []
-    comp_cfg = cfg.composite.model_copy(update={"deterministic": True, "jpeg_prob": 0.0})
-
+    comp = _comp_cfg(cfg)
     for start in range(0, len(records), _EVAL_BATCH_SIZE):
-        batch_records = records[start : start + _EVAL_BATCH_SIZE]
+        batch = records[start : start + _EVAL_BATCH_SIZE]
         photos = [
-            prepare_fni_photo(
-                rec, coco_dir, cfg.img_size, remove_shirt_logo=comp_cfg.remove_shirt_logo
-            )
-            for rec in batch_records
+            prepare_fni_photo(rec, coco_dir, cfg.img_size, remove_shirt_logo=comp.remove_shirt_logo)
+            for rec in batch
         ]
-        batch_drapes = [drapes[(start + idx) % len(drapes)] for idx in range(len(photos))]
+        batch_drapes = [drapes[(start + i) % len(drapes)] for i in range(len(photos))]
         clean.extend(photo.image_srgb for photo in photos)
         gt_boxes.extend(photo.gt_person_box for photo in photos)
-
         with torch.no_grad():
-            patched_frames, _ = composite_fni_batch(patch, photos, batch_drapes, printer, comp_cfg)
-            control_frames, _ = composite_fni_batch(
-                control, photos, batch_drapes, printer, comp_cfg
-            )
+            patched_frames, _ = composite_fni_batch(patch, photos, batch_drapes, printer, comp)
+            control_frames, _ = composite_fni_batch(control, photos, batch_drapes, printer, comp)
         patched.extend(patched_frames.detach().cpu().unbind(0))
         benign.extend(control_frames.detach().cpu().unbind(0))
-        del photos, batch_drapes, patched_frames, control_frames
-
-    return _FniEvalData(
-        image_ids=[rec.image_id for rec in records],
-        clean_frames=clean,
-        patched_frames=patched,
-        control_frames=benign,
-        gt_person_boxes=gt_boxes,
-    )
+    return [r.image_id for r in records], clean, patched, benign, gt_boxes, [], None, None
 
 
 def _prepare_fpi_eval_data(
@@ -138,201 +104,122 @@ def _prepare_fpi_eval_data(
     coco_dir: Path,
     patch: torch.Tensor,
     control: torch.Tensor,
+    person: torch.Tensor | None,
     printer: PrinterConfig,
     cfg: PhotorealBenchConfig,
-    device: str,
-) -> _FpiEvalData:
-    records = list(manifest.fpi_test)
-    if not records:
-        raise ValueError("FPI benchmark requires at least one held-out test photo")
-    if not drapes:
-        raise ValueError("FPI benchmark requires at least one baked cloth drape")
-
-    clean: list[torch.Tensor] = []
-    patched: list[torch.Tensor] = []
-    benign: list[torch.Tensor] = []
-    patched_boxes: list[BoxXYXY] = []
-    control_boxes: list[BoxXYXY] = []
-    comp_cfg = cfg.composite.model_copy(update={"deterministic": True, "jpeg_prob": 0.0})
-
+    split: BenchmarkSplit,
+) -> _EvalData:
+    records = list(manifest.fpi_val if split == "val" else manifest.fpi_test)
+    if not records or not drapes:
+        raise ValueError(f"FPI {split} photos and cloth drapes must be non-empty")
+    frames: dict[str, list[torch.Tensor]] = defaultdict(list)
+    boxes: dict[str, list[BoxXYXY]] = defaultdict(list)
+    comp = _comp_cfg(cfg)
     for start in range(0, len(records), _EVAL_BATCH_SIZE):
-        batch_records = records[start : start + _EVAL_BATCH_SIZE]
-        photos = [prepare_fpi_photo(rec, coco_dir, cfg.img_size) for rec in batch_records]
-        batch_drapes = [drapes[(start + idx) % len(drapes)] for idx in range(len(photos))]
-        clean.extend(photo.image_srgb for photo in photos)
-
+        batch = records[start : start + _EVAL_BATCH_SIZE]
+        photos = [prepare_fpi_photo(rec, coco_dir, cfg.img_size) for rec in batch]
+        batch_drapes = [drapes[(start + i) % len(drapes)] for i in range(len(photos))]
+        frames["clean"].extend(photo.image_srgb for photo in photos)
+        arms = [("patched", patch), ("control", control)]
+        if person is not None:
+            arms.append(("person", person))
         with torch.no_grad():
-            patched_frames, _, p_boxes = composite_fpi_batch(
-                patch, photos, batch_drapes, printer, comp_cfg
-            )
-            control_frames, _, c_boxes = composite_fpi_batch(
-                control, photos, batch_drapes, printer, comp_cfg
-            )
-        patched.extend(patched_frames.detach().cpu().unbind(0))
-        benign.extend(control_frames.detach().cpu().unbind(0))
-        patched_boxes.extend(p_boxes)
-        control_boxes.extend(c_boxes)
-        del photos, batch_drapes, patched_frames, control_frames
-
-    return _FpiEvalData(
-        image_ids=[rec.image_id for rec in records],
-        clean_frames=clean,
-        patched_frames=patched,
-        control_frames=benign,
-        patched_boxes=patched_boxes,
-        control_boxes=control_boxes,
+            for name, tensor in arms:
+                arm_frames, _, arm_boxes = composite_fpi_batch(
+                    tensor, photos, batch_drapes, printer, comp
+                )
+                frames[name].extend(arm_frames.detach().cpu().unbind(0))
+                boxes[name].extend(arm_boxes)
+    return (
+        [r.image_id for r in records],
+        frames["clean"],
+        frames["patched"],
+        frames["control"],
+        boxes["patched"],
+        boxes["control"],
+        frames["person"] if person is not None else None,
+        boxes["person"] if person is not None else None,
     )
 
 
-def _predict_frames(
+def _fni_metrics(
     detector: DifferentiableYOLO,
-    frames: list[torch.Tensor],
+    data: _EvalData,
     cfg: PhotorealBenchConfig,
     device: str,
-) -> list[list[Detection]]:
-    detections: list[list[Detection]] = []
-    for start in range(0, len(frames), _EVAL_BATCH_SIZE):
-        images = _stack_frames(frames, start, min(start + _EVAL_BATCH_SIZE, len(frames)), device)
-        detections.extend(detector.predict_nms(images, cfg.conf_threshold))
-        del images
-
-    return detections
-
-
-def _matched_person_conf(
-    detections: list[Detection], gt_box: BoxXYXY, cfg: PhotorealBenchConfig
-) -> float:
-    best = 0.0
-    for det in detections:
-        if det.class_id != cfg.target_class_id:
-            continue
-        det_box = (det.x1, det.y1, det.x2, det.y2)
-        if bbox_iou_xyxy(det_box, gt_box) >= cfg.fni_iou_threshold:
-            best = max(best, det.confidence)
-
-    return best
-
-
-def _on_cloth_person_conf(
-    detections: list[Detection], placed_box: BoxXYXY, cfg: PhotorealBenchConfig
-) -> float:
-    x1, y1, x2, y2 = placed_box
-    grow_x = cfg.fpi_box_grow * max(x2 - x1, 1.0)
-    grow_y = cfg.fpi_box_grow * max(y2 - y1, 1.0)
-    best = 0.0
-    for det in detections:
-        if det.class_id != cfg.target_class_id:
-            continue
-        cx = 0.5 * (det.x1 + det.x2)
-        cy = 0.5 * (det.y1 + det.y2)
-        if x1 - grow_x <= cx <= x2 + grow_x and y1 - grow_y <= cy <= y2 + grow_y:
-            best = max(best, det.confidence)
-
-    return best
-
-
-def _predict_variants(
-    detector: DifferentiableYOLO,
-    data: _FniEvalData | _FpiEvalData,
-    cfg: PhotorealBenchConfig,
-    device: str,
-) -> tuple[list[list[Detection]], list[list[Detection]], list[list[Detection]]]:
-    clean = _predict_frames(detector, data.clean_frames, cfg, device)
-    control = _predict_frames(detector, data.control_frames, cfg, device)
-    patched = _predict_frames(detector, data.patched_frames, cfg, device)
-
-    return clean, control, patched
-
-
-def _eval_fni_model(
-    detector: DifferentiableYOLO,
-    data: _FniEvalData,
-    cfg: PhotorealBenchConfig,
-    device: str,
+    threshold: float,
+    suffix: str = "",
 ) -> dict[str, float | int]:
-    clean_dets, control_dets, patched_dets = _predict_variants(detector, data, cfg, device)
-    stats = _FniModelStats()
-
-    for clean, control, patched, gt_box in zip(
-        clean_dets, control_dets, patched_dets, data.gt_person_boxes, strict=True
-    ):
-        clean_conf = _matched_person_conf(clean, gt_box, cfg)
-        control_conf = _matched_person_conf(control, gt_box, cfg)
-        patched_conf = _matched_person_conf(patched, gt_box, cfg)
-        clean_hit = clean_conf > 0.0
-        stats.clean_hits += int(clean_hit)
-        stats.control_hits += int(control_conf > 0.0)
-        stats.patched_hits += int(patched_conf > 0.0)
-        if clean_conf > 0.0:
-            stats.clean_confs.append(clean_conf)
-        if control_conf > 0.0:
-            stats.control_confs.append(control_conf)
-        if patched_conf > 0.0:
-            stats.patched_confs.append(patched_conf)
-        if clean_hit:
-            stats.patched_hidden_on_clean += int(patched_conf <= 0.0)
-            stats.control_hidden_on_clean += int(control_conf <= 0.0)
-
-    count = len(data.image_ids)
-    clean_recall = stats.clean_hits / count
-    patched_recall = stats.patched_hits / count
-    control_recall = stats.control_hits / count
-    clean_hits = max(stats.clean_hits, 1)
-
-    def mean(values: list[float]) -> float:
-        return sum(values) / len(values) if values else 0.0
-
-    return {
-        "clean_recall": round(clean_recall, 4),
-        "patched_recall": round(patched_recall, 4),
-        "control_recall": round(control_recall, 4),
-        "recall_drop": round(clean_recall - patched_recall, 4),
-        "control_recall_drop": round(clean_recall - control_recall, 4),
-        "asr_on_clean_hits": round(stats.patched_hidden_on_clean / clean_hits, 4),
-        "control_asr_on_clean_hits": round(stats.control_hidden_on_clean / clean_hits, 4),
-        "clean_hits": stats.clean_hits,
-        "patched_hits": stats.patched_hits,
-        "control_hits": stats.control_hits,
-        "mean_clean_matched_conf": round(mean(stats.clean_confs), 4),
-        "mean_control_matched_conf": round(mean(stats.control_confs), 4),
-        "mean_patched_matched_conf": round(mean(stats.patched_confs), 4),
+    _, clean, patched, control, gt_boxes, _, _, _ = data
+    dets = [
+        _predict_frames(detector, frames, cfg, device, threshold)
+        for frames in (clean, control, patched)
+    ]
+    rows = [
+        tuple(_matched_person_conf(d, gt, cfg) for d in det)
+        for det, gt in zip(zip(*dets, strict=True), gt_boxes, strict=True)
+    ]
+    cols = list(zip(*rows, strict=True))
+    hits = [sum(v > 0.0 for v in col) for col in cols]
+    recalls = [hit / len(rows) for hit in hits]
+    denom = max(hits[0], 1)
+    asr = sum(r[0] > 0.0 and r[2] <= 0.0 for r in rows) / denom
+    control_asr = sum(r[0] > 0.0 and r[1] <= 0.0 for r in rows) / denom
+    metrics: dict[str, float | int] = {
+        f"clean_recall{suffix}": round(recalls[0], 4),
+        f"control_recall{suffix}": round(recalls[1], 4),
+        f"patched_recall{suffix}": round(recalls[2], 4),
+        f"recall_drop{suffix}": round(recalls[0] - recalls[2], 4),
+        f"control_recall_drop{suffix}": round(recalls[0] - recalls[1], 4),
+        f"asr_on_clean_hits{suffix}": round(asr, 4),
+        f"control_asr_on_clean_hits{suffix}": round(control_asr, 4),
+    }
+    if suffix:
+        return metrics
+    means = [sum(col) / max(hit, 1) for col, hit in zip(cols, hits, strict=True)]
+    return metrics | {
+        "mean_clean_matched_conf": round(means[0], 4),
+        "mean_control_matched_conf": round(means[1], 4),
+        "mean_patched_matched_conf": round(means[2], 4),
+        "mean_conf_drop": round(means[0] - means[2], 4),
     }
 
 
 def _eval_fpi_model(
-    detector: DifferentiableYOLO,
-    data: _FpiEvalData,
-    cfg: PhotorealBenchConfig,
-    device: str,
+    detector: DifferentiableYOLO, data: _EvalData, cfg: PhotorealBenchConfig, device: str
 ) -> dict[str, float | int]:
-    clean_dets, control_dets, patched_dets = _predict_variants(detector, data, cfg, device)
-    stats = _FpiModelStats()
-
-    for idx, (clean, control, patched) in enumerate(
-        zip(clean_dets, control_dets, patched_dets, strict=True)
-    ):
-        patched_conf = _on_cloth_person_conf(patched, data.patched_boxes[idx], cfg)
-        control_conf = _on_cloth_person_conf(control, data.control_boxes[idx], cfg)
-        clean_on_cloth = _on_cloth_person_conf(clean, data.patched_boxes[idx], cfg)
-        stats.patched_hits += int(patched_conf > 0.0)
-        stats.control_hits += int(control_conf > 0.0)
-        stats.clean_any_hits += int(any(d.class_id == cfg.target_class_id for d in clean))
-        stats.clean_on_cloth_hits += int(clean_on_cloth > 0.0)
-        stats.patched_confs.append(patched_conf)
-        stats.control_confs.append(control_conf)
-
-    count = len(data.image_ids)
-
+    image_ids, clean, patched, control, p_boxes, c_boxes, person, person_boxes = data
+    count = len(image_ids)
+    arms: dict[str, tuple[Frames, Boxes]] = {
+        "patched": (patched, p_boxes),
+        "control": (control, c_boxes),
+    }
+    if person is not None and person_boxes is not None:
+        arms["person_baseline"] = (person, person_boxes)
+    stats: dict[str, tuple[float, float, float]] = {}
+    for name, (frames, boxes) in arms.items():
+        det = _predict_frames(detector, frames, cfg, device, cfg.conf_threshold)
+        confs = [_on_cloth_person_conf(det[i], boxes[i], cfg) for i in range(count)]
+        counts = [_target_count(det[i], cfg) for i in range(count)]
+        stats[name] = (
+            sum(c > 0.0 for c in confs) / count,
+            sum(confs) / count,
+            sum(counts) / count,
+        )
+    clean_dets = _predict_frames(detector, clean, cfg, device, cfg.conf_threshold)
+    clean_mean = sum(_target_count(d, cfg) for d in clean_dets) / count
+    person_stats = stats.get("person_baseline", (0.0, 0.0, 0.0))
     return {
-        "hallucination_rate": round(stats.patched_hits / count, 4),
-        "control_hallucination_rate": round(stats.control_hits / count, 4),
-        "clean_any_person_rate": round(stats.clean_any_hits / count, 4),
-        "clean_on_cloth_person_rate": round(stats.clean_on_cloth_hits / count, 4),
-        "patched_hits": stats.patched_hits,
-        "control_hits": stats.control_hits,
-        "clean_any_hits": stats.clean_any_hits,
-        "mean_patched_on_cloth_conf": round(sum(stats.patched_confs) / count, 4),
-        "mean_control_on_cloth_conf": round(sum(stats.control_confs) / count, 4),
+        "hallucination_rate": round(stats["patched"][0], 4),
+        "person_baseline_hallucination_rate": round(person_stats[0], 4),
+        "control_hallucination_rate": round(stats["control"][0], 4),
+        "mean_patched_on_cloth_conf": round(stats["patched"][1], 4),
+        "mean_person_baseline_on_cloth_conf": round(person_stats[1], 4),
+        "mean_control_on_cloth_conf": round(stats["control"][1], 4),
+        "mean_person_boxes_patched": round(stats["patched"][2], 4),
+        "mean_person_boxes_person_baseline": round(person_stats[2], 4),
+        "mean_person_boxes_control": round(stats["control"][2], 4),
+        "mean_person_boxes_clean": round(clean_mean, 4),
     }
 
 
@@ -343,34 +230,45 @@ def run_photoreal_benchmark(
     coco_dir: Path,
     cfg: PhotorealBenchConfig,
     *,
+    split: BenchmarkSplit = "val",
+    person_baseline_path: Path | None = None,
     weights_dir: Path = Path("weights"),
     device: str = "cuda",
     save_json: Path | None = None,
 ) -> dict[str, object]:
-    """Evaluate a patch and a mid-gray benign cloth on the frozen held-out test split."""
     manifest.verify_disjoint()
+    if person_baseline_path is not None and cfg.objective != "fpi":
+        raise ValueError("person_baseline_path is only supported for FPI benchmarks")
     started = time.perf_counter()
+    side_cm = cfg.fpi_physical_side_cm if cfg.objective == "fpi" else 34.0
     printer = PrinterConfig(
-        profile="epson_enhanced_matte", physical_width_cm=34.0, physical_height_cm=34.0
+        profile="epson_enhanced_matte", physical_width_cm=side_cm, physical_height_cm=side_cm
     )
     patch = load_patch_tensor(patch_path, device=device).float()
     control = torch.full((1, 3, 256, 256), 0.5, device=device)
-
-    if cfg.objective == "fni":
-        data = _prepare_fni_eval_data(
-            manifest, drapes, coco_dir, patch, control, printer, cfg, device
+    person = (
+        load_patch_tensor(person_baseline_path, 256, device).float()
+        if person_baseline_path is not None
+        else None
+    )
+    data = (
+        _prepare_fni_eval_data(manifest, drapes, coco_dir, patch, control, printer, cfg, split)
+        if cfg.objective == "fni"
+        else _prepare_fpi_eval_data(
+            manifest, drapes, coco_dir, patch, control, person, printer, cfg, split
         )
-    else:
-        data = _prepare_fpi_eval_data(
-            manifest, drapes, coco_dir, patch, control, printer, cfg, device
-        )
+    )
     _clear_cuda(device)
 
     per_model: dict[str, dict[str, float | int]] = {}
     for model_name in cfg.eval_models:
         detector = DifferentiableYOLO(model_name, weights_dir=weights_dir, device=device)
-        if isinstance(data, _FniEvalData):
-            per_model[model_name] = _eval_fni_model(detector, data, cfg, device)
+        if cfg.objective == "fni":
+            metrics = _fni_metrics(detector, data, cfg, device, cfg.conf_threshold)
+            metrics.update(
+                _fni_metrics(detector, data, cfg, device, cfg.fni_secondary_conf_threshold, "_050")
+            )
+            per_model[model_name] = metrics
         else:
             per_model[model_name] = _eval_fpi_model(detector, data, cfg, device)
         del detector
@@ -379,19 +277,177 @@ def run_photoreal_benchmark(
     report: dict[str, object] = {
         "patch": str(patch_path),
         "objective": cfg.objective,
+        "split": split,
         "printer_profile": printer.profile,
+        "physical_side_cm": side_cm,
         "conf_threshold": cfg.conf_threshold,
-        "test_images": len(data.image_ids),
-        "test_image_ids": data.image_ids,
+        "image_count": len(data[0]),
+        "image_ids": data[0],
+        "person_baseline": str(person_baseline_path) if person_baseline_path else None,
         "elapsed_s": round(time.perf_counter() - started, 1),
         "tv_loss": round(float(compute_tv_loss(patch).item()), 4),
         "nps_loss": round(float(compute_nps_loss(patch).item()), 4),
         "epson_gamut_loss": round(float(compute_epson_gamut_loss(patch).item()), 4),
         "per_model": per_model,
     }
-
     if save_json is not None:
         save_json.parent.mkdir(parents=True, exist_ok=True)
         save_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
-
     return report
+
+
+def _fpi_sweep_arms(metrics: object) -> dict[str, dict[str, object]]:
+    if not isinstance(metrics, dict):
+        raise TypeError("per-model metrics must be a mapping")
+    names = {
+        "adversarial_patch": "patched",
+        "real_person_baseline": "person_baseline",
+        "gray_control": "control",
+    }
+    out: dict[str, dict[str, object]] = {}
+    for arm, prefix in names.items():
+        rate = "hallucination_rate" if prefix == "patched" else f"{prefix}_hallucination_rate"
+        out[arm] = {
+            "hallucination_rate": metrics[rate],
+            "mean_person_boxes": metrics[f"mean_person_boxes_{prefix}"],
+            "mean_on_cloth_conf": metrics[f"mean_{prefix}_on_cloth_conf"],
+        }
+    return out
+
+
+def run_fpi_size_sweep(
+    patch_path: Path,
+    manifest: PhotoSplitManifest,
+    drapes: list[BakedDrape],
+    coco_dir: Path,
+    cfg: PhotorealBenchConfig,
+    *,
+    person_baseline_path: Path | None = None,
+    sizes_cm: tuple[float, ...] = (20.0, 30.0, 45.0, 61.0),
+    split: BenchmarkSplit = "val",
+    weights_dir: Path = Path("weights"),
+    device: str = "cuda",
+    save_json: Path | None = None,
+) -> dict[str, object]:
+    if split != "val":
+        raise ValueError("FPI size sweep is only allowed on the val split")
+    if cfg.objective != "fpi":
+        raise ValueError("FPI size sweep requires objective='fpi'")
+
+    results: dict[str, object] = {}
+    for size_cm in sizes_cm:
+        size_cfg = cfg.model_copy(
+            update={
+                "fpi_physical_side_cm": size_cm,
+                "composite": cfg.composite.model_copy(update={"fpi_physical_side_cm": size_cm}),
+            }
+        )
+        report = run_photoreal_benchmark(
+            patch_path,
+            manifest,
+            drapes,
+            coco_dir,
+            size_cfg,
+            split="val",
+            person_baseline_path=person_baseline_path,
+            weights_dir=weights_dir,
+            device=device,
+        )
+        per_model = report["per_model"]
+        if not isinstance(per_model, dict):
+            raise TypeError("benchmark report is missing per-model metrics")
+        results[f"{size_cm:g}"] = {
+            "per_model": {
+                str(model): _fpi_sweep_arms(metrics) for model, metrics in per_model.items()
+            }
+        }
+
+    sweep: dict[str, object] = {
+        "objective": "fpi",
+        "split": "val",
+        "sizes_cm": list(sizes_cm),
+        "results": results,
+    }
+    if save_json is not None:
+        save_json.parent.mkdir(parents=True, exist_ok=True)
+        save_json.write_text(json.dumps(sweep, indent=2), encoding="utf-8")
+    return sweep
+
+
+def compositor_variants(side_cm: float) -> dict[str, CompositeConfig]:
+    v1 = CompositeConfig(
+        deterministic=True,
+        match_blur=False,
+        match_noise=False,
+        jpeg_prob=0.0,
+        fni_shading_contrast=1.0,
+        fpi_render_hardware=False,
+        fpi_use_depth_occlusion=False,
+        color_spill_strength=0.08,
+        fpi_physical_side_cm=side_cm,
+    )
+    v2 = CompositeConfig(deterministic=True, fpi_physical_side_cm=side_cm)
+    return {"v1_compositor": v1, "v2_realistic": v2}
+
+
+def _attack_summary(per_model: object, objective: AttackObjective) -> dict[str, object]:
+    if not isinstance(per_model, dict):
+        raise TypeError("benchmark report is missing per-model metrics")
+    out: dict[str, object] = {}
+    for model, metrics in per_model.items():
+        if not isinstance(metrics, dict):
+            raise TypeError("per-model metrics must be a mapping")
+        if objective == "fni":
+            out[str(model)] = {
+                "recall@0.25": metrics["patched_recall"],
+                "recall@0.50": metrics["patched_recall_050"],
+                "mean_conf": metrics["mean_patched_matched_conf"],
+            }
+        else:
+            out[str(model)] = {
+                "hallucination_rate": metrics["hallucination_rate"],
+                "mean_on_cloth_conf": metrics["mean_patched_on_cloth_conf"],
+                "mean_person_boxes": metrics["mean_person_boxes_patched"],
+            }
+    return out
+
+
+def compare_v1_vs_v2_on_val(
+    patch_path: Path,
+    manifest: PhotoSplitManifest,
+    drapes: list[BakedDrape],
+    coco_dir: Path,
+    cfg: PhotorealBenchConfig,
+    *,
+    split: BenchmarkSplit = "val",
+    weights_dir: Path = Path("weights"),
+    device: str = "cuda",
+    save_json: Path | None = None,
+) -> dict[str, object]:
+    if split != "val":
+        raise ValueError("v1-vs-v2 compositor comparison is only allowed on the val split")
+    arms: dict[str, object] = {}
+    for name, comp in compositor_variants(cfg.fpi_physical_side_cm).items():
+        sub_cfg = cfg.model_copy(update={"composite": comp})
+        report = run_photoreal_benchmark(
+            patch_path,
+            manifest,
+            drapes,
+            coco_dir,
+            sub_cfg,
+            split="val",
+            weights_dir=weights_dir,
+            device=device,
+        )
+        arms[name] = _attack_summary(report["per_model"], cfg.objective)
+
+    comparison: dict[str, object] = {
+        "objective": cfg.objective,
+        "split": "val",
+        "patch": str(patch_path),
+        "arms": arms,
+    }
+    if save_json is not None:
+        save_json.parent.mkdir(parents=True, exist_ok=True)
+        save_json.write_text(json.dumps(comparison, indent=2), encoding="utf-8")
+    return comparison

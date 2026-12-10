@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import torch
 from PIL import Image, ImageDraw, ImageFont
 
 from yolo_patch_forge.config import PrinterConfig
 from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
+from yolo_patch_forge.photoreal.benchmark import _comp_cfg
 from yolo_patch_forge.photoreal.coco_photos import (
     FniPhotoRecord,
     FpiPhotoRecord,
@@ -40,7 +42,6 @@ class _ShowcaseItem:
     patched_panel: Image.Image
     clean_summary: str
     patched_summary: str
-    detail_box: BoxXYXY
 
 
 def _load_font(size: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
@@ -183,7 +184,6 @@ def _finish_item(
     clean_lo: torch.Tensor,
     patched_lo: torch.Tensor,
     valid_rect: tuple[int, int, int, int],
-    detail_box: BoxXYXY,
     detectors: Mapping[str, DifferentiableYOLO],
     cfg: PhotorealBenchConfig,
     device: str,
@@ -196,14 +196,6 @@ def _finish_item(
         patched_raw, patched_dets, cfg, patched_lo.shape[-1]
     )
 
-    vx0, vy0, vx1, vy1 = valid_rect
-    rel_detail: BoxXYXY = (
-        max(0.0, detail_box[0] - vx0),
-        max(0.0, detail_box[1] - vy0),
-        min(float(vx1 - vx0), detail_box[2] - vx0),
-        min(float(vy1 - vy0), detail_box[3] - vy0),
-    )
-
     return _ShowcaseItem(
         image_id=image_id,
         clean_raw=clean_raw.crop(valid_rect),
@@ -212,7 +204,6 @@ def _finish_item(
         patched_panel=patched_annotated.crop(valid_rect),
         clean_summary=clean_summary,
         patched_summary=patched_summary,
-        detail_box=rel_detail,
     )
 
 
@@ -226,7 +217,7 @@ def _build_fni_item(
     detectors: Mapping[str, DifferentiableYOLO],
     device: str,
 ) -> _ShowcaseItem:
-    comp_cfg = cfg.composite.model_copy(update={"deterministic": True, "jpeg_prob": 0.0})
+    comp_cfg = _comp_cfg(cfg)
     photo_hi = prepare_fni_photo(
         record, coco_dir, _DISPLAY_SIZE, remove_shirt_logo=comp_cfg.remove_shirt_logo
     )
@@ -244,7 +235,6 @@ def _build_fni_item(
         photo_lo.image_srgb,
         patched_lo[0].detach().cpu(),
         _valid_rect(record.width, record.height, _DISPLAY_SIZE),
-        _mask_box(photo_hi.quad_mask, _DISPLAY_SIZE),
         detectors,
         cfg,
         device,
@@ -261,13 +251,11 @@ def _build_fpi_item(
     detectors: Mapping[str, DifferentiableYOLO],
     device: str,
 ) -> _ShowcaseItem:
-    comp_cfg = cfg.composite.model_copy(update={"deterministic": True, "jpeg_prob": 0.0})
+    comp_cfg = _comp_cfg(cfg)
     photo_hi = prepare_fpi_photo(record, coco_dir, _DISPLAY_SIZE)
     photo_lo = prepare_fpi_photo(record, coco_dir, cfg.img_size)
     with torch.no_grad():
-        patched_hi, _, placed_hi = composite_fpi_batch(
-            patch, [photo_hi], [drape], printer, comp_cfg
-        )
+        patched_hi, _, _ = composite_fpi_batch(patch, [photo_hi], [drape], printer, comp_cfg)
         patched_lo, _, _ = composite_fpi_batch(patch, [photo_lo], [drape], printer, comp_cfg)
 
     return _finish_item(
@@ -277,7 +265,6 @@ def _build_fpi_item(
         photo_lo.image_srgb,
         patched_lo[0].detach().cpu(),
         photo_hi.valid_rect,
-        placed_hi[0],
         detectors,
         cfg,
         device,
@@ -285,12 +272,17 @@ def _build_fpi_item(
 
 
 def _select_records(
-    manifest: PhotoSplitManifest, cfg: PhotorealBenchConfig, num_images: int
+    manifest: PhotoSplitManifest,
+    cfg: PhotorealBenchConfig,
+    num_images: int,
+    split: Literal["val", "test"],
 ) -> list[FniPhotoRecord | FpiPhotoRecord]:
     if cfg.objective == "fni":
-        return list(manifest.fni_test[:num_images])
+        records = manifest.fni_val if split == "val" else manifest.fni_test
+        return list(records[:num_images])
 
-    return list(manifest.fpi_test[:num_images])
+    records = manifest.fpi_val if split == "val" else manifest.fpi_test
+    return list(records[:num_images])
 
 
 def _pair_panel(item: _ShowcaseItem) -> Image.Image:
@@ -318,36 +310,58 @@ def _pair_panel(item: _ShowcaseItem) -> Image.Image:
 
 def _save_crop_files(item: _ShowcaseItem, index: int, objective: str, crops_dir: Path) -> None:
     stem = f"{objective}_{index:02d}_img{item.image_id}"
-    item.clean_raw.crop((0, 0, item.clean_raw.width, item.clean_raw.height)).save(
-        crops_dir / f"{stem}_clean_full.png"
-    )
-    item.patched_raw.crop((0, 0, item.patched_raw.width, item.patched_raw.height)).save(
-        crops_dir / f"{stem}_patched_full.png"
-    )
+    item.clean_raw.save(crops_dir / f"{stem}_clean_full.png")
+    item.patched_raw.save(crops_dir / f"{stem}_patched_full.png")
 
-    box = _expanded_square(
-        item.detail_box, item.clean_raw.width, item.clean_raw.height, expand=0.65
-    )
-    crop_box: BoxXYXY = (round(box[0]), round(box[1]), round(box[2]), round(box[3]))
-    clean_crop = item.clean_raw.crop(crop_box)
-    patched_crop = item.patched_raw.crop(crop_box)
-    clean_crop.save(crops_dir / f"{stem}_detail_clean.png")
-    patched_crop.save(crops_dir / f"{stem}_detail_patched.png")
 
-    gap = 16
-    header_h = 54
+def _save_native_closeup(
+    record: FniPhotoRecord | FpiPhotoRecord,
+    drape: BakedDrape,
+    patch: torch.Tensor,
+    coco_dir: Path,
+    printer: PrinterConfig,
+    cfg: PhotorealBenchConfig,
+    index: int,
+    crops_dir: Path,
+) -> None:
+    """Composite at native photo resolution and save a 1:1-pixel clean/patched closeup."""
+    comp_cfg = _comp_cfg(cfg)
+    native = max(record.width, record.height)
+    if cfg.objective == "fni":
+        assert isinstance(record, FniPhotoRecord)
+        photo = prepare_fni_photo(
+            record, coco_dir, native, remove_shirt_logo=comp_cfg.remove_shirt_logo
+        )
+        with torch.no_grad():
+            patched, _ = composite_fni_batch(patch, [photo], [drape], printer, comp_cfg)
+        box = _mask_box(photo.quad_mask, native)
+    else:
+        assert isinstance(record, FpiPhotoRecord)
+        photo = prepare_fpi_photo(record, coco_dir, native)
+        with torch.no_grad():
+            patched, _, boxes = composite_fpi_batch(patch, [photo], [drape], printer, comp_cfg)
+        box = boxes[0]
+
+    width, height = photo.image_srgb.shape[-1], photo.image_srgb.shape[-2]
+    window = _expanded_square(box, width, height, expand=0.40)
+    crop_box = (round(window[0]), round(window[1]), round(window[2]), round(window[3]))
+    clean_crop = _tensor_to_pil(photo.image_srgb.float()).crop(crop_box)
+    patched_crop = _tensor_to_pil(patched[0].detach().cpu()).crop(crop_box)
+
+    gap = 14
+    header_h = 50
     side = Image.new(
         "RGB",
         (clean_crop.width + gap + patched_crop.width, header_h + clean_crop.height),
         (18, 20, 24),
     )
     draw = ImageDraw.Draw(side)
-    font = _load_font(23)
-    draw.text((4, 13), f"BEFORE · image {item.image_id}", font=font, fill=(235, 238, 242))
-    draw.text((clean_crop.width + gap, 13), "AFTER · PATCHED", font=font, fill=(255, 196, 92))
+    font = _load_font(22)
+    draw.text((4, 12), f"CLEAN 100% · image {record.image_id}", font=font, fill=(235, 238, 242))
+    draw.text((clean_crop.width + gap, 12), "PATCHED 100%", font=font, fill=(255, 196, 92))
     side.paste(clean_crop, (0, header_h))
     side.paste(patched_crop, (clean_crop.width + gap, header_h))
-    side.save(crops_dir / f"{stem}_detail_before_after.png")
+    side.save(crops_dir / f"closeup_{index:02d}_img{record.image_id}_100pct.png")
 
 
 def render_photoreal_contact_sheet(
@@ -358,6 +372,7 @@ def render_photoreal_contact_sheet(
     cfg: PhotorealBenchConfig,
     out_dir: Path,
     *,
+    split: Literal["val", "test"] = "test",
     num_images: int = 12,
     detectors: Mapping[str, DifferentiableYOLO] | None = None,
     device: str = "cuda",
@@ -370,13 +385,14 @@ def render_photoreal_contact_sheet(
         raise ValueError("num_images must be positive")
 
     patch = patch_srgb.to(device=device, dtype=torch.float32)
+    side_cm = cfg.composite.fpi_physical_side_cm if cfg.objective == "fpi" else 34.0
     printer = PrinterConfig(
-        profile="epson_enhanced_matte", physical_width_cm=34.0, physical_height_cm=34.0
+        profile="epson_enhanced_matte", physical_width_cm=side_cm, physical_height_cm=side_cm
     )
     detector_map = detectors or {}
-    records = _select_records(manifest, cfg, num_images)
+    records = _select_records(manifest, cfg, num_images, split)
     if not records:
-        raise ValueError(f"{cfg.objective} test split is empty")
+        raise ValueError(f"{cfg.objective} {split} split is empty")
 
     items: list[_ShowcaseItem] = []
     for idx, record in enumerate(records):
@@ -397,6 +413,10 @@ def render_photoreal_contact_sheet(
     crops_dir.mkdir(parents=True, exist_ok=True)
     for idx, item in enumerate(items[: max(6, min(num_images, len(items)))]):
         _save_crop_files(item, idx, cfg.objective, crops_dir)
+    for idx, record in enumerate(records[:6]):
+        _save_native_closeup(
+            record, drapes[idx % len(drapes)], patch, coco_dir, printer, cfg, idx, crops_dir
+        )
 
     panels = [_pair_panel(item) for item in items]
     margin = 28
@@ -410,7 +430,7 @@ def render_photoreal_contact_sheet(
     subtitle_font = _load_font(20)
     draw.text(
         (margin, 15),
-        f"PHOTOREAL {cfg.objective.upper()} HELD-OUT CLEAN vs PATCHED",
+        f"PHOTOREAL {cfg.objective.upper()} {split.upper()} CLEAN vs PATCHED",
         font=title_font,
         fill=(244, 246, 249),
     )
@@ -427,7 +447,7 @@ def render_photoreal_contact_sheet(
         y += panel.height + gap
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    sheet_path = out_dir / f"contact_sheet_{cfg.objective}.png"
+    sheet_path = out_dir / f"contact_sheet_{cfg.objective}_{split}.png"
     sheet.save(sheet_path)
 
     return sheet_path

@@ -13,12 +13,6 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from yolo_patch_forge.attacks.gbuffer_objectives import (
-    compute_all_anchor_fni_loss,
-    compute_region_fpi_loss,
-    fni_failure_scores,
-    fpi_failure_scores,
-)
 from yolo_patch_forge.attacks.losses import Box, compute_nps_loss, compute_tv_loss
 from yolo_patch_forge.attacks.patch_io import (
     load_patch_tensor,
@@ -33,6 +27,13 @@ from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto, PreparedFpi
 from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite_fpi_batch
 from yolo_patch_forge.photoreal.config import CompositeConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
+from yolo_patch_forge.photoreal.objectives import (
+    _fni_training_eot,
+    _objective_terms,
+)
+from yolo_patch_forge.photoreal.objectives import (
+    compute_vanishing_fni_loss as compute_vanishing_fni_loss,
+)
 from yolo_patch_forge.sim3d.epson_matte import compute_epson_gamut_loss, epson_soft_proof_srgb
 
 PreparedPhoto = PreparedFniPhoto | PreparedFpiPhoto
@@ -84,54 +85,6 @@ def _sample_photo_indices(
     return picked + [int(i) for i in draws]
 
 
-def _fni_target_anchor_mask(boxes: torch.Tensor, target_boxes: list[Box]) -> torch.Tensor:
-    gt = boxes.new_tensor(target_boxes)
-    size = (gt[:, 2:] - gt[:, :2]).clamp_min(1.0)
-    grown = torch.cat((gt[:, :2] - 0.15 * size, gt[:, 2:] + 0.15 * size), dim=1)
-    centers = 0.5 * (boxes[..., 0:2] + boxes[..., 2:4]).detach()
-    inside = ((centers >= grown[:, None, :2]) & (centers <= grown[:, None, 2:])).all(dim=2)
-    inside[~inside.any(dim=1)] = True
-    return inside
-
-
-def _objective_terms(
-    probs: torch.Tensor,
-    boxes: torch.Tensor,
-    batch: _PhotoBatch,
-    cfg: PhotorealTrainConfig,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    if cfg.objective == "fpi":
-        loss = compute_region_fpi_loss(
-            probs,
-            boxes,
-            batch.masks,
-            cfg.target_class_id,
-            topk=cfg.fpi_topk,
-            class_margin=cfg.fpi_class_margin,
-        )
-        return loss, fpi_failure_scores(probs, boxes, batch.masks, cfg.target_class_id)
-
-    if batch.target_boxes is None:
-        raise ValueError("FNI objective needs target person boxes")
-    inside = _fni_target_anchor_mask(boxes, batch.target_boxes)
-    focused = torch.zeros_like(probs)
-    focused[:, :, cfg.target_class_id] = probs[:, :, cfg.target_class_id].masked_fill(~inside, 0.0)
-    if cfg.decoy_class_id is not None and cfg.decoy_weight > 0.0:
-        focused[:, :, cfg.decoy_class_id] = probs[:, :, cfg.decoy_class_id].masked_fill(
-            ~inside, 0.0
-        )
-    loss = compute_all_anchor_fni_loss(
-        focused,
-        cfg.target_class_id,
-        lse_beta=cfg.lse_beta,
-        topk=cfg.topk_anchors,
-        fni_margin=cfg.fni_margin,
-        decoy_class_id=cfg.decoy_class_id,
-        decoy_weight=cfg.decoy_weight,
-    )
-    return loss, fni_failure_scores(focused, cfg.target_class_id)
-
-
 def _active_model_indices(
     step: int, n_models: int, core_count: int, aux_per_step: int
 ) -> list[int]:
@@ -162,18 +115,22 @@ def _composite_batch(
     no_flip = cfg.model_copy(update={"hflip_prob": 0.0})
     frames, masks = composite_fni_batch(patch, fni_photos, drapes, printer, no_flip, rng)
     target_boxes = [photo.gt_person_box for photo in fni_photos]
-    if cfg.deterministic or cfg.hflip_prob <= 0.0:
+    if cfg.deterministic:
         return _PhotoBatch(frames, masks, target_boxes)
 
-    flips = torch.rand((len(photos),), generator=rng) < cfg.hflip_prob
-    flip_mask = flips.view(-1, 1, 1, 1).to(frames.device)
-    frames = torch.where(flip_mask, torch.flip(frames, dims=(3,)), frames)
-    masks = torch.where(flip_mask, torch.flip(masks, dims=(3,)), masks)
-    width = float(frames.shape[-1])
-    target_boxes = [
-        (width - x2, y1, width - x1, y2) if flip else (x1, y1, x2, y2)
-        for (x1, y1, x2, y2), flip in zip(target_boxes, flips.tolist(), strict=True)
-    ]
+    clean = torch.stack([p.image_srgb.to(frames.device).float() for p in fni_photos])
+    if cfg.hflip_prob > 0.0:
+        flips = torch.rand((len(photos),), generator=rng) < cfg.hflip_prob
+        flip_mask = flips.view(-1, 1, 1, 1).to(frames.device)
+        frames = torch.where(flip_mask, torch.flip(frames, dims=(3,)), frames)
+        masks = torch.where(flip_mask, torch.flip(masks, dims=(3,)), masks)
+        clean = torch.where(flip_mask, torch.flip(clean, dims=(3,)), clean)
+        width = float(frames.shape[-1])
+        target_boxes = [
+            (width - x2, y1, width - x1, y2) if flip else (x1, y1, x2, y2)
+            for (x1, y1, x2, y2), flip in zip(target_boxes, flips.tolist(), strict=True)
+        ]
+    frames = _fni_training_eot(frames, masks, clean, cfg, rng)
     return _PhotoBatch(frames, masks, target_boxes)
 
 
@@ -205,7 +162,9 @@ def _forward_ensemble_step(
     for idx, weight in zip(active, weights.tolist(), strict=True):
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
             boxes, probs = ensemble.models[idx].forward_raw(frames_det)
-        loss, failure = _objective_terms(probs.float(), boxes.float(), batch, cfg)
+        loss, failure = _objective_terms(
+            probs.float(), boxes.float(), batch.masks, batch.target_boxes, cfg
+        )
         (loss * (weight * cfg.attack_weight)).backward()
         losses.append(float(loss.detach().item()))
         img_peaks = failure.cpu().numpy()
@@ -252,7 +211,9 @@ def _validation_score(ctx: _TrainContext, patch: torch.Tensor) -> float:
             for model in ctx.ensemble.models:
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=ctx.use_amp):
                     boxes, probs = model.forward_raw(batch.frames)
-                _, failure = _objective_terms(probs.float(), boxes.float(), batch, ctx.cfg)
+                _, failure = _objective_terms(
+                    probs.float(), boxes.float(), batch.masks, batch.target_boxes, ctx.cfg
+                )
                 total += float(failure.sum().item())
                 count += int(failure.numel())
     return total / max(count, 1)
@@ -275,41 +236,34 @@ def _run_stage(
     ema_start = max(steps // 10, 1)
     photo_ema = np.full((len(ctx.train_photos),), 0.5, dtype=np.float64)
     model_ema = np.full((len(ctx.ensemble.models),), 0.3, dtype=np.float64)
+    cfg = ctx.cfg
 
     for step in range(steps):
-        lr = _cosine_lr(
-            step, steps, peak_lr, min(ctx.cfg.warmup_steps, ema_start), ctx.cfg.min_lr_ratio
-        )
+        lr = _cosine_lr(step, steps, peak_lr, min(cfg.warmup_steps, ema_start), cfg.min_lr_ratio)
         for group in optimizer.param_groups:
             group["lr"] = lr
         indices = _sample_photo_indices(
             len(ctx.train_photos),
-            ctx.cfg.batch_size,
+            cfg.batch_size,
             ctx.np_rng,
             photo_ema,
-            ctx.cfg.hard_photo_mining_frac,
+            cfg.hard_photo_mining_frac,
         )
         photos = [ctx.train_photos[i] for i in indices]
         drapes = [ctx.drapes[int(ctx.np_rng.integers(len(ctx.drapes)))] for _ in indices]
 
         optimizer.zero_grad(set_to_none=True)
         batch = _composite_batch(
-            param.render(),
-            photos,
-            drapes,
-            ctx.printer,
-            ctx.cfg.composite,
-            ctx.torch_rng,
-            ctx.cfg.objective,
+            param.render(), photos, drapes, ctx.printer, cfg.composite, ctx.torch_rng, cfg.objective
         )
         grad, attack, peaks, image_peaks = _forward_ensemble_step(
-            ctx.ensemble, batch, ctx.cfg, ctx.use_amp, step, model_ema
+            ctx.ensemble, batch, cfg, ctx.use_amp, step, model_ema
         )
         batch.frames.backward(grad)
         for photo_idx, peak in zip(indices, image_peaks, strict=True):
             photo_ema[photo_idx] = 0.70 * photo_ema[photo_idx] + 0.30 * float(peak)
 
-        reg_loss, tv, nps, gamut = _regularization_loss(param.render(), ctx.cfg)
+        reg_loss, tv, nps, gamut = _regularization_loss(param.render(), cfg)
         reg_loss.backward()
         torch.nn.utils.clip_grad_norm_(param.parameters(), max_norm=2.5)
         optimizer.step()
@@ -319,7 +273,7 @@ def _run_stage(
             if step <= ema_start:
                 ema.copy_(current)
             else:
-                ema.mul_(ctx.cfg.ema_decay).add_(current, alpha=1.0 - ctx.cfg.ema_decay)
+                ema.mul_(cfg.ema_decay).add_(current, alpha=1.0 - cfg.ema_decay)
 
         if step % max(log_every, 1) == 0 or step == steps - 1:
             rec: dict[str, object] = {
@@ -337,7 +291,7 @@ def _run_stage(
             ctx.history.append(rec)
             peak_str = " ".join(f"{k.replace('.pt', '')}={v:.3f}" for k, v in peaks.items())
             print(
-                f"[{stage_name} {ctx.cfg.name}] step {step:4d}/{steps} | atk={attack:.3f} "
+                f"[{stage_name} {cfg.name}] step {step:4d}/{steps} | atk={attack:.3f} "
                 f"{peak_str} | tv={rec['tv']:.3f} nps={rec['nps']:.3f} "
                 f"gamut={rec['gamut']:.3f} t={rec['elapsed_s']:.0f}s",
                 flush=True,
@@ -382,10 +336,20 @@ def train_photoreal_patch(
     torch.manual_seed(cfg.seed)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
+    w_cm = cfg.physical_width_cm or cfg.physical_side_cm
+    h_cm = cfg.physical_height_cm or cfg.physical_side_cm
+    composite = cfg.composite.model_copy(
+        update={
+            "fni_synthetic_arm_occlude_prob": cfg.fni_synthetic_arm_occlude_prob,
+            "fpi_physical_side_cm": max(w_cm, h_cm),
+            "fpi_size_range_cm": cfg.fpi_size_range_cm or cfg.composite.fpi_size_range_cm,
+        }
+    )
+    cfg = cfg.model_copy(update={"composite": composite})
     printer = PrinterConfig(
         profile="epson_enhanced_matte",
-        physical_width_cm=cfg.physical_side_cm,
-        physical_height_cm=cfg.physical_side_cm,
+        physical_width_cm=w_cm,
+        physical_height_cm=h_cm,
         print_dpi=300,
     )
     ensemble = YOLOEnsemble(list(cfg.models), weights_dir=settings.weights_dir, device=str(device))
@@ -432,14 +396,11 @@ def train_photoreal_patch(
     raw_path = output_dir / "patch_raw.png"
     print_path = output_dir / "patch_print_ready.png"
     soft_path = output_dir / "patch_epson_softproof.png"
-    pdf_name = (
-        "patch_print_sheet_letter_2x2.pdf"
-        if cfg.physical_side_cm <= 40.0
-        else "patch_print_sheet_letter_4x4.pdf"
-    )
-    pdf_path = output_dir / pdf_name
+    pdf_side_cm = max(w_cm, h_cm)
+    pdf_grid = 2 if pdf_side_cm <= 36.0 else 3 if pdf_side_cm <= 54.0 else 4
+    pdf_path = output_dir / f"patch_print_sheet_letter_{pdf_grid}x{pdf_grid}.pdf"
     save_patch_pngs(final_patch, raw_path, print_path, printer)
-    save_tiled_letter_pdf(final_patch, pdf_path, side_cm=cfg.physical_side_cm)
+    save_tiled_letter_pdf(final_patch, pdf_path, side_cm=pdf_side_cm)
     patch_to_image(epson_soft_proof_srgb(final_patch)).save(soft_path)
 
     elapsed = round(time.perf_counter() - ctx.started, 1)

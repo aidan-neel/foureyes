@@ -37,6 +37,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", type=str, default=None)
 
     parser.add_argument("--physical-side-cm", type=float, default=None)
+    parser.add_argument("--physical-width-cm", type=float, default=None)
+    parser.add_argument("--physical-height-cm", type=float, default=None)
     parser.add_argument("--target-class-id", type=int, default=0)
     parser.add_argument("--img-size", type=int, default=640)
     parser.add_argument("--patch-resolution", type=int, default=256)
@@ -61,6 +63,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lse-beta", type=float, default=8.0)
     parser.add_argument("--topk-anchors", type=int, default=32)
     parser.add_argument("--fni-margin", type=float, default=0.05)
+    parser.add_argument("--fni-vanish-hinge-thresh", type=float, default=0.20)
+    parser.add_argument("--no-vanish-loss", action="store_true")
+    parser.add_argument("--fni-arm-occlude-prob", type=float, default=0.35)
+    parser.add_argument("--fpi-size-min-cm", type=float, default=None)
+    parser.add_argument("--fpi-size-max-cm", type=float, default=None)
     parser.add_argument("--decoy-class-id", type=int, default=None)
     parser.add_argument("--decoy-weight", type=float, default=0.0)
     parser.add_argument("--fpi-topk", type=int, default=8)
@@ -76,6 +83,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--split-seed", type=int, default=202612)
     parser.add_argument("--init-patch", type=Path, default=None)
     parser.add_argument("--jpeg-prob", type=float, default=0.5)
+    parser.add_argument("--exposure-jitter-min", type=float, default=0.86)
+    parser.add_argument("--exposure-jitter-max", type=float, default=1.16)
+    parser.add_argument("--color-jitter", type=float, default=0.06)
+    parser.add_argument("--scale-jitter-min", type=float, default=0.90)
+    parser.add_argument("--scale-jitter-max", type=float, default=1.10)
     parser.add_argument("--hflip-prob", type=float, default=0.5)
     parser.add_argument("--keep-shirt-logo", action="store_true")
     parser.add_argument("--deterministic-composites", action="store_true")
@@ -119,6 +131,16 @@ def _prepare_photos(args: argparse.Namespace) -> tuple[list[PreparedPhoto], list
     return train, val
 
 
+def _physical_size_cm(args: argparse.Namespace) -> tuple[float, float, float]:
+    if args.physical_side_cm is not None:
+        side = args.physical_side_cm
+        return side, side, side
+    width_default, height_default = (40.0, 50.0) if args.objective == "fni" else (61.0, 61.0)
+    width = args.physical_width_cm or width_default
+    height = args.physical_height_cm or height_default
+    return max(width, height), width, height
+
+
 def main() -> int:
     args = _build_parser().parse_args()
     train_photos, val_photos = _prepare_photos(args)
@@ -140,17 +162,30 @@ def main() -> int:
     if updates:
         settings = settings.model_copy(update=updates)
 
-    side_cm = args.physical_side_cm or (34.0 if args.objective == "fni" else 61.0)
+    if (args.fpi_size_min_cm is None) != (args.fpi_size_max_cm is None):
+        raise ValueError("--fpi-size-min-cm and --fpi-size-max-cm must be passed together")
+    fpi_size_range = (
+        None if args.fpi_size_min_cm is None else (args.fpi_size_min_cm, args.fpi_size_max_cm)
+    )
+    side_cm, width_cm, height_cm = _physical_size_cm(args)
     composite = CompositeConfig(
         deterministic=args.deterministic_composites,
         jpeg_prob=args.jpeg_prob,
+        exposure_jitter_range=(args.exposure_jitter_min, args.exposure_jitter_max),
+        color_jitter=args.color_jitter,
+        scale_jitter_range=(args.scale_jitter_min, args.scale_jitter_max),
         hflip_prob=args.hflip_prob,
         remove_shirt_logo=not args.keep_shirt_logo,
+        fpi_physical_side_cm=side_cm,
+        fpi_size_range_cm=fpi_size_range,
+        fni_synthetic_arm_occlude_prob=args.fni_arm_occlude_prob,
     )
     cfg = PhotorealTrainConfig(
         name=args.name or f"photoreal_{args.objective}",
         objective=args.objective,
         physical_side_cm=side_cm,
+        physical_width_cm=width_cm,
+        physical_height_cm=height_cm,
         models=tuple(args.models),
         core_models_count=args.core_models,
         aux_models_per_step=args.aux_models_per_step,
@@ -175,6 +210,10 @@ def main() -> int:
         lse_beta=args.lse_beta,
         topk_anchors=args.topk_anchors,
         fni_margin=args.fni_margin,
+        fni_use_vanish_loss=not args.no_vanish_loss,
+        fni_vanish_hinge_thresh=args.fni_vanish_hinge_thresh,
+        fni_synthetic_arm_occlude_prob=args.fni_arm_occlude_prob,
+        fpi_size_range_cm=fpi_size_range,
         decoy_class_id=args.decoy_class_id,
         decoy_weight=args.decoy_weight,
         fpi_topk=args.fpi_topk,

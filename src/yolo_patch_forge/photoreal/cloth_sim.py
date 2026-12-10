@@ -174,16 +174,23 @@ def _init_geometry(
         pin_targets[..., 0], pin_targets[..., 1], pin_targets[..., 2] = tx, ty, tz
 
     elif cfg.kind in ("hanging_pins_2", "hanging_pins_3"):
-        pin_cols = [1, n - 2] if cfg.kind == "hanging_pins_2" else [1, n // 2, n - 2]
-        gather, tilt = 1.0 - cfg.slack_frac, (_rand01(rng) * 2.0 - 1.0) * 0.015 * cfg.height_m
-        z = 0.006 * torch.sin(
-            math.pi * ((2.0 + _rand01(rng) * 0.8) * u_grid + 0.5 * v_grid)
-            + _rand01(rng) * 2.0 * math.pi
+        gather = 1.0 - 0.60 * cfg.slack_frac
+        tilt = (_rand01(rng) * 2.0 - 1.0) * 0.008 * cfg.height_m
+        p1, p2 = _rand01(rng) * 2.0 * math.pi, _rand01(rng) * 2.0 * math.pi
+        z_wave = 0.6 * torch.sin(3.0 * math.pi * u_grid + p1) + 0.4 * torch.sin(
+            5.0 * math.pi * u_grid + 0.6 * math.pi * v_grid + p2
         )
-        for col in pin_cols:
-            pin_mask[0, col] = True
-            pin_targets[0, col, 0] = x[0, col] * gather
-            pin_targets[0, col, 1] = y[0, col] + tilt * (float(col) / float(n - 1) - 0.5)
+        z = (0.004 + 0.014 * ((v_grid - 0.04) / 0.96).clamp(0.0, 1.0)) * cfg.width_m * z_wave
+        sag_shape = (
+            torch.sin(math.pi * u_grid[0])
+            if cfg.kind == "hanging_pins_2"
+            else torch.abs(torch.sin(2.0 * math.pi * u_grid[0]))
+        )
+        max_sag = min(0.015 * cfg.height_m, 0.22 * cfg.slack_frac * cfg.height_m)
+        pin_mask[0, :] = True
+        pin_targets[0, :, 0] = x[0, :] * gather
+        pin_targets[0, :, 1] = y[0, :] + tilt * (u_grid[0] - 0.5) - max_sag * sag_shape
+        pin_targets[0, :, 2] = 0.004 * cfg.width_m * z_wave[0]
 
     elif cfg.kind == "rail_drape":
         rail_y, rail_r, wrap_frac = 0.24 * cfg.height_m, 0.078 * cfg.height_m, 0.20

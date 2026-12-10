@@ -19,13 +19,19 @@ def _torso(drape_id: str, slack_frac: float, wind_strength: float, seed: int) ->
 
 
 def _banner(
-    drape_id: str, kind: Any, slack_frac: float, wind_strength: float, seed: int
+    drape_id: str,
+    kind: Any,
+    slack_frac: float,
+    wind_strength: float,
+    seed: int,
+    bend_stiffness: float = 0.22,
 ) -> ClothSimConfig:
     return ClothSimConfig(
         drape_id=drape_id,
         kind=kind,
         width_m=0.61,
         height_m=0.61,
+        bend_stiffness=bend_stiffness,
         slack_frac=slack_frac,
         wind_strength=wind_strength,
         seed=seed,
@@ -41,12 +47,12 @@ DRAPE_BANK_PRESETS: tuple[ClothSimConfig, ...] = (
     _torso("torso_04", 0.11, 0.60, 105),
     _torso("torso_05", 0.07, 0.40, 106),
     # FPI: 6 draped banners across 2-pin hanging, 3-pin hanging, rail/chair drape, and table edge
-    _banner("hang2_00", "hanging_pins_2", 0.09, 0.35, 201),
-    _banner("hang2_01", "hanging_pins_2", 0.14, 0.45, 202),
-    _banner("hang3_00", "hanging_pins_3", 0.11, 0.35, 203),
-    _banner("hang3_01", "hanging_pins_3", 0.15, 0.50, 204),
-    _banner("rail_00", "rail_drape", 0.14, 0.35, 205),
-    _banner("table_00", "table_edge", 0.12, 0.28, 206),
+    _banner("hang2_00", "hanging_pins_2", 0.055, 0.32, 201, bend_stiffness=0.24),
+    _banner("hang2_01", "hanging_pins_2", 0.075, 0.42, 202, bend_stiffness=0.22),
+    _banner("hang3_00", "hanging_pins_3", 0.055, 0.32, 203, bend_stiffness=0.24),
+    _banner("hang3_01", "hanging_pins_3", 0.080, 0.45, 204, bend_stiffness=0.22),
+    _banner("rail_00", "rail_drape", 0.14, 0.35, 205, bend_stiffness=0.16),
+    _banner("table_00", "table_edge", 0.12, 0.28, 206, bend_stiffness=0.16),
 )
 
 LIGHT_RIGS: dict[LightPreset, dict[str, Any]] = {

@@ -1,0 +1,195 @@
+"""Loss terms and training-time EoT helpers for photoreal FNI/FPI patches."""
+
+from __future__ import annotations
+
+import torch
+import torch.nn.functional as F
+
+from yolo_patch_forge.attacks import gbuffer_objectives as gobj
+from yolo_patch_forge.attacks.losses import Box
+from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
+from yolo_patch_forge.photoreal.config import (
+    CompositeConfig,
+    PhotorealBenchConfig,
+    PhotorealTrainConfig,
+)
+from yolo_patch_forge.photoreal.photo_analysis import bbox_iou_xyxy
+
+
+def _fni_target_anchor_mask(boxes: torch.Tensor, target_boxes: list[Box]) -> torch.Tensor:
+    gt = boxes.new_tensor(target_boxes)
+    size = (gt[:, 2:] - gt[:, :2]).clamp_min(1.0)
+    grown = torch.cat((gt[:, :2] - 0.15 * size, gt[:, 2:] + 0.15 * size), dim=1)
+    centers = 0.5 * (boxes[..., 0:2] + boxes[..., 2:4]).detach()
+    inside = ((centers >= grown[:, None, :2]) & (centers <= grown[:, None, 2:])).all(dim=2)
+    inside[~inside.any(dim=1)] = True
+
+    return inside
+
+
+def compute_vanishing_fni_loss(
+    class_probs: torch.Tensor,
+    boxes: torch.Tensor,
+    target_boxes: list[Box],
+    target_class_id: int = 0,
+    *,
+    hinge_thresh: float = 0.20,
+    topk: int = 8,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Suppress the strongest target-person detections with a confidence hinge."""
+    inside = _fni_target_anchor_mask(boxes, target_boxes)
+    probs = class_probs[:, :, target_class_id].masked_fill(~inside, 0.0)
+    top_p = probs.topk(min(topk, probs.shape[1]), dim=1).values
+    p_max = top_p[:, 0]
+    excess_max = F.relu(p_max - hinge_thresh)
+    excess_topk = F.relu(top_p - hinge_thresh)
+    bce = -torch.log((1.0 - p_max.clamp_max(0.999)).clamp_min(1e-4))
+    loss = (
+        2.0 * excess_max + 4.0 * excess_max.pow(2) + excess_topk.mean(dim=1) + 0.35 * bce
+    ).mean()
+
+    return loss, p_max.detach()
+
+
+def _apply_synthetic_arm_occlusion(
+    frames: torch.Tensor,
+    masks: torch.Tensor,
+    clean: torch.Tensor,
+    occlude_prob: float,
+    rng: torch.Generator | None,
+) -> torch.Tensor:
+    if occlude_prob <= 0.0:
+        return frames
+
+    b, _, h, w = frames.shape
+    device = frames.device
+    chosen = (torch.rand((b,), generator=rng) < occlude_prob).to(device)
+    xs = torch.linspace(-1.0, 1.0, w, device=device)
+    ys = torch.linspace(-1.0, 1.0, h, device=device)
+    angle = (torch.rand((b,), generator=rng).to(device) - 0.5) * 1.4
+    offset = (torch.rand((b,), generator=rng).to(device) - 0.5) * 1.3
+    width = 0.04 + 0.10 * torch.rand((b,), generator=rng).to(device)
+    coord = xs.view(1, 1, w) * angle.cos().view(b, 1, 1) + ys.view(1, h, 1) * angle.sin().view(
+        b, 1, 1
+    )
+    stripe = ((coord - offset.view(b, 1, 1)).abs() <= width.view(b, 1, 1)).to(frames.dtype)
+    stripe = stripe.unsqueeze(1) * masks * chosen.view(b, 1, 1, 1).to(frames.dtype)
+
+    return frames * (1.0 - stripe) + clean.to(frames.dtype) * stripe
+
+
+def _apply_train_lighting_jitter(frames: torch.Tensor, rng: torch.Generator | None) -> torch.Tensor:
+    exposure = (0.92 + 0.16 * torch.rand((), generator=rng)).to(frames.device)
+    contrast = (0.92 + 0.16 * torch.rand((), generator=rng)).to(frames.device)
+    tint = (0.96 + 0.08 * torch.rand((1, 3, 1, 1), generator=rng)).to(frames.device)
+    frames = (frames - 0.5) * contrast + 0.5
+
+    return (frames * exposure * tint).clamp(0.0, 1.0)
+
+
+def _fni_training_eot(
+    frames: torch.Tensor,
+    masks: torch.Tensor,
+    clean: torch.Tensor,
+    cfg: CompositeConfig,
+    rng: torch.Generator | None,
+) -> torch.Tensor:
+    frames = _apply_synthetic_arm_occlusion(
+        frames, masks, clean, cfg.fni_synthetic_arm_occlude_prob, rng
+    )
+
+    return _apply_train_lighting_jitter(frames, rng)
+
+
+def _objective_terms(
+    probs: torch.Tensor,
+    boxes: torch.Tensor,
+    masks: torch.Tensor,
+    target_boxes: list[Box] | None,
+    cfg: PhotorealTrainConfig,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if cfg.objective == "fpi":
+        loss = gobj.compute_region_fpi_loss(
+            probs,
+            boxes,
+            masks,
+            cfg.target_class_id,
+            topk=cfg.fpi_topk,
+            class_margin=cfg.fpi_class_margin,
+        )
+        return loss, gobj.fpi_failure_scores(probs, boxes, masks, cfg.target_class_id)
+
+    if target_boxes is None:
+        raise ValueError("FNI objective needs target person boxes")
+    if cfg.fni_use_vanish_loss:
+        return compute_vanishing_fni_loss(
+            probs,
+            boxes,
+            target_boxes,
+            cfg.target_class_id,
+            hinge_thresh=cfg.fni_vanish_hinge_thresh,
+            topk=cfg.fni_vanish_topk,
+        )
+    inside = _fni_target_anchor_mask(boxes, target_boxes)
+    focused = torch.zeros_like(probs)
+    focused[:, :, cfg.target_class_id] = probs[:, :, cfg.target_class_id].masked_fill(~inside, 0.0)
+    if cfg.decoy_class_id is not None and cfg.decoy_weight > 0.0:
+        focused[..., cfg.decoy_class_id] = probs[..., cfg.decoy_class_id].masked_fill(~inside, 0.0)
+    loss = gobj.compute_all_anchor_fni_loss(
+        focused,
+        cfg.target_class_id,
+        lse_beta=cfg.lse_beta,
+        topk=cfg.topk_anchors,
+        fni_margin=cfg.fni_margin,
+        decoy_class_id=cfg.decoy_class_id,
+        decoy_weight=cfg.decoy_weight,
+    )
+    return loss, gobj.fni_failure_scores(focused, cfg.target_class_id)
+
+
+def _predict_frames(
+    detector: DifferentiableYOLO,
+    frames: list[torch.Tensor],
+    cfg: PhotorealBenchConfig,
+    device: str,
+    conf_threshold: float,
+) -> list[list[Detection]]:
+    detections: list[list[Detection]] = []
+    for start in range(0, len(frames), 4):
+        images = torch.stack(frames[start : start + 4]).to(device, torch.float32)
+        detections.extend(detector.predict_nms(images, conf_threshold))
+        del images
+    return detections
+
+
+def _matched_person_conf(
+    detections: list[Detection], gt_box: Box, cfg: PhotorealBenchConfig
+) -> float:
+    best = 0.0
+    for det in detections:
+        det_box = (det.x1, det.y1, det.x2, det.y2)
+        is_match = (
+            det.class_id == cfg.target_class_id
+            and bbox_iou_xyxy(det_box, gt_box) >= cfg.fni_iou_threshold
+        )
+        best = max(best, det.confidence) if is_match else best
+    return best
+
+
+def _on_cloth_person_conf(
+    detections: list[Detection], placed_box: Box, cfg: PhotorealBenchConfig
+) -> float:
+    x1, y1, x2, y2 = placed_box
+    grow_x = cfg.fpi_box_grow * max(x2 - x1, 1.0)
+    grow_y = cfg.fpi_box_grow * max(y2 - y1, 1.0)
+    best = 0.0
+    for det in detections:
+        cx, cy = 0.5 * (det.x1 + det.x2), 0.5 * (det.y1 + det.y2)
+        inside = x1 - grow_x <= cx <= x2 + grow_x and y1 - grow_y <= cy <= y2 + grow_y
+        if det.class_id == cfg.target_class_id and inside:
+            best = max(best, det.confidence)
+    return best
+
+
+def _target_count(detections: list[Detection], cfg: PhotorealBenchConfig) -> int:
+    return sum(det.class_id == cfg.target_class_id for det in detections)

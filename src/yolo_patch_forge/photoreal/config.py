@@ -83,6 +83,8 @@ class PhotoSplitConfig(BaseModel):
     fpi_val_count: int = Field(default=24, ge=2)
     fpi_test_count: int = Field(default=48, ge=4)
     min_person_height_frac: float = Field(default=0.35, ge=0.1, le=0.9)
+    retired_test_fni_ids: list[int] = Field(default_factory=list)
+    retired_test_fpi_ids: list[int] = Field(default_factory=list)
     seed: int = 202612
 
 
@@ -109,6 +111,14 @@ class CompositeConfig(BaseModel):
     scale_jitter_range: tuple[float, float] = (0.90, 1.10)
     hflip_prob: float = Field(default=0.5, ge=0.0, le=1.0)
     deterministic: bool = False
+    fpi_physical_side_cm: float = Field(default=61.0, gt=5.0, le=200.0)
+    fpi_size_range_cm: tuple[float, float] | None = None
+    fni_width_frac: float = Field(default=1.12, gt=0.4, le=1.5)
+    fni_height_aspect: float = Field(default=1.25, gt=0.6, le=1.7)
+    fni_synthetic_arm_occlude_prob: float = Field(default=0.0, ge=0.0, le=0.8)
+    fni_shading_contrast: float = Field(default=1.25, ge=0.5, le=2.5)
+    fpi_render_hardware: bool = True
+    fpi_use_depth_occlusion: bool = True
 
 
 class PhotorealTrainConfig(BaseModel):
@@ -119,6 +129,8 @@ class PhotorealTrainConfig(BaseModel):
     name: str = "photoreal_fni"
     objective: AttackObjective = "fni"
     physical_side_cm: float = Field(default=34.0, gt=5.0, le=200.0)
+    physical_width_cm: float | None = None
+    physical_height_cm: float | None = None
     models: tuple[str, ...] = DEFAULT_TRAIN_MODELS
     core_models_count: int = Field(default=2, ge=1)
     aux_models_per_step: int = Field(default=2, ge=0)
@@ -143,6 +155,11 @@ class PhotorealTrainConfig(BaseModel):
     lse_beta: float = Field(default=8.0, gt=0.0)
     topk_anchors: int = Field(default=32, ge=1)
     fni_margin: float = Field(default=0.05, ge=0.0, lt=0.9)
+    fni_use_vanish_loss: bool = True
+    fni_vanish_hinge_thresh: float = Field(default=0.20, ge=0.0, lt=0.9)
+    fni_vanish_topk: int = Field(default=8, ge=1, le=64)
+    fni_synthetic_arm_occlude_prob: float = Field(default=0.35, ge=0.0, le=0.8)
+    fpi_size_range_cm: tuple[float, float] | None = None
     decoy_class_id: int | None = None
     decoy_weight: float = Field(default=0.0, ge=0.0, le=2.0)
     fpi_topk: int = Field(default=8, ge=1)
@@ -173,6 +190,8 @@ class PhotorealBenchConfig(BaseModel):
     img_size: int = Field(default=640, ge=320, le=1024)
     conf_threshold: float = Field(default=0.25, gt=0.0, lt=1.0)
     fni_iou_threshold: float = Field(default=0.30, gt=0.0, lt=1.0)
+    fni_secondary_conf_threshold: float = Field(default=0.50, gt=0.0, lt=1.0)
+    fpi_physical_side_cm: float = Field(default=61.0, gt=5.0, le=200.0)
     fpi_box_grow: float = Field(default=0.10, ge=0.0, le=0.5)
     target_class_id: int = 0
     seed: int = 202612
