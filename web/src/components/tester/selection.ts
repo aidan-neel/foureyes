@@ -19,7 +19,7 @@ export interface UploadedPatch extends UploadedImage {
 }
 
 export type PatchChoice =
-  | { readonly source: "frozen"; readonly id: string }
+  | { readonly source: "gallery"; readonly id: string }
   | { readonly source: "upload" };
 
 export type PhotoChoice =
@@ -46,7 +46,7 @@ export function objectiveOf(catalog: Catalog, selection: Selection): Objective |
   if (!patch) return null;
   if (patch.source === "upload") return uploadedPatch?.objective ?? null;
 
-  return catalog.patches.find((item) => item.id === patch.id)?.objective ?? null;
+  return catalog.patches.find((item) => item.id === patch.id)?.render_objective ?? null;
 }
 
 export const galleryPhotos = (catalog: Catalog, objective: Objective | null, split: GallerySplit) =>
@@ -80,7 +80,7 @@ export function reconcile(catalog: Catalog, selection: Selection): Selection {
 export function initialSelection(catalog: Catalog): Selection {
   const patch = catalog.patches[0];
   const empty: Selection = {
-    patch: patch ? { source: "frozen", id: patch.id } : null,
+    patch: patch ? { source: "gallery", id: patch.id } : null,
     photo: null,
     split: "test",
     uploadedPatch: null,
@@ -95,8 +95,8 @@ export function renderRequest(catalog: Catalog, selection: Selection): RenderReq
   if (!patch || !photo || !photoFits(catalog, photo, objectiveOf(catalog, selection))) return null;
 
   const patchRef =
-    patch.source === "frozen"
-      ? { source: "frozen" as const, id: patch.id }
+    patch.source === "gallery"
+      ? { source: "gallery" as const, id: patch.id }
       : uploadedPatch && {
           source: "upload" as const,
           upload_id: uploadedPatch.uploadId,

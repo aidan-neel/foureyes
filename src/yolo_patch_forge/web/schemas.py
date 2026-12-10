@@ -9,7 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field
 Objective = Literal["fni", "fpi"]
 UploadId = Annotated[str, Field(pattern=r"^[0-9a-f]{16}$")]
 GalleryId = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
-PatchId = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
+PatchId = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
+GalleryGroup = Literal["photoreal", "fresh", "earlier"]
+PatchBadge = Literal["frozen", "earlier_iteration", "fresh", "earlier"]
+PatchObjective = Literal["fni", "fpi", "misclassify"]
 
 
 class HealthResponse(BaseModel):
@@ -45,6 +48,34 @@ class FrozenPatch(BaseModel):
     val: BenchmarkSummary | None
 
 
+class TrainedScore(BaseModel):
+    """A score the patch's own trainer recorded, outside the photoreal benchmark."""
+
+    label: str
+    value: float
+
+
+class GalleryPatch(BaseModel):
+    id: str
+    group: GalleryGroup
+    badge: PatchBadge
+    name: str
+    source: str
+    objective: PatchObjective
+    render_objective: Objective
+    target_class: str
+    target_class_id: int
+    split: str | None
+    physical_side_cm: float
+    metrics: BenchmarkSummary | None
+    metrics_note: str | None
+    trained_score: TrainedScore | None
+    frozen: FrozenPatch | None
+    caveats: list[str]
+    thumb_url: str
+    image_url: str
+
+
 class GalleryPhoto(BaseModel):
     id: str
     source: Literal["coco", "stock"]
@@ -57,7 +88,7 @@ class GalleryPhoto(BaseModel):
 
 
 class PhotorealCatalogResponse(BaseModel):
-    patches: list[FrozenPatch]
+    patches: list[GalleryPatch]
     photos: list[GalleryPhoto]
     eval_models: list[str]
     held_out_model: str
@@ -70,10 +101,10 @@ class UploadResponse(BaseModel):
     height: int
 
 
-class FrozenPatchRef(BaseModel):
+class GalleryPatchRef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    source: Literal["frozen"]
+    source: Literal["gallery"]
     id: PatchId
 
 
@@ -102,7 +133,7 @@ class UploadedPhotoRef(BaseModel):
 class TesterRenderRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    patch: Annotated[FrozenPatchRef | UploadedPatchRef, Field(discriminator="source")]
+    patch: Annotated[GalleryPatchRef | UploadedPatchRef, Field(discriminator="source")]
     photo: Annotated[GalleryPhotoRef | UploadedPhotoRef, Field(discriminator="source")]
 
 
@@ -122,8 +153,8 @@ VerdictKind = Literal[
     "conf_drop",
     "conf_rise",
     "not_detected_clean",
-    "fake_person",
-    "no_fake_person",
+    "fake_target",
+    "no_fake_target",
 ]
 
 
@@ -145,6 +176,7 @@ class ModelResult(BaseModel):
 
 class TesterRenderResponse(BaseModel):
     objective: Objective
+    target_class: str
     patch_label: str
     photo_label: str
     width: int
@@ -158,5 +190,5 @@ class TesterRenderResponse(BaseModel):
     target_box: Box | None
     patch_box: Box | None
     models: list[ModelResult]
-    frozen: FrozenPatch | None
+    patch: GalleryPatch | None
     notes: list[str]

@@ -1,13 +1,13 @@
 import { cn, SegmentedControl } from "@neel-ui/react";
 import { useState } from "react";
 import type { ModelResult, RenderResponse, Verdict } from "../../api/photoreal-schema";
-import { formatConf, formatMs, modelLabel } from "../../lib/format";
+import { formatConf, formatMs, humanize, modelLabel } from "../../lib/format";
 import { BoxedImage, type Region } from "./boxed-image";
-import { FrozenMetrics } from "./frozen-metrics";
+import { PatchMetrics } from "./patch-metrics";
 
 const verdictTone = (verdict: Verdict) => {
   if (verdict.success) return "text-success";
-  if (verdict.kind === "not_detected_clean" || verdict.kind === "no_fake_person") {
+  if (verdict.kind === "not_detected_clean" || verdict.kind === "no_fake_target") {
     return "text-fg-muted";
   }
 
@@ -22,7 +22,11 @@ function region(result: RenderResponse): Region | null {
   return result.patch_box ? { box: result.patch_box, label: "banner" } : null;
 }
 
-const peopleCount = (count: number) => (count === 1 ? "1 person" : `${count} people`);
+function boxCount(count: number, target: string) {
+  if (target === "person") return count === 1 ? "1 person" : `${count} people`;
+
+  return `${count} ${humanize(target)} ${count === 1 ? "box" : "boxes"}`;
+}
 
 function ModelName({ model }: { readonly model: ModelResult }) {
   return (
@@ -86,6 +90,7 @@ export function ResultView({ result, heldOut }: ResultViewProps) {
   const [chosen, setChosen] = useState(result.models[0]?.model ?? "");
   const model = result.models.find((item) => item.model === chosen) ?? result.models[0];
   const area = region(result);
+  const target = humanize(result.target_class);
   const options = result.models.map((item) => ({
     value: item.model,
     label: modelLabel(item.model),
@@ -117,21 +122,23 @@ export function ResultView({ result, heldOut }: ResultViewProps) {
       <div className="grid gap-4 sm:grid-cols-2">
         <BoxedImage
           title="Clean"
-          caption={model ? peopleCount(model.clean_people.length) : ""}
+          caption={model ? boxCount(model.clean_people.length, result.target_class) : ""}
           src={result.clean_image}
           width={result.width}
           height={result.height}
           people={model?.clean_people ?? []}
           region={area}
+          boxLabel={target}
         />
         <BoxedImage
           title="Patched"
-          caption={model ? peopleCount(model.patched_people.length) : ""}
+          caption={model ? boxCount(model.patched_people.length, result.target_class) : ""}
           src={result.patched_image}
           width={result.width}
           height={result.height}
           people={model?.patched_people ?? []}
           region={area}
+          boxLabel={target}
         />
       </div>
       <VerdictTable result={result} selected={model?.model ?? ""} />
@@ -142,7 +149,7 @@ export function ResultView({ result, heldOut }: ResultViewProps) {
           ))}
         </ul>
       ) : null}
-      <FrozenMetrics frozen={result.frozen} heldOut={heldOut} />
+      <PatchMetrics patch={result.patch} heldOut={heldOut} />
     </div>
   );
 }

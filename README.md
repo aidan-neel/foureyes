@@ -60,6 +60,34 @@ uv run yolo-patch-forge defense audit          # leak audit, including edits aft
 Training-free baselines (local gradient energy, local entropy, colourfulness) are scored next to
 the learned segmenter. Negatives go through the same compositing and post-processing as patches.
 
+## Web UI (forge.aneel.dev)
+
+The photoreal patch tester picks patches from a gallery of every patch on disk:
+
+- `runs/photoreal/*`: photoreal runs, frozen or earlier iterations.
+- `runs/defense_attacks/*`: fresh attacks.
+- `runs/hillclimb/**` and `datasets/patch_forge_v1/patches/raw/`: earlier patches.
+
+The patch's objective sets the scene. FNI patches go on a shirt and FPI patches on a wall banner.
+
+The live server runs from a separate worktree, `~/yolo-patch-forge-live`, pinned to a commit.
+Edits in progress in this checkout don't reach the site. The worktree links `runs/`, `datasets/` and
+`weights/` back to this checkout, so new runs show up without a deploy. The systemd user unit
+`yolo-patch-forge-ui.service` serves it on `127.0.0.1:8097`.
+
+To deploy a commit:
+
+```bash
+scripts/deploy_web.sh          # HEAD; pass a revision to pin another one
+```
+
+The script does these steps:
+
+1. It checks out the commit in the live worktree.
+2. It runs `uv sync --frozen` and builds `web/dist`.
+3. It restarts the unit.
+4. It fails if the catalog then lists no patches.
+
 ## Verification
 
 ```bash

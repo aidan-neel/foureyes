@@ -8,75 +8,19 @@ import pytest
 import torch
 from fastapi.testclient import TestClient
 from PIL import Image
+from web_fakes import VALID, FakeBackend, det, png
 
 from yolo_patch_forge.config import ForgeSettings
-from yolo_patch_forge.models.yolo_adapter import Detection
 from yolo_patch_forge.web.app import WebSettings, create_app
 from yolo_patch_forge.web.gpu import RenderTimeoutError
-from yolo_patch_forge.web.photoreal_catalog import CocoPhoto, PhotorealCatalog
+from yolo_patch_forge.web.photoreal_catalog import CocoPhoto
 from yolo_patch_forge.web.photoreal_tester import (
     Deadline,
-    Scene,
     UploadedPhoto,
     fni_verdict,
     fpi_verdict,
     people_in_crop,
 )
-
-TARGET = (10.0, 10.0, 40.0, 50.0)
-BANNER = (20.0, 20.0, 40.0, 40.0)
-VALID = (0, 8, 64, 56)
-
-
-def _det(box: tuple[float, float, float, float], conf: float, cls: int = 0) -> Detection:
-    x1, y1, x2, y2 = box
-    return Detection(x1=x1, y1=y1, x2=x2, y2=y2, confidence=conf, class_id=cls, class_name="person")
-
-
-class FakeBackend:
-    """Records what the engine asks for and returns scripted detections per model."""
-
-    def __init__(self):
-        self.loaded = False
-        self.device = "cuda"
-        self.oom_on: set[str] = set()
-        self.composed: list[tuple[object, object, str]] = []
-        self.unloads = 0
-        self.detections = {
-            "yolo11n.pt": [[_det(TARGET, 0.9), _det(BANNER, 0.3, cls=2)], []],
-            "yolov8n.pt": [[_det(TARGET, 0.9)], [_det(TARGET, 0.5)]],
-            "yolo11m.pt": [[], [_det(BANNER, 0.7)]],
-        }
-
-    def unload(self):
-        self.unloads += 1
-        was_loaded, self.loaded = self.loaded, False
-        return was_loaded
-
-    def pick_device(self):
-        return self.device
-
-    def compose(self, patch, photo, device, deadline):
-        if device in self.oom_on:
-            raise torch.OutOfMemoryError("CUDA out of memory")
-        self.composed.append((patch, photo, device))
-        fni = patch.objective == "fni"
-        return Scene(
-            frames=torch.full((2, 3, 64, 64), 0.5),
-            valid_rect=VALID,
-            target_box=TARGET if fni else None,
-            patch_box=None if fni else BANNER,
-            drape_id="torso_00" if fni else "hang2_00",
-        )
-
-    def detect(self, model, frames, conf_threshold, device):
-        self.loaded = True
-        return self.detections[model]
-
-
-def _png(path: Path, size: tuple[int, int] = (64, 64)) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    Image.new("RGB", size, (120, 80, 40)).save(path)
 
 
 def _png_bytes(size: tuple[int, int]) -> bytes:
@@ -88,7 +32,7 @@ def _png_bytes(size: tuple[int, int]) -> bytes:
 
 def _frozen(root: Path, run: str, objective: str, **overrides: object) -> None:
     patch = root / run / "patch_raw.png"
-    _png(patch)
+    png(patch)
     metrics = {"split": "val", "image_count": 2, "per_model": {"yolo11n.pt": {"rate": 0.5}}}
     test = {**metrics, "split": "test", "image_count": 4, "image_ids": [1, 2]}
     (root / run / f"benchmark_{objective}_test.json").write_text(json.dumps(test))
@@ -155,9 +99,13 @@ def client(tmp_path: Path, backend: FakeBackend, monkeypatch):
     }
     (root / "splits.json").write_text(json.dumps(splits))
     for image_id in (11, 12, 13, 21, 22):
-        _png(tmp_path / "coco" / "images" / f"{image_id}.jpg")
-    _png(root / "stock_people" / "street_walker.png", (300, 400))
-    web = WebSettings(web_dist_dir=tmp_path / "dist", tester_cache_dir=tmp_path / "cache")
+        png(tmp_path / "coco" / "images" / f"{image_id}.jpg")
+    png(root / "stock_people" / "street_walker.png", (300, 400))
+    web = WebSettings(
+        web_dist_dir=tmp_path / "dist",
+        tester_cache_dir=tmp_path / "cache",
+        patch_dataset_dir=tmp_path / "v1",
+    )
     forge = ForgeSettings(runs_dir=tmp_path / "runs", coco_dir=tmp_path / "coco", device="cpu")
 
     with TestClient(create_app(web, forge, backend)) as test_client:
@@ -171,10 +119,11 @@ def _render(client, patch: dict, photo: dict):
 def test_catalog_lists_frozen_patches_with_metrics_and_every_gallery_photo(client):
     body = client.get("/api/photoreal/catalog").json()
 
-    assert [patch["id"] for patch in body["patches"]] == ["fni_a", "fpi_a"]
+    assert [patch["id"] for patch in body["patches"]] == ["photoreal-fni_a", "photoreal-fpi_a"]
     fni = body["patches"][0]
-    assert fni["sha256_matches"] and fni["test"]["image_count"] == 4
-    assert fni["test"]["json_url"] == "/api/artifacts/photoreal/fni_a/benchmark_fni_test.json"
+    assert fni["badge"] == "frozen" and fni["frozen"]["sha256_matches"]
+    assert fni["metrics"]["image_count"] == 4
+    assert fni["metrics"]["json_url"] == "/api/artifacts/photoreal/fni_a/benchmark_fni_test.json"
     assert client.get(fni["image_url"]).headers["content-type"] == "image/png"
     assert [photo["id"] for photo in body["photos"]] == [
         "coco-fni-12",
@@ -185,24 +134,6 @@ def test_catalog_lists_frozen_patches_with_metrics_and_every_gallery_photo(clien
         "stock-street_walker",
     ]
     assert body["held_out_model"] == "yolo11m.pt"
-
-
-def test_newer_frozen_json_fields_and_unknown_compositor_options_still_list_the_patch(
-    tmp_path: Path,
-):
-    root = tmp_path / "runs" / "photoreal"
-    config = {"objective": "fni", "composite": {"fni_future_option": 2, "deterministic": True}}
-    _frozen(root, "fni_new", "fni", compositor_mode="v9", config=config, test_scored=True)
-    _frozen(root, "fni_bad_val", "fni", val_metrics={"split": "val"})
-
-    files = {
-        item.entry.id: item for item in PhotorealCatalog(tmp_path / "runs", tmp_path).patches()
-    }
-
-    assert sorted(files) == ["fni_bad_val", "fni_new"]
-    assert files["fni_new"].bench.composite.deterministic
-    assert "composite.fni_future_option" in files["fni_new"].notes[0]
-    assert files["fni_bad_val"].entry.val is None and files["fni_bad_val"].entry.test is not None
 
 
 def test_gallery_thumbs_are_small_jpegs_and_unknown_ids_are_404(client):
@@ -216,7 +147,9 @@ def test_gallery_thumbs_are_small_jpegs_and_unknown_ids_are_404(client):
 
 def test_fni_render_scores_each_model_like_the_benchmark(client, backend):
     response = _render(
-        client, {"source": "frozen", "id": "fni_a"}, {"source": "gallery", "id": "coco-fni-13"}
+        client,
+        {"source": "gallery", "id": "photoreal-fni_a"},
+        {"source": "gallery", "id": "coco-fni-13"},
     )
 
     body = response.json()
@@ -233,7 +166,7 @@ def test_fni_render_scores_each_model_like_the_benchmark(client, backend):
     ]
     assert body["target_box"] == {"x1": 10.0, "y1": 2.0, "x2": 40.0, "y2": 42.0}
     assert (body["width"], body["height"], body["device"]) == (64, 48, "cuda")
-    assert body["frozen"]["id"] == "fni_a" and body["drape_id"] == "torso_00"
+    assert body["patch"]["frozen"]["id"] == "fni_a" and body["drape_id"] == "torso_00"
     patched = Image.open(io.BytesIO(base64.b64decode(body["patched_image"].split(",")[1])))
     assert patched.size == (64, 48)
     _, photo, _ = backend.composed[-1]
@@ -242,16 +175,18 @@ def test_fni_render_scores_each_model_like_the_benchmark(client, backend):
 
 def test_fpi_render_reports_fake_people_on_the_banner(client):
     body = _render(
-        client, {"source": "frozen", "id": "fpi_a"}, {"source": "gallery", "id": "coco-fpi-21"}
+        client,
+        {"source": "gallery", "id": "photoreal-fpi_a"},
+        {"source": "gallery", "id": "coco-fpi-21"},
     ).json()
 
     verdicts = {model["model"]: model["verdict"] for model in body["models"]}
     assert verdicts["yolo11m.pt"] == {
-        "kind": "fake_person",
+        "kind": "fake_target",
         "text": "Fake person detected at conf 0.70",
         "success": True,
     }
-    assert verdicts["yolo11n.pt"]["kind"] == "no_fake_person"
+    assert verdicts["yolo11n.pt"]["kind"] == "no_fake_target"
     assert body["patch_box"] == {"x1": 20.0, "y1": 12.0, "x2": 40.0, "y2": 32.0}
     assert any("already sees a person" in note for note in body["notes"])
 
@@ -274,7 +209,7 @@ def test_uploaded_patch_and_photo_render_with_default_benchmark_settings(client,
         {"source": "upload", "upload_id": photo["upload_id"]},
     )
 
-    assert response.status_code == 200 and response.json()["frozen"] is None
+    assert response.status_code == 200 and response.json()["patch"] is None
     spec, uploaded, _ = backend.composed[-1]
     assert spec.objective == "fpi" and spec.physical_side_cm == 61.0
     assert isinstance(uploaded, UploadedPhoto) and uploaded.upload.width == 400
@@ -284,7 +219,7 @@ def test_uploaded_patch_and_photo_render_with_default_benchmark_settings(client,
 def test_stock_photos_render_as_cached_uploads(client, backend):
     response = _render(
         client,
-        {"source": "frozen", "id": "fni_a"},
+        {"source": "gallery", "id": "photoreal-fni_a"},
         {"source": "gallery", "id": "stock-street_walker"},
     )
 
@@ -297,25 +232,25 @@ def test_stock_photos_render_as_cached_uploads(client, backend):
     ("patch", "photo", "status", "message"),
     [
         (
-            {"source": "frozen", "id": "fni_a"},
+            {"source": "gallery", "id": "photoreal-fni_a"},
             {"source": "gallery", "id": "coco-fpi-21"},
             422,
             "pick an FNI photo",
         ),
         (
-            {"source": "frozen", "id": "nope"},
+            {"source": "gallery", "id": "nope"},
             {"source": "gallery", "id": "coco-fni-11"},
             404,
             "pick one",
         ),
         (
-            {"source": "frozen", "id": "fni_a"},
+            {"source": "gallery", "id": "photoreal-fni_a"},
             {"source": "upload", "upload_id": "0" * 16},
             404,
             "upload the file again",
         ),
         (
-            {"source": "frozen", "id": "fni_a", "extra": 1},
+            {"source": "gallery", "id": "photoreal-fni_a", "extra": 1},
             {"source": "gallery", "id": "coco-fni-11"},
             422,
             "",
@@ -339,7 +274,9 @@ def test_gpu_out_of_memory_unloads_and_retries_on_cpu(client, backend):
     backend.oom_on = {"cuda"}
 
     body = _render(
-        client, {"source": "frozen", "id": "fni_a"}, {"source": "gallery", "id": "coco-fni-11"}
+        client,
+        {"source": "gallery", "id": "photoreal-fni_a"},
+        {"source": "gallery", "id": "coco-fni-11"},
     ).json()
 
     assert body["device"] == "cpu" and backend.unloads == 1
@@ -390,12 +327,12 @@ def test_fni_verdict_names_the_outcome(clean, patched, kind, text, success):
 
 
 def test_fpi_verdict_needs_a_person_on_the_banner():
-    assert fpi_verdict(0.0).kind == "no_fake_person"
+    assert fpi_verdict(0.0).kind == "no_fake_target"
     assert fpi_verdict(0.42).text == "Fake person detected at conf 0.42"
 
 
 def test_people_in_crop_keeps_people_shifts_and_clips_to_the_photo():
-    dets = [_det((-5, 0, 30, 70), 0.4), _det((1, 9, 2, 10), 0.8, cls=3), _det((5, 10, 9, 20), 0.6)]
+    dets = [det((-5, 0, 30, 70), 0.4), det((1, 9, 2, 10), 0.8, cls=3), det((5, 10, 9, 20), 0.6)]
 
     people = people_in_crop(dets, VALID, target_class_id=0)
 

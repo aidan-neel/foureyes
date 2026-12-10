@@ -13,7 +13,7 @@ const galleryId = z
 const patchId = z
   .string()
   .min(1)
-  .max(64)
+  .max(128)
   .regex(/^[A-Za-z0-9_-]+$/);
 
 const benchmarkSummarySchema = z.object({
@@ -24,7 +24,7 @@ const benchmarkSummarySchema = z.object({
 });
 export type BenchmarkSummary = z.infer<typeof benchmarkSummarySchema>;
 
-export const frozenPatchSchema = z.object({
+const frozenPatchSchema = z.object({
   id: z.string(),
   objective,
   physical_side_cm: z.number(),
@@ -36,6 +36,32 @@ export const frozenPatchSchema = z.object({
   val: benchmarkSummarySchema.nullable(),
 });
 export type FrozenPatch = z.infer<typeof frozenPatchSchema>;
+
+export const GALLERY_GROUPS = ["photoreal", "fresh", "earlier"] as const;
+export type GalleryGroup = (typeof GALLERY_GROUPS)[number];
+
+const galleryPatchSchema = z.object({
+  id: patchId,
+  group: z.enum(GALLERY_GROUPS),
+  badge: z.enum(["frozen", "earlier_iteration", "fresh", "earlier"]),
+  name: z.string(),
+  source: z.string(),
+  objective: z.enum(["fni", "fpi", "misclassify"]),
+  render_objective: objective,
+  target_class: z.string(),
+  target_class_id: z.number(),
+  split: z.string().nullable(),
+  physical_side_cm: z.number(),
+  metrics: benchmarkSummarySchema.nullable(),
+  metrics_note: z.string().nullable(),
+  trained_score: z.object({ label: z.string(), value: z.number() }).nullable(),
+  frozen: frozenPatchSchema.nullable(),
+  caveats: z.array(z.string()),
+  thumb_url: z.string(),
+  image_url: z.string(),
+});
+export type GalleryPatch = z.infer<typeof galleryPatchSchema>;
+export type PatchBadge = GalleryPatch["badge"];
 
 const galleryPhotoSchema = z.object({
   id: z.string(),
@@ -51,7 +77,7 @@ export type GalleryPhoto = z.infer<typeof galleryPhotoSchema>;
 export type GallerySplit = GalleryPhoto["split"];
 
 export const catalogSchema = z.object({
-  patches: z.array(frozenPatchSchema),
+  patches: z.array(galleryPatchSchema),
   photos: z.array(galleryPhotoSchema),
   eval_models: z.array(z.string()),
   held_out_model: z.string(),
@@ -70,7 +96,7 @@ export const uploadResponseSchema = z.object({
 export type UploadResponse = z.infer<typeof uploadResponseSchema>;
 
 const patchRefSchema = z.discriminatedUnion("source", [
-  z.strictObject({ source: z.literal("frozen"), id: patchId }),
+  z.strictObject({ source: z.literal("gallery"), id: patchId }),
   z.strictObject({ source: z.literal("upload"), upload_id: uploadId, objective }),
 ]);
 export type PatchRef = z.infer<typeof patchRefSchema>;
@@ -99,8 +125,8 @@ const verdictSchema = z.object({
     "conf_drop",
     "conf_rise",
     "not_detected_clean",
-    "fake_person",
-    "no_fake_person",
+    "fake_target",
+    "no_fake_target",
   ]),
   text: z.string(),
   success: z.boolean(),
@@ -120,6 +146,7 @@ export type ModelResult = z.infer<typeof modelResultSchema>;
 
 export const renderResponseSchema = z.object({
   objective,
+  target_class: z.string(),
   patch_label: z.string(),
   photo_label: z.string(),
   width: z.number(),
@@ -133,7 +160,7 @@ export const renderResponseSchema = z.object({
   target_box: boxSchema.nullable(),
   patch_box: boxSchema.nullable(),
   models: z.array(modelResultSchema),
-  frozen: frozenPatchSchema.nullable(),
+  patch: galleryPatchSchema.nullable(),
   notes: z.array(z.string()),
 });
 export type RenderResponse = z.infer<typeof renderResponseSchema>;

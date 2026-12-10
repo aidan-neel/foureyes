@@ -147,7 +147,11 @@ def runs(tmp_path: Path) -> Path:
 @pytest.fixture
 def client(runs: Path, tmp_path: Path):
     forge = ForgeSettings(runs_dir=runs, device="cpu")
-    web = WebSettings(web_dist_dir=tmp_path / "dist", tester_cache_dir=tmp_path / "cache")
+    web = WebSettings(
+        web_dist_dir=tmp_path / "dist",
+        tester_cache_dir=tmp_path / "cache",
+        patch_dataset_dir=tmp_path / "v1",
+    )
     with TestClient(create_app(web, forge, IdleBackend())) as test_client:
         yield test_client
 

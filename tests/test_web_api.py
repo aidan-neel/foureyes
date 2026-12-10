@@ -43,7 +43,9 @@ def client(tmp_path: Path):
     (dist / "assets").mkdir(parents=True)
     (dist / "index.html").write_text("<main>spa</main>")
     (dist / "assets" / "app.js").write_text("console.log(1)")
-    web = WebSettings(web_dist_dir=dist, tester_cache_dir=tmp_path / "cache")
+    web = WebSettings(
+        web_dist_dir=dist, tester_cache_dir=tmp_path / "cache", patch_dataset_dir=tmp_path / "v1"
+    )
     forge = ForgeSettings(runs_dir=runs, coco_dir=tmp_path / "coco", device="cpu")
 
     with TestClient(create_app(web, forge, IdleBackend())) as test_client:

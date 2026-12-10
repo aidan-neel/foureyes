@@ -14,6 +14,7 @@ interface Scene {
   readonly height: number;
   readonly people: readonly PersonBox[];
   readonly region: Region | null;
+  readonly boxLabel: string;
 }
 
 interface TagProps {
@@ -46,7 +47,7 @@ function Tag({ box, text, size, below = false, limit, className }: TagProps) {
   );
 }
 
-function BoxLayer({ width, height, people, region }: Omit<Scene, "src">) {
+function BoxLayer({ width, height, people, region, boxLabel }: Omit<Scene, "src">) {
   const size = Math.max(width, height) / 48;
 
   return (
@@ -92,7 +93,7 @@ function BoxLayer({ width, height, people, region }: Omit<Scene, "src">) {
           />
           <Tag
             box={person}
-            text={`person ${formatConf(person.confidence)}`}
+            text={`${boxLabel} ${formatConf(person.confidence)}`}
             size={size}
             limit={height}
             className="fill-primary"
@@ -128,6 +129,7 @@ function SceneView({
         height={scene.height}
         people={scene.people}
         region={scene.region}
+        boxLabel={scene.boxLabel}
       />
     </div>
   );

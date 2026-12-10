@@ -27,12 +27,14 @@ from yolo_patch_forge.web.gpu import (
     UnavailableError,
     read_gpu_info,
 )
+from yolo_patch_forge.web.patch_gallery import PATCH_THUMB_PX, PatchGallery
 from yolo_patch_forge.web.photoreal_backend import PhotorealBackend
 from yolo_patch_forge.web.photoreal_catalog import PhotorealCatalog, thumbnail_jpeg
 from yolo_patch_forge.web.photoreal_tester import PhotoUnsuitableError, TesterBackend, TesterEngine
 from yolo_patch_forge.web.schemas import (
     GalleryId,
     HealthResponse,
+    PatchId,
     PhotorealCatalogResponse,
     TesterRenderRequest,
     TesterRenderResponse,
@@ -64,6 +66,7 @@ class WebSettings(BaseSettings):
     web_port: int = Field(default=8097, ge=1, le=65535)
     idle_unload_seconds: float = Field(default=300.0, gt=0.0)
     web_dist_dir: Path = _REPO_ROOT / "web" / "dist"
+    patch_dataset_dir: Path = _REPO_ROOT / "datasets" / "patch_forge_v1"
     tester_cache_dir: Path = Path.home() / ".cache" / "yolo-patch-forge" / "photoreal-tester"
     tester_cache_size: int = Field(default=32, ge=1, le=256)
     render_timeout_seconds: float = Field(default=120.0, gt=0.0, le=600.0)
@@ -113,6 +116,7 @@ def _add_api_routes(
     app: FastAPI,
     forge: ForgeSettings,
     photoreal: PhotorealCatalog,
+    gallery: PatchGallery,
     engine: TesterEngine,
     queue: GpuQueue,
 ) -> None:
@@ -136,11 +140,22 @@ def _add_api_routes(
         photos = [photo.entry for photo in (*photoreal.coco_photos(), *photoreal.stock_photos())]
 
         return PhotorealCatalogResponse(
-            patches=[item.entry for item in photoreal.patches()],
+            patches=[item.entry for item in gallery.patches()],
             photos=photos,
             eval_models=list(DEFAULT_EVAL_MODELS),
             held_out_model=HELD_OUT_MODEL,
         )
+
+    @app.get("/api/photoreal/patches/{patch_id}/thumb")
+    def patch_thumb(patch_id: PatchId) -> Response:
+        path = gallery.patch(patch_id).path
+        jpeg = thumbnail_jpeg(path, path.stat().st_mtime_ns, PATCH_THUMB_PX)
+
+        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
+    @app.get("/api/photoreal/patches/{patch_id}/image")
+    def patch_image(patch_id: PatchId) -> FileResponse:
+        return FileResponse(gallery.patch(patch_id).path, media_type="image/png")
 
     @app.get("/api/photoreal/photos/{photo_id}/thumb")
     def photo_thumb(photo_id: GalleryId) -> Response:
@@ -210,9 +225,14 @@ def create_app(
     web = web or WebSettings()
     forge = forge or ForgeSettings()
     photoreal = PhotorealCatalog(forge.runs_dir, forge.coco_dir)
+    gallery = PatchGallery(forge.runs_dir, web.patch_dataset_dir)
     store = uploads.UploadStore(web.tester_cache_dir, web.tester_cache_size)
     engine = TesterEngine(
-        photoreal, store, backend or _default_backend(web, forge), web.render_timeout_seconds
+        photoreal,
+        gallery,
+        store,
+        backend or _default_backend(web, forge),
+        web.render_timeout_seconds,
     )
     queue = GpuQueue(engine, web.idle_unload_seconds, web.render_timeout_seconds)
 
@@ -231,7 +251,7 @@ def create_app(
     for error_type in _ERROR_STATUS:
         app.add_exception_handler(error_type, _handle_known_error)
 
-    _add_api_routes(app, forge, photoreal, engine, queue)
+    _add_api_routes(app, forge, photoreal, gallery, engine, queue)
     _add_spa_routes(app, web.web_dist_dir)
 
     return app

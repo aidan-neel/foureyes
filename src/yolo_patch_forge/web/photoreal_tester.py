@@ -18,11 +18,12 @@ from yolo_patch_forge.models.yolo_adapter import Detection
 from yolo_patch_forge.photoreal.config import HELD_OUT_MODEL, PhotorealBenchConfig
 from yolo_patch_forge.photoreal.objectives import _matched_person_conf, _on_cloth_person_conf
 from yolo_patch_forge.web.gpu import RenderTimeoutError
+from yolo_patch_forge.web.patch_gallery import PatchGallery
 from yolo_patch_forge.web.photoreal_catalog import CocoPhoto, PhotorealCatalog, StockPhoto
 from yolo_patch_forge.web.schemas import (
     Box,
-    FrozenPatch,
-    FrozenPatchRef,
+    GalleryPatch,
+    GalleryPatchRef,
     ModelResult,
     Objective,
     PersonBox,
@@ -50,8 +51,8 @@ class PatchSpec:
     path: Path
     bench: PhotorealBenchConfig
     physical_side_cm: float
-    frozen: FrozenPatch | None
-    notes: tuple[str, ...] = ()
+    gallery: GalleryPatch | None
+    target_class: str = "person"
 
 
 @dataclass(frozen=True)
@@ -129,15 +130,20 @@ def fni_verdict(clean_conf: float, patched_conf: float) -> Verdict:
     return Verdict(kind="conf_drop", text=f"Confidence drop {drop:.2f}", success=False)
 
 
-def fpi_verdict(patched_conf: float) -> Verdict:
+def _display(class_name: str) -> str:
+    return class_name.replace("_", " ")
+
+
+def fpi_verdict(patched_conf: float, target_class: str = "person") -> Verdict:
+    target = _display(target_class)
     if patched_conf > 0.0:
         return Verdict(
-            kind="fake_person",
-            text=f"Fake person detected at conf {patched_conf:.2f}",
+            kind="fake_target",
+            text=f"Fake {target} detected at conf {patched_conf:.2f}",
             success=True,
         )
 
-    return Verdict(kind="no_fake_person", text="No fake person detected", success=False)
+    return Verdict(kind="no_fake_target", text=f"No fake {target} detected", success=False)
 
 
 def people_in_crop(
@@ -200,7 +206,7 @@ def score_model(
             raise ValueError("an FPI scene needs the box where the banner was placed")
         clean_conf = _on_cloth_person_conf(list(clean), scene.patch_box, bench)
         patched_conf = _on_cloth_person_conf(list(patched), scene.patch_box, bench)
-        verdict = fpi_verdict(patched_conf)
+        verdict = fpi_verdict(patched_conf, patch.target_class)
 
     return ModelResult(
         model=model,
@@ -213,9 +219,10 @@ def score_model(
     )
 
 
-def _fpi_clean_notes(results: list[ModelResult]) -> list[str]:
+def _fpi_clean_notes(results: list[ModelResult], target_class: str) -> list[str]:
     return [
-        f"{result.model} already sees a person at the banner spot on the clean photo "
+        f"{result.model} already sees a {_display(target_class)} at the banner spot on the "
+        f"clean photo "
         f"(conf {result.clean_conf:.2f}), so its patched score is not all the patch's doing."
         for result in results
         if result.clean_conf > 0.0
@@ -228,12 +235,14 @@ class TesterEngine:
     def __init__(
         self,
         catalog: PhotorealCatalog,
+        gallery: PatchGallery,
         store: UploadStore,
         backend: TesterBackend,
         render_budget_seconds: float,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.catalog = catalog
+        self.gallery = gallery
         self.store = store
         self.backend = backend
         self.render_budget_seconds = render_budget_seconds
@@ -253,17 +262,19 @@ class TesterEngine:
             upload_id=entry.upload_id, role=role, width=entry.width, height=entry.height
         )
 
-    def resolve_patch(self, ref: FrozenPatchRef | UploadedPatchRef) -> PatchSpec:
-        if isinstance(ref, FrozenPatchRef):
-            files = self.catalog.patch(ref.id)
+    def resolve_patch(self, ref: GalleryPatchRef | UploadedPatchRef) -> PatchSpec:
+        if isinstance(ref, GalleryPatchRef):
+            files = self.gallery.patch(ref.id)
             return PatchSpec(
-                objective=files.entry.objective,
-                label=files.entry.id,
-                path=files.patch_path,
+                objective=files.entry.render_objective,
+                label=files.entry.name,
+                path=files.path,
                 bench=files.bench,
                 physical_side_cm=files.entry.physical_side_cm,
-                frozen=files.entry,
-                notes=files.notes,
+                gallery=files.entry,
+                target_class=files.entry.target_class
+                if files.bench.objective == "fpi"
+                else "person",
             )
 
         entry = self.store.get(ref.upload_id, "patch")
@@ -276,7 +287,7 @@ class TesterEngine:
             path=self.store.image_path(entry),
             bench=bench,
             physical_side_cm=side,
-            frozen=None,
+            gallery=None,
         )
 
     def resolve_photo(self, request: TesterRenderRequest, objective: Objective) -> PhotoSpec:
@@ -306,7 +317,7 @@ class TesterEngine:
         patch = self.resolve_patch(request.patch)
         photo = self.resolve_photo(request, patch.objective)
         device = self.backend.pick_device()
-        notes: list[str] = list(patch.notes)
+        notes: list[str] = list(patch.gallery.caveats) if patch.gallery else []
         try:
             scene, results = self._render_on(patch, photo, device)
         except torch.OutOfMemoryError:
@@ -318,13 +329,15 @@ class TesterEngine:
             scene, results = self._render_on(patch, photo, device)
 
         if patch.objective == "fpi":
-            notes.extend(_fpi_clean_notes(results))
-        if patch.frozen is not None and not patch.frozen.sha256_matches:
+            notes.extend(_fpi_clean_notes(results, patch.target_class))
+        frozen = patch.gallery.frozen if patch.gallery else None
+        if frozen is not None and not frozen.sha256_matches:
             notes.append("patch_raw.png no longer matches the sha256 recorded in frozen.json.")
         x0, y0, x1, y1 = scene.valid_rect
 
         return TesterRenderResponse(
             objective=patch.objective,
+            target_class=patch.target_class,
             patch_label=patch.label,
             photo_label=photo.label if isinstance(photo, UploadedPhoto) else photo.entry.label,
             width=x1 - x0,
@@ -338,7 +351,7 @@ class TesterEngine:
             target_box=_crop_box(scene.target_box, scene.valid_rect),
             patch_box=_crop_box(scene.patch_box, scene.valid_rect),
             models=results,
-            frozen=patch.frozen,
+            patch=patch.gallery,
             notes=[*scene.notes, *notes],
         )
 

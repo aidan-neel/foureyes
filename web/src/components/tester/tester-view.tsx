@@ -4,7 +4,7 @@ import { useState } from "react";
 import { renderTest } from "../../api/client";
 import type { Catalog, GallerySplit, Objective, RenderResponse } from "../../api/photoreal-schema";
 import { errorMessage } from "../../hooks/use-resource";
-import { PatchPicker } from "./patch-picker";
+import { PatchPanel } from "./patch-panel";
 import { PhotoPicker } from "./photo-picker";
 import { ResultView } from "./result-view";
 import {
@@ -130,12 +130,12 @@ export function TesterView({ catalog }: { readonly catalog: Catalog }) {
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(300px,340px)_minmax(0,1fr)] lg:gap-8">
+    <div className="grid gap-6 lg:grid-cols-[minmax(320px,360px)_minmax(0,1fr)] lg:gap-8">
       <aside
         aria-label="Test setup"
         className="flex min-w-0 flex-col gap-5 lg:sticky lg:top-20 lg:self-start"
       >
-        <PatchPicker
+        <PatchPanel
           patches={catalog.patches}
           heldOut={catalog.held_out_model}
           choice={selection.patch}
