@@ -386,6 +386,8 @@ def _fpi_photo(fg_occluder_mask: torch.Tensor | None = None) -> PreparedFpiPhoto
 def _fpi_cfg(side_cm: float) -> CompositeConfig:
     return CompositeConfig(
         deterministic=True,
+        media="cloth",
+        fpi_mode="cloth_v2",
         match_blur=False,
         match_noise=False,
         jpeg_prob=0.0,

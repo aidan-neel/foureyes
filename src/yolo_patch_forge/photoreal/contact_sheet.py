@@ -327,8 +327,12 @@ def _save_native_closeup(
         assert isinstance(record, FniPhotoRecord)
         photo = _native_fni_photo(record, coco_dir, comp_cfg)
         with torch.no_grad():
-            patched, _ = composite_fni_batch(patch, [photo], [drape], printer, comp_cfg)
-        box = _mask_box(photo.quad_mask, native)
+            patched, eff_alpha = composite_fni_batch(patch, [photo], [drape], printer, comp_cfg)
+        quad_box = _mask_box(photo.quad_mask, native)
+        alpha_box = _mask_box(eff_alpha[0], native)
+        quad_area = (quad_box[2] - quad_box[0]) * (quad_box[3] - quad_box[1])
+        alpha_area = (alpha_box[2] - alpha_box[0]) * (alpha_box[3] - alpha_box[1])
+        box = alpha_box if alpha_area > quad_area else quad_box
         valid_rect = _valid_rect(record.width, record.height, native)
     else:
         assert isinstance(record, FpiPhotoRecord)
@@ -372,7 +376,11 @@ def render_photoreal_contact_sheet(
         raise ValueError("num_closeups must be non-negative")
 
     patch = patch_srgb.to(device=device, dtype=torch.float32)
-    side_cm = cfg.composite.fpi_physical_side_cm if cfg.objective == "fpi" else 34.0
+    side_cm = (
+        cfg.composite.fpi_physical_side_cm
+        if cfg.objective == "fpi"
+        else cfg.composite.fni_physical_side_cm
+    )
     printer = PrinterConfig(
         profile="epson_enhanced_matte", physical_width_cm=side_cm, physical_height_cm=side_cm)
     detector_map = detectors or {}

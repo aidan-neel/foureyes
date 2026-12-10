@@ -1,0 +1,276 @@
+"""Shared differentiable paper-poster geometry, relighting, and warping."""
+
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING
+
+import numpy as np
+import torch
+
+from yolo_patch_forge.photoreal import compositor_fx as fx
+from yolo_patch_forge.photoreal import photo_analysis as pa
+from yolo_patch_forge.photoreal.config import DEFAULT_POSTER_SIDE_CM, CompositeConfig
+from yolo_patch_forge.sim3d.isp import luminance
+
+if TYPE_CHECKING:
+    from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto
+
+BoxXYXY = tuple[float, float, float, float]
+PosterGeometry = tuple[float, float, float, float, float]
+
+
+def _uniform(lo: float, hi: float, rng: torch.Generator | None, device: torch.device) -> float:
+    return float(fx.sample_uniform((), lo, hi, rng, device).item())
+
+
+def _rotation_matrix(yaw_deg: float, pitch_deg: float, roll_deg: float) -> np.ndarray:
+    cy, sy = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    cp, sp = math.cos(math.radians(pitch_deg)), math.sin(math.radians(pitch_deg))
+    cr, sr = math.cos(math.radians(roll_deg)), math.sin(math.radians(roll_deg))
+    ry = np.array(((cy, 0.0, sy), (0.0, 1.0, 0.0), (-sy, 0.0, cy)), np.float32)
+    rx = np.array(((1.0, 0.0, 0.0), (0.0, cp, -sp), (0.0, sp, cp)), np.float32)
+    rz = np.array(((cr, -sr, 0.0), (sr, cr, 0.0), (0.0, 0.0, 1.0)), np.float32)
+
+    return (rz @ rx @ ry).astype(np.float32)
+
+
+def _project_poster_quad(
+    center_x: float,
+    center_y: float,
+    side_px: float,
+    img_hw: tuple[int, int],
+    focal_px: float,
+    yaw_pitch_roll: tuple[float, float, float],
+) -> tuple[np.ndarray, np.ndarray]:
+    img_h, img_w = img_hw
+    rot = _rotation_matrix(*yaw_pitch_roll)
+    half = 0.5 * side_px
+    corners = np.array(
+        ((-half, -half, 0.0), (half, -half, 0.0), (half, half, 0.0), (-half, half, 0.0)),
+        dtype=np.float32,
+    )
+    camera = corners @ rot.T + np.array(
+        (center_x - 0.5 * img_w, center_y - 0.5 * img_h, focal_px), np.float32
+    )
+    z = np.maximum(camera[:, 2:3], 8.0)
+    quad = np.concatenate(
+        (
+            focal_px * camera[:, 0:1] / z + 0.5 * img_w,
+            focal_px * camera[:, 1:2] / z + 0.5 * img_h,
+        ),
+        axis=1,
+    )
+
+    return quad.astype(np.float32), rot
+
+
+def _keypoints(photo: PreparedFniPhoto) -> np.ndarray | None:
+    if photo.keypoints_lb is None:
+        return None
+
+    return np.asarray(photo.keypoints_lb, dtype=np.float32).reshape(17, 3)
+
+
+def _shoulder_and_head(photo: PreparedFniPhoto) -> tuple[float, float, float, float]:
+    x1, y1, x2, y2 = photo.gt_person_box
+    box_w, box_h = max(x2 - x1, 8.0), max(y2 - y1, 8.0)
+    kp = _keypoints(photo)
+    ls_i, rs_i = pa.KP_LEFT_SHOULDER, pa.KP_RIGHT_SHOULDER
+    if kp is not None and min(kp[ls_i, 2], kp[rs_i, 2]) > 0.0:
+        ls, rs = kp[ls_i, :2], kp[rs_i, :2]
+        span = max(float(np.hypot(ls[0] - rs[0], ls[1] - rs[1])), 4.0)
+        center_x = 0.5 * float(ls[0] + rs[0])
+        shoulder_y = 0.5 * float(ls[1] + rs[1])
+    else:
+        span = max(0.48 * box_w, 0.16 * box_h, 4.0)
+        center_x = 0.5 * (x1 + x2)
+        shoulder_y = y1 + 0.19 * box_h
+
+    head_indices = (0, 1, 2, 3, 4)
+    head_y = y1 + 0.09 * box_h
+    if kp is not None:
+        visible = [float(kp[i, 1]) for i in head_indices if kp[i, 2] > 0.0]
+        if visible:
+            head_y = min(visible)
+
+    return span, center_x, shoulder_y, head_y
+
+
+def compute_handheld_poster_quad(
+    photo: PreparedFniPhoto,
+    img_h: int,
+    img_w: int,
+    *,
+    side_cm: float = DEFAULT_POSTER_SIDE_CM,
+    bow_cm: float = 1.8,
+    tilt_deg: float = 8.0,
+    cfg: CompositeConfig | None = None,
+    rng: torch.Generator | None = None,
+) -> tuple[np.ndarray, dict[str, float]]:
+    """Compute a physically scaled poster quad starting just below the person's chin."""
+    span, center_x, shoulder_y, head_y = _shoulder_and_head(photo)
+    top_y = float(np.clip(max(shoulder_y + 0.04 * span, head_y + 0.42 * span), 0.0, img_h - 8.0))
+    focal_px = 0.85 * float(max(img_h, img_w))
+    depth_side_px = focal_px * (side_cm / 100.0) / max(float(photo.torso_depth_m), 0.65)
+    shoulder_side_px = span * (side_cm / 42.0)
+    side_px = 0.58 * depth_side_px + 0.42 * shoulder_side_px
+    side_px = float(np.clip(side_px, 0.30 * min(img_h, img_w), 0.96 * img_w))
+    device = torch.device("cpu")
+    if cfg is None or cfg.deterministic:
+        local = np.random.default_rng((int(photo.image_id) * 2654435761) & 0xFFFFFFFF)
+        pose_scale = min(tilt_deg / 8.0, 1.0)
+        yaw = float(local.uniform(-2.5, 2.5)) * pose_scale
+        pitch = float(local.uniform(-1.8, 1.8)) * pose_scale
+        roll = float(local.uniform(-1.3, 1.3)) * pose_scale
+        bow_x, bow_y, dx, dy = bow_cm, 0.34 * bow_cm, 0.0, 0.0
+    else:
+        side_px *= _uniform(0.86, 1.14, rng, device)
+        side_px = float(np.clip(side_px, 0.28 * min(img_h, img_w), 0.98 * img_w))
+        yaw = _uniform(-tilt_deg, tilt_deg, rng, device)
+        pitch = _uniform(-0.75 * tilt_deg, 0.75 * tilt_deg, rng, device)
+        roll = _uniform(-0.60 * tilt_deg, 0.60 * tilt_deg, rng, device)
+        bow_x = _uniform(0.45, 2.50, rng, device) if bow_cm > 0.0 else 0.0
+        bow_y = _uniform(0.15, 0.90, rng, device) if bow_cm > 0.0 else 0.0
+        dx = _uniform(-0.04, 0.04, rng, device) * side_px
+        dy = _uniform(0.00, 0.04, rng, device) * side_px
+
+    center_y = top_y + 0.5 * side_px + dy
+    quad, _ = _project_poster_quad(
+        center_x + dx,
+        center_y,
+        side_px,
+        (img_h, img_w),
+        focal_px,
+        (yaw, pitch, roll),
+    )
+    top_lift = top_y - float(min(quad[0, 1], quad[1, 1]))
+    if top_lift > 0.0:
+        quad[:, 1] += top_lift
+    meta = {
+        "side_cm": side_cm,
+        "side_px": side_px,
+        "top_y": top_y,
+        "yaw": yaw,
+        "pitch": pitch,
+        "roll": roll,
+        "bow_x": bow_x,
+        "bow_y": bow_y,
+    }
+
+    return quad, meta
+
+
+def _paper_height_and_normals(
+    u: torch.Tensor, v: torch.Tensor, geom: PosterGeometry, rot: np.ndarray
+) -> tuple[torch.Tensor, torch.Tensor]:
+    side_cm, bow_x_cm, bow_y_cm, curl_cm, phase = geom
+    inv_side = 1.0 / max(side_cm, 10.0)
+    mu, mv = 2.0 * u - 1.0, 2.0 * v - 1.0
+    bx, by, curl = bow_x_cm * inv_side, bow_y_cm * inv_side, curl_cm * inv_side
+    wave_amp = 0.28 * inv_side
+    a_u = 2.4 * math.pi * u + phase
+    a_v = 1.6 * math.pi * v + 0.7 * phase
+    a_cross = 1.4 * math.pi * u - 1.9 * math.pi * v + 1.3 * phase
+    edge_x, edge_y = mu * mu, mv * mv
+    z = bx * (1.0 - edge_x) + by * (1.0 - edge_y)
+    z = z + wave_amp * (0.62 * torch.sin(a_u) * torch.cos(a_v) + 0.38 * torch.sin(a_cross))
+    z = z + curl * (0.60 * (1.0 - edge_x) * mv**4 + 0.40 * (1.0 - edge_y) * mu**4)
+    dz_du = -4.0 * bx * mu
+    dz_du += wave_amp * (
+        1.488 * math.pi * torch.cos(a_u) * torch.cos(a_v) + 0.532 * math.pi * torch.cos(a_cross)
+    )
+    dz_du += curl * (-2.4 * mu * mv**4 + 3.2 * (1.0 - edge_y) * mu**3)
+    dz_dv = -4.0 * by * mv
+    dz_dv += wave_amp * (
+        -0.992 * math.pi * torch.sin(a_u) * torch.sin(a_v) - 0.722 * math.pi * torch.cos(a_cross)
+    )
+    dz_dv += curl * (4.8 * (1.0 - edge_x) * mv**3 - 1.6 * mv * mu**4)
+    normal = torch.stack((-dz_du, -dz_dv, torch.ones_like(dz_du)), dim=-1)
+    normal = normal / torch.linalg.norm(normal, dim=-1, keepdim=True).clamp_min(1e-6)
+    rotated = torch.matmul(normal, torch.from_numpy(rot).to(normal.device, normal.dtype).T)
+    rotated = rotated / torch.linalg.norm(rotated, dim=-1, keepdim=True).clamp_min(1e-6)
+
+    return z, rotated.permute(0, 3, 1, 2)
+
+
+def _eval_sh_irradiance(normals: torch.Tensor, sh_coeffs: torch.Tensor) -> torch.Tensor:
+    x, y, z = normals.permute(0, 2, 3, 1).unbind(-1)
+    basis = torch.stack(
+        (
+            torch.full_like(x, 0.282095),
+            0.488603 * y,
+            0.488603 * z,
+            0.488603 * x,
+            1.092548 * x * y,
+            1.092548 * y * z,
+            0.315392 * (3.0 * z * z - 1.0),
+            1.092548 * x * z,
+            0.546274 * (x * x - y * y),
+        ),
+        dim=-1,
+    )
+
+    return torch.clamp(basis @ sh_coeffs.to(normals.device, normals.dtype), min=0.02).permute(
+        0, 3, 1, 2
+    )
+
+
+def _poster_irradiance(
+    normals: torch.Tensor,
+    lighting: pa.PhotoLightingStats,
+    light_rgb: torch.Tensor,
+    exposure: float,
+    sh_coeffs: torch.Tensor | None,
+) -> torch.Tensor:
+    if sh_coeffs is not None:
+        front = normals.new_tensor((0.0, 0.0, 1.0)).view(1, 3, 1, 1)
+        reference = _eval_sh_irradiance(front, sh_coeffs)
+        relative = _eval_sh_irradiance(normals, sh_coeffs) / luminance(reference).clamp_min(0.05)
+        return ((0.72 * relative + 0.28 * luminance(relative)) * light_rgb * exposure).clamp(
+            0.04, 2.2
+        )
+
+    lx, ly = lighting.light_dir_xy
+    norm = math.sqrt(lx * lx + ly * ly + 0.72 * 0.72)
+    light_vec = normals.new_tensor((lx / norm, ly / norm, 0.72 / norm)).view(1, 3, 1, 1)
+    ndotl = ((normals * light_vec).sum(dim=1, keepdim=True) / (0.72 / norm)).clamp(0.42, 1.32)
+
+    return (ndotl * light_rgb * exposure).clamp(0.04, 2.2)
+
+
+def _render_poster(
+    reflectance: torch.Tensor,
+    quad: np.ndarray,
+    img_hw: tuple[int, int],
+    geom: PosterGeometry,
+    rot: np.ndarray,
+    lighting: pa.PhotoLightingStats,
+    light_rgb: torch.Tensor,
+    exposure: float,
+    sh_coeffs: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    img_h, img_w = img_hw
+    grid_np, inside_np = pa.compute_homography_grid(quad, img_h, img_w)
+    device = reflectance.device
+    grid = torch.from_numpy(grid_np).to(device=device, dtype=torch.float32).unsqueeze(0)
+    inside = torch.from_numpy(inside_np.astype(np.float32)).to(device).view(1, 1, img_h, img_w)
+    u, v = (grid * 0.5 + 0.5).clamp(0.0, 1.0).unbind(-1)
+    height, normals = _paper_height_and_normals(u, v, geom, rot)
+    rho = fx.sample_reflectance_sharp(reflectance, grid.clamp(-1.0, 1.0), inside)
+    tooth = 1.0 + 0.010 * (
+        torch.sin(2.0 * math.pi * (37.0 * u + 19.0 * v))
+        * torch.cos(2.0 * math.pi * (23.0 * u - 41.0 * v))
+    ).unsqueeze(1)
+    irradiance = _poster_irradiance(normals, lighting, light_rgb, exposure, sh_coeffs)
+    sheen = 0.045 * (1.0 - normals[:, 2:3].clamp(0.0, 1.0)).pow(1.5) * luminance(irradiance)
+    floor = float(lighting.black_floor)
+    rendered = (rho * tooth * irradiance + sheen) * (1.0 - floor) + floor
+
+    return rendered.clamp(0.0, 1.0), inside, (height * geom[0]).clamp_min(0.0).unsqueeze(1)
+
+
+def _real_arm_overlay(photo: PreparedFniPhoto, device: torch.device) -> torch.Tensor:
+    arm = photo.arm_mask if photo.arm_mask is not None else photo.limb_mask
+
+    return arm.to(device=device, dtype=torch.float32).unsqueeze(0).clamp(0.0, 1.0)

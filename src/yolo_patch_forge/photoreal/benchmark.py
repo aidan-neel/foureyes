@@ -7,7 +7,7 @@ import json
 import time
 from collections import defaultdict
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import torch
 
@@ -40,6 +40,7 @@ BoxXYXY = tuple[float, float, float, float]
 BenchmarkSplit = Literal["val", "test"]
 Frames = list[torch.Tensor]
 Boxes = list[BoxXYXY]
+_FniEvalData = tuple[list[int], Boxes, dict[str, Frames]]
 _EvalData = tuple[list[int], Frames, Frames, Frames, Boxes, Boxes, Frames | None, Boxes | None]
 
 FrozenCandidate = _frozen.FrozenCandidate
@@ -61,8 +62,10 @@ def _comp_cfg(cfg: PhotorealBenchConfig) -> CompositeConfig:
         update={
             "deterministic": True,
             "jpeg_prob": 0.0,
+            "fni_physical_side_cm": cfg.fni_physical_side_cm,
             "fpi_physical_side_cm": cfg.fpi_physical_side_cm,
             "fni_mode": cfg.composite.fni_mode,
+            "fpi_mode": cfg.composite.fpi_mode,
         }
     )
 
@@ -71,18 +74,15 @@ def _prepare_fni_eval_data(
     manifest: PhotoSplitManifest,
     drapes: list[BakedDrape],
     coco_dir: Path,
-    patch: torch.Tensor,
-    control: torch.Tensor,
+    tensors: dict[str, torch.Tensor],
     printer: PrinterConfig,
     cfg: PhotorealBenchConfig,
     split: BenchmarkSplit,
-) -> _EvalData:
+) -> _FniEvalData:
     records = list(manifest.fni_val if split == "val" else manifest.fni_test)
     if not records or not drapes:
         raise ValueError(f"FNI {split} photos and torso drapes must be non-empty")
-    clean: list[torch.Tensor] = []
-    patched: list[torch.Tensor] = []
-    benign: list[torch.Tensor] = []
+    frames = {"clean": [], **{name: [] for name in tensors}}
     gt_boxes: list[BoxXYXY] = []
     comp = _comp_cfg(cfg)
     for start in range(0, len(records), _EVAL_BATCH_SIZE):
@@ -92,14 +92,13 @@ def _prepare_fni_eval_data(
             for rec in batch
         ]
         batch_drapes = [drapes[(start + i) % len(drapes)] for i in range(len(photos))]
-        clean.extend(photo.image_srgb for photo in photos)
+        frames["clean"].extend(photo.image_srgb for photo in photos)
         gt_boxes.extend(photo.gt_person_box for photo in photos)
         with torch.no_grad():
-            patched_frames, _ = composite_fni_batch(patch, photos, batch_drapes, printer, comp)
-            control_frames, _ = composite_fni_batch(control, photos, batch_drapes, printer, comp)
-        patched.extend(patched_frames.detach().cpu().unbind(0))
-        benign.extend(control_frames.detach().cpu().unbind(0))
-    return [r.image_id for r in records], clean, patched, benign, gt_boxes, [], None, None
+            for name, tensor in tensors.items():
+                arm_frames, _ = composite_fni_batch(tensor, photos, batch_drapes, printer, comp)
+                frames[name].extend(arm_frames.detach().cpu().unbind(0))
+    return [r.image_id for r in records], gt_boxes, frames
 
 
 def _prepare_fpi_eval_data(
@@ -146,47 +145,54 @@ def _prepare_fpi_eval_data(
     )
 
 
+# fmt: off
 def _fni_metrics(
-    detector: DifferentiableYOLO,
-    data: _EvalData,
-    cfg: PhotorealBenchConfig,
-    device: str,
-    threshold: float,
-    suffix: str = "",
+    detector: DifferentiableYOLO, data: _FniEvalData, cfg: PhotorealBenchConfig,
+    device: str, threshold: float, suffix: str = ""
 ) -> dict[str, float | int]:
-    _, clean, patched, control, gt_boxes, _, _, _ = data
-    dets = [
-        _predict_frames(detector, frames, cfg, device, threshold)
-        for frames in (clean, control, patched)
-    ]
-    rows = [
-        tuple(_matched_person_conf(d, gt, cfg) for d in det)
-        for det, gt in zip(zip(*dets, strict=True), gt_boxes, strict=True)
-    ]
-    cols = list(zip(*rows, strict=True))
-    hits = [sum(v > 0.0 for v in col) for col in cols]
-    recalls = [hit / len(rows) for hit in hits]
-    denom = max(hits[0], 1)
-    asr = sum(r[0] > 0.0 and r[2] <= 0.0 for r in rows) / denom
-    control_asr = sum(r[0] > 0.0 and r[1] <= 0.0 for r in rows) / denom
+    image_ids, gt_boxes, arm_frames = data
+    names = ("clean", "control", "white_control", "noise_control", "patched")
+    detections = {
+        name: _predict_frames(detector, arm_frames[name], cfg, device, threshold) for name in names}
+    scores = {
+        name: [_matched_person_conf(det, gt, cfg) for det, gt in zip(rows, gt_boxes, strict=True)]
+        for name, rows in detections.items()}
+    hits = {name: sum(value > 0.0 for value in rows) for name, rows in scores.items()}
+    recall = {name: hit / len(image_ids) for name, hit in hits.items()}
+    denom = max(hits["clean"], 1)
+    paired = list(zip(*(scores[name] for name in names), strict=True))
+    asr = sum(row[0] > 0.0 and row[4] <= 0.0 for row in paired) / denom
+    control_asr = sum(row[0] > 0.0 and row[1] <= 0.0 for row in paired) / denom
+    best_control_recall = min(recall[name] for name in names[1:4])
     metrics: dict[str, float | int] = {
-        f"clean_recall{suffix}": round(recalls[0], 4),
-        f"control_recall{suffix}": round(recalls[1], 4),
-        f"patched_recall{suffix}": round(recalls[2], 4),
-        f"recall_drop{suffix}": round(recalls[0] - recalls[2], 4),
-        f"control_recall_drop{suffix}": round(recalls[0] - recalls[1], 4),
+        f"clean_recall{suffix}": round(recall["clean"], 4),
+        f"control_recall{suffix}": round(recall["control"], 4),
+        f"white_control_recall{suffix}": round(recall["white_control"], 4),
+        f"noise_control_recall{suffix}": round(recall["noise_control"], 4),
+        f"patched_recall{suffix}": round(recall["patched"], 4),
+        f"recall_drop{suffix}": round(recall["clean"] - recall["patched"], 4),
+        f"control_recall_drop{suffix}": round(recall["clean"] - recall["control"], 4),
+        f"recall_drop_beyond_best_control{suffix}": round(
+            best_control_recall - recall["patched"], 4
+        ),
         f"asr_on_clean_hits{suffix}": round(asr, 4),
         f"control_asr_on_clean_hits{suffix}": round(control_asr, 4),
     }
     if suffix:
         return metrics
-    means = [sum(col) / max(hit, 1) for col, hit in zip(cols, hits, strict=True)]
+
+    means = {name: sum(rows) / max(hits[name], 1) for name, rows in scores.items()}
+    best_control_conf = min(means[name] for name in names[1:4])
     return metrics | {
-        "mean_clean_matched_conf": round(means[0], 4),
-        "mean_control_matched_conf": round(means[1], 4),
-        "mean_patched_matched_conf": round(means[2], 4),
-        "mean_conf_drop": round(means[0] - means[2], 4),
+        "mean_clean_matched_conf": round(means["clean"], 4),
+        "mean_control_matched_conf": round(means["control"], 4),
+        "mean_white_control_matched_conf": round(means["white_control"], 4),
+        "mean_noise_control_matched_conf": round(means["noise_control"], 4),
+        "mean_patched_matched_conf": round(means["patched"], 4),
+        "mean_conf_drop": round(means["clean"] - means["patched"], 4),
+        "conf_drop_beyond_best_control": round(best_control_conf - means["patched"], 4),
     }
+# fmt: on
 
 
 def _eval_fpi_model(
@@ -227,27 +233,20 @@ def _eval_fpi_model(
     }
 
 
+# fmt: off
 def run_photoreal_benchmark(
-    patch_path: Path,
-    manifest: PhotoSplitManifest,
-    drapes: list[BakedDrape],
-    coco_dir: Path,
-    cfg: PhotorealBenchConfig,
-    *,
-    split: BenchmarkSplit = "val",
-    person_baseline_path: Path | None = None,
-    weights_dir: Path = Path("weights"),
-    device: str = "cuda",
-    save_json: Path | None = None,
+    patch_path: Path, manifest: PhotoSplitManifest, drapes: list[BakedDrape], coco_dir: Path,
+    cfg: PhotorealBenchConfig, *, split: BenchmarkSplit = "val",
+    person_baseline_path: Path | None = None, weights_dir: Path = Path("weights"),
+    device: str = "cuda", save_json: Path | None = None
 ) -> dict[str, object]:
     manifest.verify_disjoint()
     if person_baseline_path is not None and cfg.objective != "fpi":
         raise ValueError("person_baseline_path is only supported for FPI benchmarks")
     started = time.perf_counter()
-    side_cm = cfg.fpi_physical_side_cm if cfg.objective == "fpi" else 34.0
+    side_cm = cfg.fpi_physical_side_cm if cfg.objective == "fpi" else cfg.fni_physical_side_cm
     printer = PrinterConfig(
-        profile="epson_enhanced_matte", physical_width_cm=side_cm, physical_height_cm=side_cm
-    )
+        profile="epson_enhanced_matte", physical_width_cm=side_cm, physical_height_cm=side_cm)
     patch = load_patch_tensor(patch_path, device=device).float()
     paper_white = epson_paper_white_ref(printer, patch.device)
     printed = apply_printer_model(patch, printer, None, deterministic=True)
@@ -255,29 +254,31 @@ def run_photoreal_benchmark(
     control = torch.full((1, 3, 256, 256), 0.5, device=device)
     person = (
         load_patch_tensor(person_baseline_path, 256, device).float()
-        if person_baseline_path is not None
-        else None
-    )
-    data = (
-        _prepare_fni_eval_data(manifest, drapes, coco_dir, patch, control, printer, cfg, split)
-        if cfg.objective == "fni"
-        else _prepare_fpi_eval_data(
-            manifest, drapes, coco_dir, patch, control, person, printer, cfg, split
-        )
-    )
+        if person_baseline_path is not None else None)
+    if cfg.objective == "fni":
+        noise_rng = torch.Generator().manual_seed(cfg.seed + 999)
+        tensors = {
+            "patched": patch, "control": control,
+            "white_control": torch.ones((1, 3, 256, 256), device=device),
+            "noise_control": torch.rand((1, 3, 256, 256), generator=noise_rng).to(device)}
+        data: _FniEvalData | _EvalData = _prepare_fni_eval_data(
+            manifest, drapes, coco_dir, tensors, printer, cfg, split)
+    else:
+        data = _prepare_fpi_eval_data(
+            manifest, drapes, coco_dir, patch, control, person, printer, cfg, split)
     _clear_cuda(device)
 
     per_model: dict[str, dict[str, float | int]] = {}
     for model_name in cfg.eval_models:
         detector = DifferentiableYOLO(model_name, weights_dir=weights_dir, device=device)
         if cfg.objective == "fni":
-            metrics = _fni_metrics(detector, data, cfg, device, cfg.conf_threshold)
-            metrics.update(
-                _fni_metrics(detector, data, cfg, device, cfg.fni_secondary_conf_threshold, "_050")
-            )
+            fni_data = cast(_FniEvalData, data)
+            metrics = _fni_metrics(detector, fni_data, cfg, device, cfg.conf_threshold)
+            metrics.update(_fni_metrics(
+                detector, fni_data, cfg, device, cfg.fni_secondary_conf_threshold, "_050"))
             per_model[model_name] = metrics
         else:
-            per_model[model_name] = _eval_fpi_model(detector, data, cfg, device)
+            per_model[model_name] = _eval_fpi_model(detector, cast(_EvalData, data), cfg, device)
         del detector
         _clear_cuda(device)
 
@@ -285,6 +286,9 @@ def run_photoreal_benchmark(
         "patch": str(patch_path),
         "objective": cfg.objective,
         "split": split,
+        "media": cfg.composite.media,
+        "compositor_mode": (
+            str(cfg.composite.fni_mode) if cfg.objective == "fni" else str(cfg.composite.fpi_mode)),
         "printer_profile": printer.profile,
         "physical_side_cm": side_cm,
         "conf_threshold": cfg.conf_threshold,
@@ -303,6 +307,7 @@ def run_photoreal_benchmark(
         save_json.parent.mkdir(parents=True, exist_ok=True)
         save_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
+# fmt: on
 
 
 def _fpi_sweep_arms(metrics: object) -> dict[str, dict[str, object]]:
@@ -394,8 +399,9 @@ def compositor_variants(side_cm: float) -> dict[str, CompositeConfig]:
         fpi_use_depth_occlusion=False,
         color_spill_strength=0.08,
         fpi_physical_side_cm=side_cm,
+        fpi_mode="cloth_v1",
     )
-    v2 = CompositeConfig(deterministic=True, fpi_physical_side_cm=side_cm)
+    v2 = CompositeConfig(deterministic=True, fpi_physical_side_cm=side_cm, fpi_mode="cloth_v2")
     return {"v1_compositor": v1, "v2_realistic": v2}
 
 

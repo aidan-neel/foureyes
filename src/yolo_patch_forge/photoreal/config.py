@@ -23,8 +23,6 @@ DEFAULT_TRAIN_MODELS: tuple[str, ...] = (
     "yolov8n.pt",
     "yolo11s.pt",
     "yolov8s.pt",
-    "yolov8m.pt",
-    "yolo11l.pt",
 )
 DEFAULT_EVAL_MODELS: tuple[str, ...] = ("yolo11n.pt", "yolov8n.pt", "yolo11m.pt")
 
@@ -88,6 +86,12 @@ class PhotoSplitConfig(BaseModel):
     seed: int = 202612
 
 
+DEFAULT_POSTER_SIDE_CM = 101.6
+MediaKind = Literal["paper", "cloth"]
+FniMode = Literal["poster_handheld", "v5", "v4", "v1"]
+FpiMode = Literal["poster_wall", "cloth_v2", "cloth_v1"]
+
+
 class CompositeConfig(BaseModel):
     """Differentiable photo-compositing and relighting parameters."""
 
@@ -111,7 +115,9 @@ class CompositeConfig(BaseModel):
     scale_jitter_range: tuple[float, float] = (0.90, 1.10)
     hflip_prob: float = Field(default=0.5, ge=0.0, le=1.0)
     deterministic: bool = False
-    fpi_physical_side_cm: float = Field(default=61.0, gt=5.0, le=200.0)
+    media: MediaKind = "paper"
+    fni_physical_side_cm: float = Field(default=DEFAULT_POSTER_SIDE_CM, gt=5.0, le=200.0)
+    fpi_physical_side_cm: float = Field(default=DEFAULT_POSTER_SIDE_CM, gt=5.0, le=200.0)
     fpi_size_range_cm: tuple[float, float] | None = None
     fni_width_frac: float = Field(default=1.12, gt=0.4, le=1.5)
     fni_height_aspect: float = Field(default=1.25, gt=0.6, le=1.7)
@@ -119,7 +125,11 @@ class CompositeConfig(BaseModel):
     fni_shading_contrast: float = Field(default=1.25, ge=0.5, le=2.5)
     fpi_render_hardware: bool = True
     fpi_use_depth_occlusion: bool = True
-    fni_mode: Literal["v1", "v4", "v5"] = "v5"
+    fni_mode: FniMode = "poster_handheld"
+    fpi_mode: FpiMode = "poster_wall"
+    poster_bow_cm: float = Field(default=1.8, ge=0.0, le=6.0)
+    poster_tilt_deg: float = Field(default=8.0, ge=0.0, le=25.0)
+    poster_mount_style: Literal["tape", "pins", "auto"] = "auto"
     fni_use_garment_parser: bool = True
     fni_use_depth_surface: bool = True
     fni_arc_length_strength: float = Field(default=1.0, ge=0.0, le=2.0)
@@ -138,7 +148,8 @@ class PhotorealTrainConfig(BaseModel):
 
     name: str = "photoreal_fni"
     objective: AttackObjective = "fni"
-    physical_side_cm: float = Field(default=34.0, gt=5.0, le=200.0)
+    media: MediaKind = "paper"
+    physical_side_cm: float = Field(default=DEFAULT_POSTER_SIDE_CM, gt=5.0, le=200.0)
     physical_width_cm: float | None = None
     physical_height_cm: float | None = None
     models: tuple[str, ...] = DEFAULT_TRAIN_MODELS
@@ -172,8 +183,10 @@ class PhotorealTrainConfig(BaseModel):
     topk_anchors: int = Field(default=32, ge=1)
     fni_margin: float = Field(default=0.05, ge=0.0, lt=0.9)
     fni_use_vanish_loss: bool = True
-    fni_vanish_hinge_thresh: float = Field(default=0.20, ge=0.0, lt=0.9)
-    fni_vanish_topk: int = Field(default=8, ge=1, le=64)
+    fni_use_pre_nms_vanish: bool = True
+    fni_vanish_hinge_thresh: float = Field(default=0.10, ge=0.0, lt=0.9)
+    fni_pre_nms_iou_thresh: float = Field(default=0.10, ge=0.0, lt=0.9)
+    fni_vanish_topk: int = Field(default=64, ge=1, le=256)
     fni_synthetic_arm_occlude_prob: float = Field(default=0.35, ge=0.0, le=0.8)
     fpi_size_range_cm: tuple[float, float] | None = None
     decoy_class_id: int | None = None
@@ -202,12 +215,14 @@ class PhotorealBenchConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     objective: AttackObjective = "fni"
+    media: MediaKind = "paper"
     eval_models: tuple[str, ...] = DEFAULT_EVAL_MODELS
     img_size: int = Field(default=640, ge=320, le=1024)
     conf_threshold: float = Field(default=0.25, gt=0.0, lt=1.0)
     fni_iou_threshold: float = Field(default=0.30, gt=0.0, lt=1.0)
     fni_secondary_conf_threshold: float = Field(default=0.50, gt=0.0, lt=1.0)
-    fpi_physical_side_cm: float = Field(default=61.0, gt=5.0, le=200.0)
+    fni_physical_side_cm: float = Field(default=DEFAULT_POSTER_SIDE_CM, gt=5.0, le=200.0)
+    fpi_physical_side_cm: float = Field(default=DEFAULT_POSTER_SIDE_CM, gt=5.0, le=200.0)
     fpi_box_grow: float = Field(default=0.10, ge=0.0, le=0.5)
     target_class_id: int = 0
     seed: int = 202612

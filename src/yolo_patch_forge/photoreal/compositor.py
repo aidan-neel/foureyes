@@ -26,6 +26,10 @@ from yolo_patch_forge.photoreal.compositor_fx import (
 )
 from yolo_patch_forge.photoreal.config import CompositeConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
+from yolo_patch_forge.photoreal.paper_poster import (
+    composite_fni_poster_batch,
+    composite_fpi_poster_batch,
+)
 from yolo_patch_forge.photoreal.photo_analysis import tensor_gaussian_blur
 from yolo_patch_forge.sim3d.isp import (
     apply_printer_model,
@@ -214,7 +218,10 @@ def composite_fni_batch(
     cfg: CompositeConfig,
     rng: torch.Generator | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Differentiably composite `(1, 3, R, R)` patch onto real people's shirts."""
+    """Differentiably composite `(1, 3, R, R)` patch onto real people's shirts or held posters."""
+    if cfg.fni_mode == "poster_handheld" and cfg.media == "paper":
+        return composite_fni_poster_batch(patch_srgb, photos, drapes, printer, cfg, rng)
+
     batch = len(photos)
     if batch == 0 or len(drapes) != batch:
         raise ValueError("photos and drapes must be non-empty and equal length")
@@ -297,7 +304,10 @@ def composite_fpi_batch(
     cfg: CompositeConfig,
     rng: torch.Generator | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, list[tuple[float, float, float, float]]]:
-    """Differentiably composite `(1, 3, R, R)` draped cloth onto person-free real photos."""
+    """Differentiably composite `(1, 3, R, R)` cloth or poster onto person-free real photos."""
+    if cfg.fpi_mode == "poster_wall" and cfg.media == "paper":
+        return composite_fpi_poster_batch(patch_srgb, photos, drapes, printer, cfg, rng)
+
     batch = len(photos)
     if batch == 0 or len(drapes) != batch:
         raise ValueError("photos and drapes must be non-empty and equal length")

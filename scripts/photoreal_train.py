@@ -13,6 +13,7 @@ from yolo_patch_forge.photoreal.coco_photos import (
     prepare_fpi_photo,
 )
 from yolo_patch_forge.photoreal.config import (
+    DEFAULT_POSTER_SIDE_CM,
     DEFAULT_TRAIN_MODELS,
     CompositeConfig,
     DrapeKind,
@@ -20,6 +21,7 @@ from yolo_patch_forge.photoreal.config import (
     PhotoSplitConfig,
 )
 from yolo_patch_forge.photoreal.drape_render import load_drape_bank
+from yolo_patch_forge.photoreal.eligibility import require_fni_handheld_eligible
 from yolo_patch_forge.photoreal.trainer import PreparedPhoto, train_photoreal_patch
 
 
@@ -36,9 +38,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--weights-dir", type=Path, default=None)
     parser.add_argument("--device", type=str, default=None)
 
-    parser.add_argument("--physical-side-cm", type=float, default=None)
+    parser.add_argument("--physical-side-cm", type=float, default=DEFAULT_POSTER_SIDE_CM)
     parser.add_argument("--physical-width-cm", type=float, default=None)
     parser.add_argument("--physical-height-cm", type=float, default=None)
+    parser.add_argument("--media", choices=("paper", "cloth"), default="paper")
     parser.add_argument("--target-class-id", type=int, default=0)
     parser.add_argument("--img-size", type=int, default=640)
     parser.add_argument("--patch-resolution", type=int, default=256)
@@ -66,10 +69,19 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lse-beta", type=float, default=8.0)
     parser.add_argument("--topk-anchors", type=int, default=32)
     parser.add_argument("--fni-margin", type=float, default=0.05)
-    parser.add_argument("--fni-vanish-hinge-thresh", type=float, default=0.20)
+    parser.add_argument("--fni-vanish-hinge-thresh", type=float, default=0.10)
+    parser.add_argument("--pre-nms-iou-thresh", type=float, default=0.10)
     parser.add_argument("--no-vanish-loss", action="store_true")
+    parser.add_argument("--no-pre-nms-vanish", action="store_true")
     parser.add_argument("--fni-arm-occlude-prob", type=float, default=0.35)
-    parser.add_argument("--fni-mode", choices=("v1", "v4", "v5"), default="v5")
+    parser.add_argument(
+        "--fni-mode", choices=("poster_handheld", "v5", "v4", "v1"), default="poster_handheld"
+    )
+    parser.add_argument(
+        "--fpi-mode", choices=("poster_wall", "cloth_v2", "cloth_v1"), default="poster_wall"
+    )
+    parser.add_argument("--poster-bow-cm", type=float, default=1.8)
+    parser.add_argument("--poster-tilt-deg", type=float, default=8.0)
     parser.add_argument("--fpi-size-min-cm", type=float, default=None)
     parser.add_argument("--fpi-size-max-cm", type=float, default=None)
     parser.add_argument("--decoy-class-id", type=int, default=None)
@@ -113,6 +125,9 @@ def _prepare_photos(args: argparse.Namespace) -> tuple[list[PreparedPhoto], list
     train: list[PreparedPhoto]
     val: list[PreparedPhoto]
     if args.objective == "fni":
+        if args.fni_mode == "poster_handheld":
+            require_fni_handheld_eligible(manifest.fni_train, "train")
+            require_fni_handheld_eligible(manifest.fni_val, "val")
         train = [
             prepare_fni_photo(
                 rec,
@@ -139,12 +154,8 @@ def _prepare_photos(args: argparse.Namespace) -> tuple[list[PreparedPhoto], list
 
 
 def _physical_size_cm(args: argparse.Namespace) -> tuple[float, float, float]:
-    if args.physical_side_cm is not None:
-        side = args.physical_side_cm
-        return side, side, side
-    width_default, height_default = (40.0, 50.0) if args.objective == "fni" else (61.0, 61.0)
-    width = args.physical_width_cm or width_default
-    height = args.physical_height_cm or height_default
+    width = args.physical_width_cm or args.physical_side_cm
+    height = args.physical_height_cm or args.physical_side_cm
     return max(width, height), width, height
 
 
@@ -183,10 +194,15 @@ def main() -> int:
         scale_jitter_range=(args.scale_jitter_min, args.scale_jitter_max),
         hflip_prob=args.hflip_prob,
         remove_shirt_logo=not args.keep_shirt_logo,
+        media=args.media,
+        fni_physical_side_cm=side_cm,
         fpi_physical_side_cm=side_cm,
         fpi_size_range_cm=fpi_size_range,
         fni_synthetic_arm_occlude_prob=args.fni_arm_occlude_prob,
         fni_mode=args.fni_mode,
+        fpi_mode=args.fpi_mode,
+        poster_bow_cm=args.poster_bow_cm,
+        poster_tilt_deg=args.poster_tilt_deg,
     )
     ink_budget_weight = args.ink_budget_weight
     if ink_budget_weight is None:
@@ -194,6 +210,7 @@ def main() -> int:
     cfg = PhotorealTrainConfig(
         name=args.name or f"photoreal_{args.objective}",
         objective=args.objective,
+        media=args.media,
         physical_side_cm=side_cm,
         physical_width_cm=width_cm,
         physical_height_cm=height_cm,
@@ -226,7 +243,9 @@ def main() -> int:
         topk_anchors=args.topk_anchors,
         fni_margin=args.fni_margin,
         fni_use_vanish_loss=not args.no_vanish_loss,
+        fni_use_pre_nms_vanish=not args.no_pre_nms_vanish,
         fni_vanish_hinge_thresh=args.fni_vanish_hinge_thresh,
+        fni_pre_nms_iou_thresh=args.pre_nms_iou_thresh,
         fni_synthetic_arm_occlude_prob=args.fni_arm_occlude_prob,
         fpi_size_range_cm=fpi_size_range,
         decoy_class_id=args.decoy_class_id,

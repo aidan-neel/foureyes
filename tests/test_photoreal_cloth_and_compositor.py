@@ -91,6 +91,10 @@ def _make_drape(kind: DrapeKind = "torso", resolution: int = 32) -> BakedDrape:
 def _det_composite_cfg() -> CompositeConfig:
     return CompositeConfig(
         deterministic=True,
+        media="cloth",
+        fni_mode="v5",
+        fpi_mode="cloth_v2",
+        fpi_physical_side_cm=61.0,
         match_blur=False,
         match_noise=False,
         color_spill_strength=0.0,

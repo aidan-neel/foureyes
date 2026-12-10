@@ -217,6 +217,7 @@ def _prepared_fni_photo(
 def _v5_config() -> CompositeConfig:
     return CompositeConfig(
         deterministic=True,
+        media="cloth",
         fni_mode="v5",
         match_blur=False,
         match_noise=False,

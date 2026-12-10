@@ -24,8 +24,16 @@ class FrozenCandidate(BaseModel):
     split_path: str
     split_sha256: str
     physical_side_cm: float
+    media: str = "paper"
+    physical_width_cm: float | None = None
+    physical_height_cm: float | None = None
+    ink_budget: float | None = None
+    ink_coverage_cmyk: float | None = None
+    ink_coverage_luma: float | None = None
     compositor_mode: str = "v5"
     compositor_config: dict[str, object] = Field(default_factory=dict)
+    eligibility_rule: str | None = None
+    selection_rule: str | None = None
     config: dict[str, object]
     val_metrics: dict[str, object]
     frozen_at: str
@@ -38,28 +46,42 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _metric_float(metrics: dict[str, object], key: str) -> float | None:
+    value = metrics.get(key)
+    return float(value) if isinstance(value, int | float) else None
+
+
 def freeze_candidate(
     patch_path: Path,
     split_path: Path,
     cfg: PhotorealBenchConfig,
     val_metrics: dict[str, object],
     out_path: Path | None = None,
+    *,
+    ink_budget: float | None = None,
+    eligibility_rule: str | None = None,
+    selection_rule: str | None = None,
 ) -> FrozenCandidate:
-    comp_dump = cfg.composite.model_dump(mode="json")
-    comp_mode = (
-        str(cfg.composite.fni_mode)
-        if cfg.objective == "fni"
-        else ("v2" if cfg.composite.fpi_render_hardware else "v1")
-    )
+    side_cm = cfg.fpi_physical_side_cm if cfg.objective == "fpi" else cfg.fni_physical_side_cm
     frozen = FrozenCandidate(
         objective=cfg.objective,
         patch_path=str(patch_path),
         patch_sha256=sha256_file(patch_path),
         split_path=str(split_path),
         split_sha256=sha256_file(split_path),
-        physical_side_cm=cfg.fpi_physical_side_cm if cfg.objective == "fpi" else 34.0,
-        compositor_mode=comp_mode,
-        compositor_config=comp_dump,
+        physical_side_cm=side_cm,
+        media=cfg.composite.media,
+        physical_width_cm=side_cm,
+        physical_height_cm=side_cm,
+        ink_budget=ink_budget,
+        ink_coverage_cmyk=_metric_float(val_metrics, "ink_coverage_cmyk"),
+        ink_coverage_luma=_metric_float(val_metrics, "ink_coverage_luma"),
+        compositor_mode=(
+            str(cfg.composite.fni_mode) if cfg.objective == "fni" else str(cfg.composite.fpi_mode)
+        ),
+        compositor_config=cfg.composite.model_dump(mode="json"),
+        eligibility_rule=eligibility_rule,
+        selection_rule=selection_rule,
         config=cfg.model_dump(mode="json"),
         val_metrics=val_metrics,
         frozen_at=datetime.now(UTC).isoformat(),

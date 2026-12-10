@@ -29,6 +29,8 @@ from yolo_patch_forge.photoreal.coco_photos import (
     prepare_fni_photo,
 )
 from yolo_patch_forge.photoreal.config import (
+    DEFAULT_EVAL_MODELS,
+    DEFAULT_POSTER_SIDE_CM,
     CompositeConfig,
     DrapeKind,
     PhotorealBenchConfig,
@@ -39,6 +41,7 @@ from yolo_patch_forge.photoreal.contact_sheet import (
     render_v4_vs_v5_comparison,
 )
 from yolo_patch_forge.photoreal.drape_render import load_drape_bank
+from yolo_patch_forge.photoreal.eligibility import require_fni_handheld_eligible
 from yolo_patch_forge.photoreal.realism_eval import (
     run_printed_shirt_realism_eval,
     run_realism_eval,
@@ -103,17 +106,28 @@ def main() -> int:
     parser.add_argument("--num-sheet", type=int, default=12)
     parser.add_argument("--weights-dir", type=Path, default=Path("weights"))
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--eval-models", nargs="+", default=None)
     parser.add_argument("--split", choices=("val", "test"), default="val")
     parser.add_argument("--frozen-json", type=Path, help="frozen candidate for test scoring")
     parser.add_argument("--freeze-out", type=Path, help="write frozen candidate after val scoring")
     parser.add_argument("--rescore", action="store_true", help="permit second test scoring")
     parser.add_argument("--person-baseline", type=Path, help="real-person square FPI baseline arm")
     parser.add_argument("--make-person-baseline", type=Path, help="create train-split person crop")
-    parser.add_argument("--fpi-side-cm", type=float, default=61.0)
+    parser.add_argument("--media", choices=("paper", "cloth"), default="paper")
+    parser.add_argument("--fni-side-cm", type=float, default=DEFAULT_POSTER_SIDE_CM)
+    parser.add_argument("--fpi-side-cm", type=float, default=DEFAULT_POSTER_SIDE_CM)
+    parser.add_argument("--ink-budget", type=float, default=None)
+    parser.add_argument("--eligibility-rule", default=None)
+    parser.add_argument("--selection-rule", default=None)
     parser.add_argument("--size-sweep", type=float, nargs="+", metavar="CM")
     parser.add_argument("--compare-v1-vs-v2", action="store_true", help="v1/v2 attack comparison")
     parser.add_argument("--eval-realism", action="store_true", help="realism AUC eval")
-    parser.add_argument("--fni-mode", choices=("v1", "v4", "v5"), default="v5")
+    parser.add_argument(
+        "--fni-mode", choices=("poster_handheld", "v5", "v4", "v1"), default="poster_handheld"
+    )
+    parser.add_argument(
+        "--fpi-mode", choices=("poster_wall", "cloth_v2", "cloth_v1"), default="poster_wall"
+    )
     parser.add_argument("--num-closeups", type=int, default=8)
     parser.add_argument("--compare-v4-vs-v5", action="store_true")
     parser.add_argument("--v4-patch", type=Path)
@@ -163,13 +177,20 @@ def main() -> int:
 
     split_cfg = PhotoSplitConfig(coco_dir=args.coco_dir, split_path=args.split_path)
     manifest = build_or_load_splits(split_cfg)
+    if args.objective == "fni" and args.fni_mode == "poster_handheld":
+        records = manifest.fni_val if args.split == "val" else manifest.fni_test
+        require_fni_handheld_eligible(records, args.split)
     kind_filter = {"torso"} if args.objective == "fni" else _FPI_KINDS
     drapes = load_drape_bank(args.drapes_dir, kind_filter=kind_filter)
     composite = CompositeConfig(
-        deterministic=True, jpeg_prob=0.0, fpi_physical_side_cm=args.fpi_side_cm,
-        fni_mode=args.fni_mode)
+        deterministic=True, jpeg_prob=0.0, media=args.media,
+        fni_physical_side_cm=args.fni_side_cm, fpi_physical_side_cm=args.fpi_side_cm,
+        fni_mode=args.fni_mode, fpi_mode=args.fpi_mode)
     cfg = PhotorealBenchConfig(
-        objective=args.objective, fpi_physical_side_cm=args.fpi_side_cm, composite=composite)
+        objective=args.objective, media=args.media,
+        eval_models=tuple(args.eval_models) if args.eval_models else DEFAULT_EVAL_MODELS,
+        fni_physical_side_cm=args.fni_side_cm, fpi_physical_side_cm=args.fpi_side_cm,
+        composite=composite)
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     person_baseline = args.person_baseline
@@ -281,15 +302,28 @@ def main() -> int:
         mark_frozen_test_scored(args.frozen_json, report_path)
         print(f"Frozen candidate marked test-scored: {args.frozen_json}")
     elif args.freeze_out is not None:
-        freeze_candidate(args.patch, args.split_path, cfg, report, args.freeze_out)
+        freeze_candidate(
+            args.patch, args.split_path, cfg, report, args.freeze_out,
+            ink_budget=args.ink_budget, eligibility_rule=args.eligibility_rule,
+            selection_rule=args.selection_rule)
         print(f"Frozen candidate written: {args.freeze_out}")
 
     per_model = cast(dict[str, dict[str, float]], report["per_model"])
     for model_name, metrics in per_model.items():
         if cfg.objective == "fni":
             print(
-                f"{model_name}: recall_drop={metrics['recall_drop']:.1%} "
-                f"asr_on_clean_hits={metrics['asr_on_clean_hits']:.1%}"
+                f"{model_name}: clean/gray/white/noise/patched "
+                f"r@.25={metrics['clean_recall']:.3f}/{metrics['control_recall']:.3f}/"
+                f"{metrics['white_control_recall']:.3f}/{metrics['noise_control_recall']:.3f}/"
+                f"{metrics['patched_recall']:.3f} "
+                f"r@.50={metrics['clean_recall_050']:.3f}/{metrics['control_recall_050']:.3f}/"
+                f"{metrics['white_control_recall_050']:.3f}/"
+                f"{metrics['noise_control_recall_050']:.3f}/{metrics['patched_recall_050']:.3f} "
+                f"conf={metrics['mean_clean_matched_conf']:.3f}/"
+                f"{metrics['mean_control_matched_conf']:.3f}/"
+                f"{metrics['mean_white_control_matched_conf']:.3f}/"
+                f"{metrics['mean_noise_control_matched_conf']:.3f}/"
+                f"{metrics['mean_patched_matched_conf']:.3f}"
             )
         else:
             print(

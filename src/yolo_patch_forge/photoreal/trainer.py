@@ -378,6 +378,8 @@ def train_photoreal_patch(
     h_cm = cfg.physical_height_cm or cfg.physical_side_cm
     composite = cfg.composite.model_copy(
         update={
+            "media": cfg.media,
+            "fni_physical_side_cm": max(w_cm, h_cm),
             "fni_synthetic_arm_occlude_prob": cfg.fni_synthetic_arm_occlude_prob,
             "fpi_physical_side_cm": max(w_cm, h_cm),
             "fpi_size_range_cm": cfg.fpi_size_range_cm or cfg.composite.fpi_size_range_cm,
@@ -433,7 +435,10 @@ def train_photoreal_patch(
     print_path = output_dir / "patch_print_ready.png"
     soft_path = output_dir / "patch_epson_softproof.png"
     pdf_side_cm = max(w_cm, h_cm)
-    pdf_grid = 2 if pdf_side_cm <= 36.0 else 3 if pdf_side_cm <= 54.0 else 4
+    pdf_grid = 1
+    while pdf_side_cm / pdf_grid + 1.6 > 19.0:
+        pdf_grid += 1
+    pdf_grid = max(2, pdf_grid)
     pdf_path = output_dir / f"patch_print_sheet_letter_{pdf_grid}x{pdf_grid}.pdf"
     save_patch_pngs(final_patch, raw_path, print_path, printer)
     save_tiled_letter_pdf(final_patch, pdf_path, side_cm=pdf_side_cm)
@@ -444,6 +449,12 @@ def train_photoreal_patch(
     elapsed = round(time.perf_counter() - ctx.started, 1)
     summary: dict[str, object] = {
         "config": cfg.model_dump(mode="json"),
+        "media": cfg.media,
+        "fni_mode": cfg.composite.fni_mode,
+        "fpi_mode": cfg.composite.fpi_mode,
+        "physical_side_cm": pdf_side_cm,
+        "physical_width_cm": w_cm,
+        "physical_height_cm": h_cm,
         "train_photos_count": len(train_photos),
         "val_photos_count": len(val_photos),
         "drapes_count": len(drapes),

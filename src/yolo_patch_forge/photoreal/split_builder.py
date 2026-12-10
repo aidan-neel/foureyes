@@ -449,37 +449,31 @@ def carve_v2_splits_impl(
 def carve_v3_fni_splits_impl(
     existing_manifest_path: Path, cfg: PhotoSplitConfig
 ) -> PhotoSplitManifest:
-    """Retire v2 FNI test IDs to `fni_test_v2_burned` and carve 48 wrinkled FNI `test_v3`."""
-    old = PhotoSplitManifest.model_validate_json(existing_manifest_path.read_text("utf-8"))
-    kp_data, _ = _load_coco_jsons(cfg.coco_dir)
-    rng = np.random.default_rng(cfg.seed + 3)
-
-    fni_tr = [_recompute_fni(r) for r in old.fni_train]
-    fni_va = [_recompute_fni(r) for r in old.fni_val]
-    fni_keep = {r.image_id for r in (*fni_tr, *fni_va)} | set(old.fni_test_v1_burned)
-    v2_burned = _merge_burned(
-        old.fni_test_v2_burned, old.fni_test, cfg.retired_test_fni_ids, fni_keep
+    """Retire v2 FNI test IDs and carve wrinkled FNI `test_v3`."""
+    from yolo_patch_forge.photoreal.split_builder_v3 import (
+        carve_v3_fni_splits_impl as impl,
     )
-    fpi_used = {r.image_id for r in (*old.fpi_train, *old.fpi_val, *old.fpi_test)} | set(
-        old.fpi_test_v1_burned
-    )
-    blocked = fni_keep | set(v2_burned) | fpi_used
 
-    wrinkles: dict[int, float] = {}
-    pri, fb, front = _collect_fni_pool(kp_data, cfg, exclude_ids=blocked, wrinkle_scores=wrinkles)
-    need = cfg.fni_test_count
-    pool = _ordered_fni(pri, fb, need)[: max(need * 3, 144)]
-    by_wrinkle = sorted(pool, key=lambda r: wrinkles.get(r.image_id, 0.0), reverse=True)
-    n_wrink = min(len(by_wrinkle), max((need + 1) // 2, 1))
-    wrink_pool = by_wrinkle[: min(len(by_wrinkle), max(n_wrink * 2, need))]
-    chosen = [wrink_pool[int(i)] for i in rng.permutation(len(wrink_pool))[:n_wrink]]
-    rem = [r for r in pool if r.image_id not in {x.image_id for x in chosen}]
-    fni_te = chosen + _sample_fni_front_back(rem, [], front, max(0, need - len(chosen)), rng)
-    rng.shuffle(fni_te)  # type: ignore[arg-type]
-    upd = {
-        "fni_train": fni_tr,
-        "fni_val": fni_va,
-        "fni_test": fni_te[:need],
-        "fni_test_v2_burned": v2_burned,
-    }
-    return _save_manifest(old.model_copy(update=upd), cfg.split_path)
+    return impl(existing_manifest_path, cfg)
+
+
+def carve_v3_fpi_poster_splits_impl(
+    existing_manifest_path: Path,
+    out_manifest_path: Path,
+    cfg: PhotoSplitConfig,
+    *,
+    depth_estimator: MetricDepthEstimator,
+    side_cm: float = 101.6,
+) -> PhotoSplitManifest:
+    """Retire v2 cloth-banner FPI IDs and carve metric paper-poster splits."""
+    from yolo_patch_forge.photoreal.split_builder_v3 import (
+        carve_v3_fpi_poster_splits_impl as impl,
+    )
+
+    return impl(
+        existing_manifest_path,
+        out_manifest_path,
+        cfg,
+        depth_estimator=depth_estimator,
+        side_cm=side_cm,
+    )

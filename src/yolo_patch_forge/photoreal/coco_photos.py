@@ -94,6 +94,7 @@ class PhotoSplitManifest(BaseModel):
     fni_test_v1_burned: list[int] = Field(default_factory=list)
     fni_test_v2_burned: list[int] = Field(default_factory=list)
     fpi_test_v1_burned: list[int] = Field(default_factory=list)
+    fpi_test_v2_burned: list[int] = Field(default_factory=list)
 
     def verify_disjoint(self) -> None:
         """Raise ValueError if any train/val/test/burned splits share an image_id."""
@@ -108,7 +109,16 @@ class PhotoSplitManifest(BaseModel):
                     self.fni_test_v2_burned,
                 ),
             ),
-            ("FPI", (self.fpi_train, self.fpi_val, self.fpi_test, self.fpi_test_v1_burned)),
+            (
+                "FPI",
+                (
+                    self.fpi_train,
+                    self.fpi_val,
+                    self.fpi_test,
+                    self.fpi_test_v1_burned,
+                    self.fpi_test_v2_burned,
+                ),
+            ),
         ):
             sets = [{x if isinstance(x, int) else x.image_id for x in g} for g in groups]
             for i in range(len(sets)):
@@ -142,6 +152,10 @@ class PreparedFniPhoto:
     shirt_mtf_sigma: float = 0.25
     wrinkle_score: float = 0.0
     shirt_shading_rgb: torch.Tensor | None = None  # (3, H, W) float16 linear irradiance
+    sh_coeffs: torch.Tensor | None = None  # (9, 3) float32
+    torso_depth_m: float = 2.0
+    keypoints_lb: tuple[float, ...] | None = None
+    arm_mask: torch.Tensor | None = None  # (1, H, W) float16
 
 
 @dataclass(frozen=True)
@@ -190,6 +204,26 @@ def carve_v3_fni_splits(
     from yolo_patch_forge.photoreal.split_builder import carve_v3_fni_splits_impl
 
     return carve_v3_fni_splits_impl(existing_manifest_path, cfg)
+
+
+def carve_v3_fpi_poster_splits(
+    existing_manifest_path: Path,
+    out_manifest_path: Path,
+    cfg: PhotoSplitConfig,
+    *,
+    depth_estimator: MetricDepthEstimator,
+    side_cm: float = 101.6,
+) -> PhotoSplitManifest:
+    """Retire v2 FPI test IDs and carve non-overhanging `side_cm` wall-poster FPI splits."""
+    from yolo_patch_forge.photoreal.split_builder import carve_v3_fpi_poster_splits_impl
+
+    return carve_v3_fpi_poster_splits_impl(
+        existing_manifest_path,
+        out_manifest_path,
+        cfg,
+        depth_estimator=depth_estimator,
+        side_cm=side_cm,
+    )
 
 
 def _fp16_hw(arr: np.ndarray, add_ch: bool = False) -> torch.Tensor:
@@ -288,6 +322,7 @@ def prepare_fni_photo(
     garment_m = load_garment_mask(record.image_id, wh, ww, person_m, limb_m, parsing_cache_dir)
     c_path = surface_cache_path(sha, quad_orig, surface_cache_dir) if use_surface_cache else None
     fitted: FittedShirtSurface | None = None
+    depth_m_loaded: np.ndarray | None = None
     if c_path is not None:
         is_real = min(orig_h, orig_w) >= 256 and record.image_id != 0
         if c_path.is_file():
@@ -295,14 +330,14 @@ def prepare_fni_photo(
 
             fitted = _load_cache(c_path, wh, ww)
         elif is_real and _can_write_cache(surface_cache_dir):
-            depth_m = load_fni_depth(record.image_id, quad, wh, ww, depth_cache_dir)
+            depth_m_loaded = load_fni_depth(record.image_id, quad, wh, ww, depth_cache_dir)
             use_gpu = surface_device.startswith("cuda") and torch.cuda.is_available()
             fitted = fit_or_load_shirt_surface(
                 rgb_u8,
                 garment_m,
                 quad,
                 lighting,
-                depth_m,
+                depth_m_loaded,
                 image_sha256=sha,
                 cache_dir=surface_cache_dir,
                 device=surface_device,
@@ -317,18 +352,32 @@ def prepare_fni_photo(
         sh_lin_np = np.clip(s_lum / max(lighting.exposure_scale, 0.1), 0.08, 2.4).astype(np.float32)
         alb_luma, mtf_sigma = fitted.shirt_albedo_luma, fitted.shirt_mtf_sigma
         w_score, sh_rgb_t = fitted.wrinkle_score, _lb_fp16(s_rgb, img_size, 1.0, chw=True)
+        sh_coeffs_t = torch.from_numpy(fitted.sh_coeffs).float()
     else:
-        depth_m = load_fni_depth(record.image_id, quad, wh, ww, depth_cache_dir)
+        if depth_m_loaded is None:
+            depth_m_loaded = load_fni_depth(record.image_id, quad, wh, ww, depth_cache_dir)
         intr = decompose_shirt_intrinsic(rgb_u8, garment_m, remove_logo=remove_shirt_logo)
         surf = build_torso_height_and_uv(
-            quad, wh, ww, garment_m, intr.shading_lin, lighting.light_dir_xy, depth_m
+            quad, wh, ww, garment_m, intr.shading_lin, lighting.light_dir_xy, depth_m_loaded
         )
         uv_np, crease_np = surf.surface_uv_grid, surf.crease_visibility
         alb_np, sh_lin_np = intr.albedo_rgb, intr.shading_lin
         spec_np, weave_np = intr.specular_rgb, intr.weave_hp
         alb_luma = intr.shirt_albedo_luma
         mtf_sigma = estimate_shirt_mtf_sigma(rgb_u8, garment_m, torso_box)
-        w_score, sh_rgb_t = intr.wrinkle_score, None
+        w_score, sh_rgb_t, sh_coeffs_t = intr.wrinkle_score, None, None
+
+    d_cache = depth_cache_dir / f"coco_{record.image_id}.npy"
+    torso_depth = 2.0
+    if d_cache.is_file():
+        d_raw = (
+            depth_m_loaded
+            if depth_m_loaded is not None
+            else load_fni_depth(record.image_id, quad, wh, ww, depth_cache_dir)
+        )
+        q_mask = quad_poly > 0.5
+        if q_mask.any():
+            torso_depth = float(np.clip(np.median(d_raw[q_mask]), 0.5, 10.0))
 
     rgb_lb, scale, pad_x, pad_y = resize_and_letterbox_np(
         rgb_u8.astype(np.float32) / 255.0, img_size, pad_value=_PAD_GRAY
@@ -336,13 +385,34 @@ def prepare_fni_photo(
     h_grid, inside = compute_homography_grid(
         quad * scale + np.array([pad_x, pad_y], dtype=np.float32), img_size, img_size
     )
+    kp_lb = kp.copy()
+    kp_lb[:, 0], kp_lb[:, 1] = kp[:, 0] * scale + pad_x, kp[:, 1] * scale + pad_y
+    limb_t = _lb_fp16(limb_m, img_size, 0.0, add_ch=True)
+    arm_p = next(
+        (
+            p
+            for p in (
+                parsing_cache_dir / f"coco_{record.image_id}_arm.png",
+                parsing_cache_dir.parent / "arms" / f"coco_{record.image_id}.png",
+            )
+            if p.is_file()
+        ),
+        None,
+    )
+    arm_t = limb_t
+    if arm_p is not None and (raw_arm := cv2.imread(str(arm_p), cv2.IMREAD_GRAYSCALE)) is not None:
+        if raw_arm.shape != (wh, ww):
+            raw_arm = cv2.resize(raw_arm, (ww, wh), interpolation=cv2.INTER_LINEAR)
+        arm_t = _lb_fp16(
+            (raw_arm.astype(np.float32) / 255.0).clip(0.0, 1.0), img_size, 0.0, add_ch=True
+        )
     bx_scale = scale * w_sc
 
     return PreparedFniPhoto(
         image_id=record.image_id,
         image_srgb=_fp16_hw(rgb_lb.transpose(2, 0, 1)),
         person_mask=_lb_fp16(person_m, img_size, 0.0, add_ch=True),
-        limb_mask=_lb_fp16(limb_m, img_size, 0.0, add_ch=True),
+        limb_mask=limb_t,
         shirt_shading=_lb_fp16(sh, img_size, 1.0, add_ch=True),
         shirt_flow=_lb_fp16(fl, img_size, 0.0),
         homography_grid=_fp16_hw(h_grid),
@@ -360,6 +430,10 @@ def prepare_fni_photo(
         shirt_mtf_sigma=mtf_sigma,
         wrinkle_score=w_score,
         shirt_shading_rgb=sh_rgb_t,
+        sh_coeffs=sh_coeffs_t,
+        torso_depth_m=torso_depth,
+        keypoints_lb=tuple(float(v) for v in kp_lb.reshape(-1)),
+        arm_mask=arm_t,
     )
 
 

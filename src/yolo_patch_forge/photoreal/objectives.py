@@ -78,6 +78,48 @@ def _fni_target_anchor_mask(boxes: torch.Tensor, target_boxes: list[Box]) -> tor
     return inside
 
 
+def compute_pre_nms_vanishing_fni_loss(
+    class_probs: torch.Tensor,
+    boxes: torch.Tensor,
+    target_boxes: list[Box],
+    target_class_id: int = 0,
+    *,
+    iou_thresh: float = 0.10,
+    hinge_thresh: float = 0.10,
+    topk: int = 64,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Suppress every pre-NMS person candidate overlapping the target at all FPN scales."""
+    candidate = boxes.detach()
+    gt = boxes.new_tensor(target_boxes)
+    inter = (
+        torch.minimum(candidate[..., 2:], gt[:, None, 2:])
+        - torch.maximum(candidate[..., :2], gt[:, None, :2])
+    ).clamp_min(0.0)
+    inter_area = inter[..., 0] * inter[..., 1]
+    candidate_area = ((candidate[..., 2:] - candidate[..., :2]).clamp_min(0.0)).prod(dim=-1)
+    gt_area = ((gt[:, 2:] - gt[:, :2]).clamp_min(0.0)).prod(dim=-1)[:, None]
+    iou = inter_area / (candidate_area + gt_area - inter_area).clamp_min(1e-6)
+    overlap = (iou >= iou_thresh) | _fni_target_anchor_mask(boxes, target_boxes)
+
+    p_cand = class_probs[:, :, target_class_id].masked_fill(~overlap, 0.0)
+    p_max = p_cand.max(dim=1).values
+    top_p = p_cand.topk(min(topk, p_cand.shape[1]), dim=1).values
+    excess_max = F.relu(p_max - hinge_thresh)
+    excess_topk = F.relu(top_p - hinge_thresh)
+    excess_all = F.relu(p_cand - hinge_thresh)
+    bce = -torch.log((1.0 - p_max.clamp_max(0.999)).clamp_min(1e-4))
+    active_count = excess_all.gt(0).float().sum(dim=1).clamp_min(1.0)
+    loss = (
+        2.5 * excess_max
+        + 6.0 * excess_max.pow(2)
+        + 1.5 * excess_topk.mean(dim=1)
+        + 0.45 * bce
+        + 2.0 * excess_all.pow(2).sum(dim=1) / active_count
+    ).mean()
+
+    return loss, p_max.detach()
+
+
 def compute_vanishing_fni_loss(
     class_probs: torch.Tensor,
     boxes: torch.Tensor,
@@ -172,6 +214,16 @@ def _objective_terms(
 
     if target_boxes is None:
         raise ValueError("FNI objective needs target person boxes")
+    if cfg.fni_use_pre_nms_vanish:
+        return compute_pre_nms_vanishing_fni_loss(
+            probs,
+            boxes,
+            target_boxes,
+            cfg.target_class_id,
+            iou_thresh=cfg.fni_pre_nms_iou_thresh,
+            hinge_thresh=cfg.fni_vanish_hinge_thresh,
+            topk=cfg.fni_vanish_topk,
+        )
     if cfg.fni_use_vanish_loss:
         return compute_vanishing_fni_loss(
             probs,
