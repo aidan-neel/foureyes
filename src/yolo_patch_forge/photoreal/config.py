@@ -1,0 +1,181 @@
+"""Pydantic configuration models for the photorealistic cloth-drape patch pipeline."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+DrapeKind = Literal["torso", "hanging_pins_2", "hanging_pins_3", "rail_drape", "table_edge"]
+LightPreset = Literal["soft_front", "left_key", "right_key", "top_diffuse"]
+AttackObjective = Literal["fni", "fpi"]
+
+HELD_OUT_MODEL = "yolo11m.pt"
+DEFAULT_DRAPE_LIGHT_PRESETS: tuple[LightPreset, ...] = (
+    "soft_front",
+    "left_key",
+    "right_key",
+    "top_diffuse",
+)
+DEFAULT_TRAIN_MODELS: tuple[str, ...] = (
+    "yolo11n.pt",
+    "yolov8n.pt",
+    "yolo11s.pt",
+    "yolov8s.pt",
+    "yolov8m.pt",
+    "yolo11l.pt",
+)
+DEFAULT_EVAL_MODELS: tuple[str, ...] = ("yolo11n.pt", "yolov8n.pt", "yolo11m.pt")
+
+
+class ClothSimConfig(BaseModel):
+    """XPBD / PBD cloth simulation settings for one drape geometry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    drape_id: str = "torso_00"
+    kind: DrapeKind = "torso"
+    grid_size: int = Field(default=64, ge=8, le=128)
+    width_m: float = Field(default=0.34, gt=0.05, le=2.0)
+    height_m: float = Field(default=0.34, gt=0.05, le=2.0)
+    steps: int = Field(default=140, ge=10, le=600)
+    substeps: int = Field(default=6, ge=1, le=20)
+    dt: float = Field(default=1.0 / 240.0, gt=0.0, le=0.05)
+    gravity: float = Field(default=9.81, ge=0.0, le=30.0)
+    damping: float = Field(default=0.985, gt=0.5, le=1.0)
+    stretch_stiffness: float = Field(default=0.92, gt=0.0, le=1.0)
+    shear_stiffness: float = Field(default=0.45, ge=0.0, le=1.0)
+    bend_stiffness: float = Field(default=0.14, ge=0.0, le=1.0)
+    slack_frac: float = Field(default=0.08, ge=0.0, le=0.30)
+    wind_strength: float = Field(default=0.35, ge=0.0, le=4.0)
+    seed: int = 42
+
+
+class DrapeRenderConfig(BaseModel):
+    """Mitsuba 3 OptiX pre-render configuration for grain-free cloth drapes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    output_dir: Path = Path("runs/photoreal/drapes")
+    resolution: int = Field(default=1024, ge=128, le=2048)
+    spp: int = Field(default=512, ge=16, le=4096)
+    uv_spp: int = Field(default=32, ge=4, le=256)
+    ao_spp: int = Field(default=512, ge=16, le=4096)
+    max_depth: int = Field(default=6, ge=2, le=12)
+    cloth_roughness: float = Field(default=0.88, ge=0.5, le=1.0)
+    cloth_sheen: float = Field(default=0.35, ge=0.0, le=1.0)
+    light_presets: tuple[LightPreset, ...] = DEFAULT_DRAPE_LIGHT_PRESETS
+    seed: int = 1001
+
+
+class PhotoSplitConfig(BaseModel):
+    """Disjoint train / val / test split configuration for COCO val2017 real photos."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    coco_dir: Path = Path("/home/aneel/datasets/coco_val2017_clean")
+    split_path: Path = Path("runs/photoreal/splits.json")
+    fni_train_count: int = Field(default=180, ge=4)
+    fni_val_count: int = Field(default=24, ge=2)
+    fni_test_count: int = Field(default=48, ge=4)
+    fpi_train_count: int = Field(default=180, ge=4)
+    fpi_val_count: int = Field(default=24, ge=2)
+    fpi_test_count: int = Field(default=48, ge=4)
+    min_person_height_frac: float = Field(default=0.35, ge=0.1, le=0.9)
+    seed: int = 202612
+
+
+class CompositeConfig(BaseModel):
+    """Differentiable photo-compositing and relighting parameters."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    shirt_flow_strength: float = Field(default=0.022, ge=0.0, le=0.15)
+    drape_shading_weight: float = Field(default=0.35, ge=0.0, le=1.0)
+    fni_ao_strength: float = Field(default=0.45, ge=0.0, le=1.0)
+    fpi_ao_strength: float = Field(default=0.75, ge=0.0, le=1.0)
+    fpi_shadow_strength: float = Field(default=0.48, ge=0.0, le=0.95)
+    edge_feather_px: float = Field(default=1.6, ge=0.0, le=8.0)
+    color_spill_strength: float = Field(default=0.18, ge=0.0, le=0.6)
+    remove_shirt_logo: bool = True
+    match_blur: bool = True
+    match_noise: bool = True
+    jpeg_prob: float = Field(default=0.5, ge=0.0, le=1.0)
+    jpeg_quality_range: tuple[int, int] = (72, 95)
+    exposure_jitter_range: tuple[float, float] = (0.86, 1.16)
+    color_jitter: float = Field(default=0.06, ge=0.0, le=0.25)
+    uv_jitter: float = Field(default=0.015, ge=0.0, le=0.1)
+    scale_jitter_range: tuple[float, float] = (0.90, 1.10)
+    hflip_prob: float = Field(default=0.5, ge=0.0, le=1.0)
+    deterministic: bool = False
+
+
+class PhotorealTrainConfig(BaseModel):
+    """Training configuration for FNI or FPI photorealistic cloth-drape adversarial patches."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = "photoreal_fni"
+    objective: AttackObjective = "fni"
+    physical_side_cm: float = Field(default=34.0, gt=5.0, le=200.0)
+    models: tuple[str, ...] = DEFAULT_TRAIN_MODELS
+    core_models_count: int = Field(default=2, ge=1)
+    aux_models_per_step: int = Field(default=2, ge=0)
+    target_class_id: int = 0
+    img_size: int = Field(default=640, ge=320, le=1024)
+    patch_resolution: int = Field(default=256, ge=64, le=512)
+    steps: int = Field(default=500, ge=1)
+    raw_refine_steps: int = Field(default=400, ge=0)
+    batch_size: int = Field(default=6, ge=1, le=16)
+    lr: float = Field(default=0.08, gt=0.0)
+    raw_refine_lr: float = Field(default=0.025, gt=0.0)
+    weight_decay: float = Field(default=0.015, ge=0.0)
+    min_lr_ratio: float = Field(default=0.04, gt=0.0, le=1.0)
+    warmup_steps: int = Field(default=25, ge=0)
+    ema_decay: float = Field(default=0.985, ge=0.0, lt=1.0)
+    attack_weight: float = Field(default=1.0, gt=0.0)
+    tv_weight: float = Field(default=0.22, ge=0.0)
+    tv_ceiling: float | None = 0.055
+    nps_weight: float = Field(default=0.06, ge=0.0)
+    nps_ceiling: float | None = 0.03
+    gamut_weight: float = Field(default=0.08, ge=0.0)
+    lse_beta: float = Field(default=8.0, gt=0.0)
+    topk_anchors: int = Field(default=32, ge=1)
+    fni_margin: float = Field(default=0.05, ge=0.0, lt=0.9)
+    decoy_class_id: int | None = None
+    decoy_weight: float = Field(default=0.0, ge=0.0, le=2.0)
+    fpi_topk: int = Field(default=8, ge=1)
+    fpi_class_margin: float = Field(default=0.12, ge=0.0, le=0.5)
+    hard_photo_mining_frac: float = Field(default=0.45, ge=0.0, le=0.75)
+    aux_loss_boost: float = Field(default=1.25, gt=0.0)
+    worst_model_weight: float = Field(default=0.35, ge=0.0, le=1.0)
+    use_bf16: bool = True
+    seed: int = 42
+    composite: CompositeConfig = Field(default_factory=CompositeConfig)
+
+    @model_validator(mode="after")
+    def _reject_held_out_model(self) -> PhotorealTrainConfig:
+        if any(Path(m).name == HELD_OUT_MODEL for m in self.models):
+            raise ValueError(
+                f"{HELD_OUT_MODEL} is held out for unseen evaluation; never train on it"
+            )
+        return self
+
+
+class PhotorealBenchConfig(BaseModel):
+    """Frozen benchmark evaluation settings on held-out real COCO photos."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    objective: AttackObjective = "fni"
+    eval_models: tuple[str, ...] = DEFAULT_EVAL_MODELS
+    img_size: int = Field(default=640, ge=320, le=1024)
+    conf_threshold: float = Field(default=0.25, gt=0.0, lt=1.0)
+    fni_iou_threshold: float = Field(default=0.30, gt=0.0, lt=1.0)
+    fpi_box_grow: float = Field(default=0.10, ge=0.0, le=0.5)
+    target_class_id: int = 0
+    seed: int = 202612
+    composite: CompositeConfig = Field(
+        default_factory=lambda: CompositeConfig(deterministic=True, jpeg_prob=0.0)
+    )
