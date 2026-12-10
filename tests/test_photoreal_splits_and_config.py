@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 from PIL import Image
 from pydantic import ValidationError
 
@@ -20,9 +21,12 @@ from yolo_patch_forge.photoreal.coco_photos import (
 from yolo_patch_forge.photoreal.config import (
     DEFAULT_TRAIN_MODELS,
     HELD_OUT_MODEL,
+    PhotorealBenchConfig,
     PhotorealTrainConfig,
     PhotoSplitConfig,
 )
+from yolo_patch_forge.photoreal.frozen import FrozenCandidate
+from yolo_patch_forge.photoreal.objectives import compute_ink_budget_loss, compute_ink_coverage
 
 ANNOTATION_ZIP = "annotations_trainval2017.zip"
 KEYPOINTS_MEMBER = "annotations/person_keypoints_val2017.json"
@@ -203,3 +207,45 @@ def test_photoreal_train_config_accepts_default_models() -> None:
     assert HELD_OUT_MODEL not in cfg.models
     assert cfg.objective == "fni"
     assert cfg.patch_resolution >= 64
+
+
+def test_all_existing_frozen_json_validate() -> None:
+    for path in Path("runs/photoreal").glob("*/frozen.json"):
+        frozen = FrozenCandidate.model_validate_json(path.read_text(encoding="utf-8"))
+        PhotorealBenchConfig.model_validate(frozen.config)
+        assert frozen.compositor_mode
+        assert frozen.compositor_config
+
+
+def test_ink_coverage_white_black_and_hinge_gradient() -> None:
+    white = torch.ones((1, 3, 4, 4))
+    black = torch.zeros((1, 3, 4, 4))
+    white_cmyk, white_luma = compute_ink_coverage(white)
+    black_cmyk, black_luma = compute_ink_coverage(black)
+
+    assert float(white_cmyk) < 0.01
+    assert float(white_luma) < 0.01
+    assert float(black_cmyk) > 0.90
+    assert float(black_luma) > 0.90
+
+    below, _, _ = compute_ink_budget_loss(white, budget=0.15, weight=2.0)
+    assert float(below) == 0.0
+
+    dark = torch.full((1, 3, 4, 4), 0.2, requires_grad=True)
+    above, _, _ = compute_ink_budget_loss(dark, budget=0.15, weight=2.0)
+    assert float(above.detach()) > 0.0
+    above.backward()
+    assert dark.grad is not None
+    assert float(dark.grad.abs().sum()) > 0.0
+
+
+def test_public_scoring_helpers_and_aliases() -> None:
+    from yolo_patch_forge.photoreal.objectives import (
+        _matched_person_conf,
+        _on_cloth_person_conf,
+        matched_person_conf,
+        on_cloth_person_conf,
+    )
+
+    assert matched_person_conf is _matched_person_conf
+    assert on_cloth_person_conf is _on_cloth_person_conf

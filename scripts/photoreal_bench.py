@@ -14,6 +14,7 @@ from yolo_patch_forge.attacks.patch_io import load_patch_tensor
 from yolo_patch_forge.models.yolo_adapter import DifferentiableYOLO
 from yolo_patch_forge.photoreal.benchmark import (
     compare_v1_vs_v2_on_val,
+    compare_v4_vs_v5_on_val,
     create_real_person_baseline_crop,
     freeze_candidate,
     guard_and_mark_frozen_test,
@@ -21,16 +22,27 @@ from yolo_patch_forge.photoreal.benchmark import (
     run_fpi_size_sweep,
     run_photoreal_benchmark,
 )
-from yolo_patch_forge.photoreal.coco_photos import build_or_load_splits
+from yolo_patch_forge.photoreal.coco_photos import (
+    FniPhotoRecord,
+    PhotoSplitManifest,
+    build_or_load_splits,
+    prepare_fni_photo,
+)
 from yolo_patch_forge.photoreal.config import (
     CompositeConfig,
     DrapeKind,
     PhotorealBenchConfig,
     PhotoSplitConfig,
 )
-from yolo_patch_forge.photoreal.contact_sheet import render_photoreal_contact_sheet
+from yolo_patch_forge.photoreal.contact_sheet import (
+    render_photoreal_contact_sheet,
+    render_v4_vs_v5_comparison,
+)
 from yolo_patch_forge.photoreal.drape_render import load_drape_bank
-from yolo_patch_forge.photoreal.realism_eval import run_realism_eval
+from yolo_patch_forge.photoreal.realism_eval import (
+    run_printed_shirt_realism_eval,
+    run_realism_eval,
+)
 
 _FPI_KINDS: set[DrapeKind] = {
     "hanging_pins_2",
@@ -52,6 +64,30 @@ def _release_detectors(detectors: dict[str, DifferentiableYOLO], device: str) ->
     gc.collect()
     if device.startswith("cuda") and torch.cuda.is_available():
         torch.cuda.empty_cache()
+
+
+def _v4_sheet_records(
+    manifest: PhotoSplitManifest,
+    coco_dir: Path,
+    cfg: PhotorealBenchConfig,
+    image_ids: list[int] | None,
+    count: int,
+) -> list[FniPhotoRecord]:
+    source = [*manifest.fni_val, *manifest.fni_test]
+    if image_ids is not None:
+        all_records = [*manifest.fni_train, *manifest.fni_val, *manifest.fni_test]
+        by_id = {record.image_id: record for record in all_records}
+        missing = [image_id for image_id in image_ids if image_id not in by_id]
+        if missing:
+            raise ValueError(f"sheet image ids missing from FNI splits: {missing}")
+        return [by_id[image_id] for image_id in image_ids]
+
+    scored = []
+    for record in source:
+        photo = prepare_fni_photo(record, coco_dir, cfg.img_size, remove_shirt_logo=True)
+        scored.append((photo.wrinkle_score, record.image_id, record))
+    ranked = sorted(scored, key=lambda row: (-row[0], row[1]))
+    return [record for _, _, record in ranked[:count]]
 
 
 def main() -> int:
@@ -77,28 +113,51 @@ def main() -> int:
     parser.add_argument("--size-sweep", type=float, nargs="+", metavar="CM")
     parser.add_argument("--compare-v1-vs-v2", action="store_true", help="v1/v2 attack comparison")
     parser.add_argument("--eval-realism", action="store_true", help="realism AUC eval")
+    parser.add_argument("--fni-mode", choices=("v1", "v4", "v5"), default="v5")
+    parser.add_argument("--num-closeups", type=int, default=8)
+    parser.add_argument("--compare-v4-vs-v5", action="store_true")
+    parser.add_argument("--v4-patch", type=Path)
+    parser.add_argument("--eval-printed-realism", action="store_true")
+    parser.add_argument(
+        "--printed-manifest",
+        type=Path,
+        default=Path("runs/photoreal/real_printed_shirts/manifest.json"),
+    )
+    parser.add_argument("--v4-vs-v5-sheet", type=Path)
+    parser.add_argument("--sheet-image-ids")
     parser.add_argument("--preview-only", action="store_true")
     parser.add_argument("--skip-sheet", action="store_true")
     args = parser.parse_args()
 
-    if args.patch is None and not args.preview_only:
-        parser.error("--patch is required unless --preview-only is used")
-    if args.preview_only and args.skip_sheet:
+    # fmt: off
+    needs_patch_pair = bool(
+        args.compare_v4_vs_v5 or args.eval_printed_realism or args.v4_vs_v5_sheet is not None)
+    if args.patch is None and (not args.preview_only or needs_patch_pair):
+        parser.error("--patch is required unless --preview-only is used without v4 comparisons")
+    if args.preview_only and args.skip_sheet and args.v4_vs_v5_sheet is None:
         parser.error("--preview-only and --skip-sheet leave no work to run")
+    val_only = (
+        args.freeze_out is not None or args.size_sweep is not None
+        or args.compare_v1_vs_v2 or args.compare_v4_vs_v5 or args.eval_printed_realism)
+    if args.split == "test" and val_only:
+        parser.error("freeze-out, sweeps, and v4/v5 or realism comparisons require --split val")
     if args.split == "test" and not args.preview_only and args.frozen_json is None:
         parser.error("--frozen-json is required when scoring --split test")
-    val_only = args.freeze_out is not None or args.size_sweep is not None or args.compare_v1_vs_v2
-    if args.split == "test" and val_only:
-        parser.error(
-            "--freeze-out, --size-sweep, and --compare-v1-vs-v2 are only valid with --split val"
-        )
-    modes = sum((args.size_sweep is not None, args.compare_v1_vs_v2, args.eval_realism))
+    modes = sum((
+        args.size_sweep is not None, args.compare_v1_vs_v2, args.eval_realism,
+        args.compare_v4_vs_v5, args.eval_printed_realism))
     if modes > 1:
-        parser.error("--size-sweep, --compare-v1-vs-v2, and --eval-realism are mutually exclusive")
+        parser.error("size sweep and comparison/realism evaluation modes are mutually exclusive")
     if args.size_sweep is not None and args.objective != "fpi":
         parser.error("--size-sweep requires --objective fpi")
     if args.person_baseline is not None and args.objective != "fpi":
         parser.error("--person-baseline requires --objective fpi")
+    if needs_patch_pair and args.v4_patch is None:
+        parser.error("--v4-patch is required for v4 comparisons")
+    if needs_patch_pair and args.objective != "fni":
+        parser.error("v4/v5 comparisons require --objective fni")
+    if args.sheet_image_ids is not None and args.v4_vs_v5_sheet is None:
+        parser.error("--sheet-image-ids requires --v4-vs-v5-sheet")
     if args.rescore and args.frozen_json is None:
         parser.error("--rescore only makes sense with --frozen-json")
 
@@ -107,11 +166,10 @@ def main() -> int:
     kind_filter = {"torso"} if args.objective == "fni" else _FPI_KINDS
     drapes = load_drape_bank(args.drapes_dir, kind_filter=kind_filter)
     composite = CompositeConfig(
-        deterministic=True, jpeg_prob=0.0, fpi_physical_side_cm=args.fpi_side_cm
-    )
+        deterministic=True, jpeg_prob=0.0, fpi_physical_side_cm=args.fpi_side_cm,
+        fni_mode=args.fni_mode)
     cfg = PhotorealBenchConfig(
-        objective=args.objective, fpi_physical_side_cm=args.fpi_side_cm, composite=composite
-    )
+        objective=args.objective, fpi_physical_side_cm=args.fpi_side_cm, composite=composite)
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     person_baseline = args.person_baseline
@@ -144,22 +202,25 @@ def main() -> int:
             }
         try:
             sheet_path = render_photoreal_contact_sheet(
-                patch,
-                manifest,
-                drapes,
-                args.coco_dir,
-                cfg,
-                args.out_dir,
-                split=args.split,
-                num_images=args.num_sheet,
-                detectors=detectors,
-                device=args.device,
-            )
+                patch, manifest, drapes, args.coco_dir, cfg, args.out_dir,
+                split=args.split, num_images=args.num_sheet,
+                num_closeups=args.num_closeups, detectors=detectors, device=args.device)
             print(f"Contact sheet: {sheet_path}")
             print(f"Audit crops: {args.out_dir / 'crops'}")
         finally:
             if detectors is not None:
                 _release_detectors(detectors, args.device)
+
+    if args.v4_vs_v5_sheet is not None:
+        assert args.patch is not None and args.v4_patch is not None
+        raw_ids = args.sheet_image_ids
+        image_ids = [int(part) for part in raw_ids.split(",") if part] if raw_ids else None
+        sheet_records = _v4_sheet_records(
+            manifest, args.coco_dir, cfg, image_ids, max(1, args.num_closeups))
+        render_v4_vs_v5_comparison(
+            args.v4_patch, args.patch, sheet_records, drapes, args.coco_dir,
+            args.v4_vs_v5_sheet, cfg, device=args.device)
+        print(f"v4-vs-v5 comparison sheet: {args.v4_vs_v5_sheet}")
 
     if args.preview_only:
         return 0
@@ -168,62 +229,51 @@ def main() -> int:
     if args.size_sweep is not None:
         sweep_path = args.out_dir / "size_sweep_val.json"
         run_fpi_size_sweep(
-            args.patch,
-            manifest,
-            drapes,
-            args.coco_dir,
-            cfg,
-            person_baseline_path=person_baseline,
-            sizes_cm=tuple(args.size_sweep),
-            weights_dir=args.weights_dir,
-            device=args.device,
-            save_json=sweep_path,
-        )
+            args.patch, manifest, drapes, args.coco_dir, cfg,
+            person_baseline_path=person_baseline, sizes_cm=tuple(args.size_sweep),
+            weights_dir=args.weights_dir, device=args.device, save_json=sweep_path)
         print(f"Size sweep JSON: {sweep_path}")
         return 0
 
     if args.compare_v1_vs_v2:
         compare_path = args.out_dir / "v1_vs_v2_val.json"
         compare_v1_vs_v2_on_val(
-            args.patch,
-            manifest,
-            drapes,
-            args.coco_dir,
-            cfg,
-            weights_dir=args.weights_dir,
-            device=args.device,
-            save_json=compare_path,
-        )
+            args.patch, manifest, drapes, args.coco_dir, cfg,
+            weights_dir=args.weights_dir, device=args.device, save_json=compare_path)
         print(f"v1-vs-v2 comparison JSON: {compare_path}")
+        return 0
+
+    if args.compare_v4_vs_v5:
+        assert args.v4_patch is not None
+        compare_path = args.out_dir / "v4_vs_v5_val.json"
+        compare_v4_vs_v5_on_val(
+            args.v4_patch, args.patch, manifest, drapes, args.coco_dir, args.weights_dir,
+            cfg, device=args.device, save_json=compare_path)
+        print(f"v4-vs-v5 comparison JSON: {compare_path}")
+        return 0
+
+    if args.eval_printed_realism:
+        assert args.v4_patch is not None
+        realism_path = args.out_dir / "printed_realism_val.json"
+        run_printed_shirt_realism_eval(
+            args.v4_patch, args.patch, manifest, drapes, args.coco_dir,
+            args.printed_manifest, cfg, device=args.device, save_json=realism_path)
+        print(f"Printed realism eval JSON: {realism_path}")
         return 0
 
     if args.eval_realism:
         realism_path = args.out_dir / "realism_val.json"
         run_realism_eval(
-            args.patch,
-            manifest,
-            drapes,
-            args.coco_dir,
-            cfg,
-            device=args.device,
-            save_json=realism_path,
-        )
+            args.patch, manifest, drapes, args.coco_dir, cfg,
+            device=args.device, save_json=realism_path)
         print(f"Realism eval JSON: {realism_path}")
         return 0
 
     report_path = args.out_dir / f"benchmark_{args.objective}_{args.split}.json"
     report = run_photoreal_benchmark(
-        args.patch,
-        manifest,
-        drapes,
-        args.coco_dir,
-        cfg,
-        split=args.split,
-        person_baseline_path=person_baseline,
-        weights_dir=args.weights_dir,
-        device=args.device,
-        save_json=report_path,
-    )
+        args.patch, manifest, drapes, args.coco_dir, cfg, split=args.split,
+        person_baseline_path=person_baseline, weights_dir=args.weights_dir,
+        device=args.device, save_json=report_path)
     print(f"Benchmark JSON: {report_path}")
 
     if args.split == "test":
@@ -249,6 +299,8 @@ def main() -> int:
 
     return 0
 
+
+# fmt: on
 
 if __name__ == "__main__":
     sys.exit(main())

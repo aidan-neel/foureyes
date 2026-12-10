@@ -11,20 +11,199 @@ from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto, PreparedFpi
 from yolo_patch_forge.photoreal.compositor_fx import (
     apply_camera_matching,
     blend_fg_bg,
+    erode_and_feather_v5_alpha,
     finalize_batch,
     garment_seam_envelope,
     lighting_gains,
     relight_normals_boost,
     render_mounting_hardware,
     sample_reflectance_at_scale,
+    sample_reflectance_sharp,
     sample_uniform,
     shift_2d,
+    v5_retexture_and_match,
     warp_drape,
 )
 from yolo_patch_forge.photoreal.config import CompositeConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
 from yolo_patch_forge.photoreal.photo_analysis import tensor_gaussian_blur
-from yolo_patch_forge.sim3d.isp import apply_printer_model, linear_to_srgb, srgb_to_linear
+from yolo_patch_forge.sim3d.isp import (
+    apply_printer_model,
+    linear_to_srgb,
+    luminance,
+    srgb_to_linear,
+)
+
+
+def _u4(tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
+    return tensor.to(device=device, dtype=torch.float32).unsqueeze(0)
+
+
+def _jitter_uv_and_quad(
+    uv_grid: torch.Tensor,
+    orig_quad_m: torch.Tensor,
+    cfg: CompositeConfig,
+    rng: torch.Generator | None,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if cfg.deterministic or (cfg.uv_jitter <= 0.0 and cfg.scale_jitter_range == (1.0, 1.0)):
+        return uv_grid, orig_quad_m
+    uv = uv_grid * sample_uniform((1, 1, 1, 2), *cfg.scale_jitter_range, rng, device)
+    uv = uv + sample_uniform((1, 1, 1, 2), -cfg.uv_jitter, cfg.uv_jitter, rng, device)
+    return uv, orig_quad_m * (
+        (uv[..., 0].abs() <= 1.0) & (uv[..., 1].abs() <= 1.0)
+    ).float().unsqueeze(1)
+
+
+def _composite_fni_v4_item(
+    reflectance_1: torch.Tensor,
+    photo: PreparedFniPhoto,
+    drape: BakedDrape,
+    cfg: CompositeConfig,
+    rng: torch.Generator | None,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    img_lin = srgb_to_linear(_u4(photo.image_srgb, device))
+    h = img_lin.shape[2]
+    person_m, limb_m = _u4(photo.person_mask, device), _u4(photo.limb_mask, device)
+    shirt_sh, shirt_fl = _u4(photo.shirt_shading, device), _u4(photo.shirt_flow, device)
+    h_grid, quad_m = _jitter_uv_and_quad(
+        _u4(photo.homography_grid, device), _u4(photo.quad_mask, device), cfg, rng, device
+    )
+
+    w_uv, w_alpha, w_ao, _, w_nrm, w_lit = warp_drape(
+        drape, h_grid, photo.lighting.light_dir_xy, device
+    )
+    w_alpha = w_alpha * quad_m * garment_seam_envelope(w_uv)
+    nrm_warp = w_nrm[:, :2].permute(0, 2, 3, 1)
+    uv_warp = 1.45 * cfg.shirt_flow_strength * shirt_fl + 0.35 * cfg.shirt_flow_strength * nrm_warp
+    uv_sample = (w_uv * 2.0 - 1.0 + uv_warp).clamp(-1.0, 1.0)
+    sampled_rho = sample_reflectance_at_scale(reflectance_1, uv_sample, w_alpha * person_m)
+
+    lit_luma = luminance(w_lit) / 0.75
+    sim_wrinkle = (
+        0.65 * lit_luma + 0.35 * relight_normals_boost(w_nrm, photo.lighting.light_dir_xy)
+    ).clamp(0.45, 1.35)
+    sim_ao = (1.0 - cfg.fni_ao_strength) + cfg.fni_ao_strength * w_ao.clamp(0.15, 1.0)
+    shirt_sh_mod = shirt_sh.clamp(0.05, 2.5).pow(cfg.fni_shading_contrast).clamp(0.12, 2.2)
+    weave = (
+        1.0
+        + 0.022
+        * torch.sin(w_uv[..., 0] * (math.pi * 160.0))
+        * torch.sin(w_uv[..., 1] * (math.pi * 160.0))
+    ).unsqueeze(1)
+    sim_blend = cfg.drape_shading_weight * (1.0 - 0.55 * (shirt_sh_mod - 1.0).abs().clamp(0.0, 0.8))
+    comb_sh = shirt_sh_mod * ((1.0 - sim_blend) + sim_blend * sim_wrinkle) * sim_ao * weave
+
+    light_rgb, exp_scale = lighting_gains(photo.lighting, cfg, rng, img_lin)
+    bf = photo.lighting.black_floor
+    patch_lin = (sampled_rho * comb_sh * light_rgb * exp_scale * (1.0 - bf) + bf).clamp(0.0, 1.0)
+
+    feather = cfg.edge_feather_px * (0.65 + 0.35 * float(h) / 1024.0)
+    soft_quad = tensor_gaussian_blur(w_alpha, feather) if feather >= 0.25 else w_alpha
+    person_soft = (
+        tensor_gaussian_blur(person_m, max(1.3 * float(h) / 640.0, 0.7)) * person_m
+    ).clamp(0.0, 1.0)
+    eff_alpha = (soft_quad * person_soft * (1.0 - limb_m)).clamp(0.0, 1.0)
+
+    comp_lin = blend_fg_bg(img_lin, patch_lin, eff_alpha, photo.lighting, cfg, 0.85)
+    comp_srgb = apply_camera_matching(
+        linear_to_srgb(comp_lin), eff_alpha, photo.lighting, cfg, rng, region_mask=eff_alpha
+    )
+    return comp_srgb, eff_alpha
+
+
+def _composite_fni_v5_item(
+    reflectance_1: torch.Tensor,
+    photo: PreparedFniPhoto,
+    drape: BakedDrape,
+    cfg: CompositeConfig,
+    rng: torch.Generator | None,
+    device: torch.device,
+    *,
+    paper_white: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    img_lin = srgb_to_linear(_u4(photo.image_srgb, device))
+    person_m, limb_m = _u4(photo.person_mask, device), _u4(photo.limb_mask, device)
+    h_grid = _u4(photo.homography_grid, device)
+    has_surf = photo.surface_uv_grid is not None
+    base_uv = _u4(photo.surface_uv_grid, device) if photo.surface_uv_grid is not None else h_grid
+    uv_grid, quad_m = _jitter_uv_and_quad(base_uv, _u4(photo.quad_mask, device), cfg, rng, device)
+
+    w_uv, w_alpha, w_ao, _, w_nrm, _ = warp_drape(
+        drape, h_grid, photo.lighting.light_dir_xy, device
+    )
+    if has_surf:
+        uv_sample = uv_grid.clamp(-1.0, 1.0)
+    else:
+        nrm_warp = w_nrm[:, :2].permute(0, 2, 3, 1)
+        shirt_fl = _u4(photo.shirt_flow, device)
+        uv_warp = (
+            1.45 * cfg.shirt_flow_strength * shirt_fl + 0.35 * cfg.shirt_flow_strength * nrm_warp
+        )
+        uv_sample = (w_uv * 2.0 - 1.0 + uv_warp).clamp(-1.0, 1.0)
+        quad_m = quad_m * w_alpha
+
+    has_gm = photo.garment_mask is not None
+    g_mask = _u4(photo.garment_mask, device) if photo.garment_mask is not None else person_m
+    sampled_rho = sample_reflectance_sharp(
+        reflectance_1, uv_sample, quad_m * g_mask * (1.0 - limb_m)
+    )
+
+    has_alb = photo.shirt_albedo_rgb is not None
+    albedo_rgb = (
+        _u4(photo.shirt_albedo_rgb, device)
+        if photo.shirt_albedo_rgb is not None
+        else img_lin.clamp(0.02, 0.95)
+    )
+    sh_rgb = _u4(photo.shirt_shading_rgb, device) if photo.shirt_shading_rgb is not None else None
+    if photo.shirt_shading_lin is not None:
+        shading_lin = _u4(photo.shirt_shading_lin, device)
+    elif has_alb:
+        shading_lin = (luminance(img_lin) / luminance(albedo_rgb).clamp_min(0.035)).clamp(0.08, 2.4)
+    else:
+        shading_lin = _u4(photo.shirt_shading, device)
+
+    albedo_luma = photo.shirt_albedo_luma if has_alb else float(luminance(img_lin).median().item())
+    is_light = albedo_luma >= cfg.fni_dark_shirt_albedo_thresh
+    use_null = cfg.fni_white_null_space and is_light and (has_alb or sh_rgb is not None)
+    if paper_white is not None and use_null:
+        print_albedo, pw_arg = sampled_rho, paper_white
+        rho_n = (sampled_rho / paper_white.clamp_min(0.4)).clamp(0.0, 1.0)
+        ink_r = (1.0 - rho_n.amin(dim=1, keepdim=True)).clamp(0.0, 1.0)
+        ink_a: torch.Tensor | float = ((ink_r + 1e-4).pow(0.85) - (1e-4**0.85)).clamp(0.0, 1.0)
+    else:
+        pw_arg, ink_a = None, 1.0
+        if is_light:
+            norm_c = (albedo_rgb / luminance(albedo_rgb).clamp_min(1e-4)).clamp(0.80, 1.20)
+            print_albedo = (sampled_rho * (0.85 + 0.15 * norm_c)).clamp(0.0, 1.0)
+        else:
+            print_albedo = (0.90 * sampled_rho + 0.10 * albedo_rgb).clamp(0.0, 1.0)
+
+    weave = _u4(photo.shirt_weave_hp, device) if photo.shirt_weave_hp is not None else None
+    crease = _u4(photo.crease_visibility, device) if photo.crease_visibility is not None else None
+    spec = _u4(photo.shirt_specular, device) if photo.shirt_specular is not None else None
+    output_lin = v5_retexture_and_match(
+        img_lin,
+        print_albedo,
+        shading_lin,
+        w_ao,
+        weave,
+        crease,
+        spec,
+        photo.lighting,
+        photo.shirt_mtf_sigma,
+        cfg,
+        rng,
+        shading_rgb=sh_rgb,
+        paper_white=pw_arg,
+    )
+    eff_alpha = erode_and_feather_v5_alpha(quad_m, g_mask, limb_m, cfg, has_gm)
+    comp_lin = (img_lin * (1.0 - eff_alpha) + output_lin * eff_alpha).clamp(0.0, 1.0)
+    match_a = eff_alpha if isinstance(ink_a, float) else eff_alpha * ink_a
+    return apply_camera_matching(
+        linear_to_srgb(comp_lin), match_a, photo.lighting, cfg, rng, region_mask=match_a
+    ), eff_alpha
 
 
 def composite_fni_batch(
@@ -44,77 +223,23 @@ def composite_fni_batch(
     reflectance = apply_printer_model(
         patch_srgb.expand(batch, -1, -1, -1), printer, rng, deterministic=cfg.deterministic
     )
+    ones = torch.ones((1, 3, 1, 1), device=device, dtype=torch.float32)
+    pw = (
+        apply_printer_model(ones, printer, rng, deterministic=True).float()
+        if (cfg.fni_mode == "v5" and cfg.fni_white_null_space)
+        else None
+    )
     out_frames: list[torch.Tensor] = []
     out_masks: list[torch.Tensor] = []
 
     for i, (photo, drape) in enumerate(zip(photos, drapes, strict=True)):
-        img_lin = srgb_to_linear(
-            photo.image_srgb.to(device=device, dtype=torch.float32).unsqueeze(0)
-        )
-        h = img_lin.shape[2]
-        person_m = photo.person_mask.to(device=device, dtype=torch.float32).unsqueeze(0)
-        limb_m = photo.limb_mask.to(device=device, dtype=torch.float32).unsqueeze(0)
-        shirt_sh = photo.shirt_shading.to(device=device, dtype=torch.float32).unsqueeze(0)
-        shirt_fl = photo.shirt_flow.to(device=device, dtype=torch.float32).unsqueeze(0)
-        h_grid = photo.homography_grid.to(device=device, dtype=torch.float32).unsqueeze(0)
-        quad_m = photo.quad_mask.to(device=device, dtype=torch.float32).unsqueeze(0)
-
-        if not cfg.deterministic and (cfg.uv_jitter > 0.0 or cfg.scale_jitter_range != (1.0, 1.0)):
-            h_grid = h_grid * sample_uniform((1, 1, 1, 2), *cfg.scale_jitter_range, rng, device)
-            h_grid = h_grid + sample_uniform(
-                (1, 1, 1, 2), -cfg.uv_jitter, cfg.uv_jitter, rng, device
+        rho_i = reflectance[i : i + 1]
+        if cfg.fni_mode in ("v1", "v4"):
+            comp_srgb, eff_alpha = _composite_fni_v4_item(rho_i, photo, drape, cfg, rng, device)
+        else:
+            comp_srgb, eff_alpha = _composite_fni_v5_item(
+                rho_i, photo, drape, cfg, rng, device, paper_white=pw
             )
-            quad_m = (
-                ((h_grid[..., 0].abs() <= 1.0) & (h_grid[..., 1].abs() <= 1.0)).float().unsqueeze(1)
-            )
-
-        w_uv, w_alpha, w_ao, _, w_nrm, w_lit = warp_drape(
-            drape, h_grid, photo.lighting.light_dir_xy, device
-        )
-        w_alpha = w_alpha * quad_m * garment_seam_envelope(w_uv)
-        nrm_warp = w_nrm[:, :2].permute(0, 2, 3, 1)
-        uv_warp = (
-            1.45 * cfg.shirt_flow_strength * shirt_fl + 0.35 * cfg.shirt_flow_strength * nrm_warp
-        )
-        uv_sample = (w_uv * 2.0 - 1.0 + uv_warp).clamp(-1.0, 1.0)
-        sampled_rho = sample_reflectance_at_scale(
-            reflectance[i : i + 1], uv_sample, w_alpha * person_m
-        )
-
-        lit_luma = (0.2126 * w_lit[:, 0:1] + 0.7152 * w_lit[:, 1:2] + 0.0722 * w_lit[:, 2:3]) / 0.75
-        sim_wrinkle = (
-            0.65 * lit_luma + 0.35 * relight_normals_boost(w_nrm, photo.lighting.light_dir_xy)
-        ).clamp(0.45, 1.35)
-        sim_ao = (1.0 - cfg.fni_ao_strength) + cfg.fni_ao_strength * w_ao.clamp(0.15, 1.0)
-        shirt_sh_mod = shirt_sh.clamp(0.05, 2.5).pow(cfg.fni_shading_contrast).clamp(0.12, 2.2)
-        weave = (
-            1.0
-            + 0.022
-            * torch.sin(w_uv[..., 0] * (math.pi * 160.0))
-            * torch.sin(w_uv[..., 1] * (math.pi * 160.0))
-        ).unsqueeze(1)
-        sim_blend = cfg.drape_shading_weight * (
-            1.0 - 0.55 * (shirt_sh_mod - 1.0).abs().clamp(0.0, 0.8)
-        )
-        comb_sh = shirt_sh_mod * ((1.0 - sim_blend) + sim_blend * sim_wrinkle) * sim_ao * weave
-
-        light_rgb, exp_scale = lighting_gains(photo.lighting, cfg, rng, img_lin)
-        bf = photo.lighting.black_floor
-        patch_lin = (sampled_rho * comb_sh * light_rgb * exp_scale * (1.0 - bf) + bf).clamp(
-            0.0, 1.0
-        )
-
-        feather = cfg.edge_feather_px * (0.65 + 0.35 * float(h) / 1024.0)
-        soft_quad = tensor_gaussian_blur(w_alpha, feather) if feather >= 0.25 else w_alpha
-        person_soft = (
-            tensor_gaussian_blur(person_m, max(1.3 * float(h) / 640.0, 0.7)) * person_m
-        ).clamp(0.0, 1.0)
-        eff_alpha = (soft_quad * person_soft * (1.0 - limb_m)).clamp(0.0, 1.0)
-
-        comp_lin = blend_fg_bg(img_lin, patch_lin, eff_alpha, photo.lighting, cfg, 0.85)
-        comp_srgb = apply_camera_matching(
-            linear_to_srgb(comp_lin), eff_alpha, photo.lighting, cfg, rng, region_mask=eff_alpha
-        )
         out_frames.append(comp_srgb)
         out_masks.append(eff_alpha)
 

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from PIL import Image
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from yolo_patch_forge.photoreal.coco_photos import PhotoSplitManifest
 from yolo_patch_forge.photoreal.config import AttackObjective, PhotorealBenchConfig
@@ -24,6 +24,8 @@ class FrozenCandidate(BaseModel):
     split_path: str
     split_sha256: str
     physical_side_cm: float
+    compositor_mode: str = "v5"
+    compositor_config: dict[str, object] = Field(default_factory=dict)
     config: dict[str, object]
     val_metrics: dict[str, object]
     frozen_at: str
@@ -43,6 +45,12 @@ def freeze_candidate(
     val_metrics: dict[str, object],
     out_path: Path | None = None,
 ) -> FrozenCandidate:
+    comp_dump = cfg.composite.model_dump(mode="json")
+    comp_mode = (
+        str(cfg.composite.fni_mode)
+        if cfg.objective == "fni"
+        else ("v2" if cfg.composite.fpi_render_hardware else "v1")
+    )
     frozen = FrozenCandidate(
         objective=cfg.objective,
         patch_path=str(patch_path),
@@ -50,6 +58,8 @@ def freeze_candidate(
         split_path=str(split_path),
         split_sha256=sha256_file(split_path),
         physical_side_cm=cfg.fpi_physical_side_cm if cfg.objective == "fpi" else 34.0,
+        compositor_mode=comp_mode,
+        compositor_config=comp_dump,
         config=cfg.model_dump(mode="json"),
         val_metrics=val_metrics,
         frozen_at=datetime.now(UTC).isoformat(),

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import torch
@@ -19,6 +20,7 @@ from torchvision.models import MobileNet_V3_Large_Weights, MobileNetV3, mobilene
 from yolo_patch_forge.attacks.patch_io import load_patch_tensor
 from yolo_patch_forge.config import PrinterConfig
 from yolo_patch_forge.photoreal.benchmark import compositor_variants
+from yolo_patch_forge.photoreal.clip_filter import load_printed_shirt_manifest
 from yolo_patch_forge.photoreal.coco_photos import (
     PhotoSplitManifest,
     prepare_fni_photo,
@@ -221,6 +223,152 @@ def _fit_and_score(train_feats: torch.Tensor, val_feats: torch.Tensor) -> dict[s
 
 def _stack_pairs(pairs: CropPairs) -> list[torch.Tensor]:
     return [real for real, _ in pairs] + [comp for _, comp in pairs]
+
+
+def _printed_probe_config(mode: Literal["v4", "v5"]) -> CompositeConfig:
+    return CompositeConfig(
+        deterministic=True,
+        fni_mode=mode,
+        match_blur=True,
+        match_noise=True,
+        remove_shirt_logo=True,
+        hflip_prob=0.0,
+    )
+
+
+def _probe_real_vs_composite(
+    real_train: list[torch.Tensor],
+    comp_train: list[torch.Tensor],
+    real_val: list[torch.Tensor],
+    comp_val: list[torch.Tensor],
+    mobilenet: MobileNetV3,
+    device: str,
+) -> dict[str, float]:
+    train_crops = real_train + comp_train
+    val_crops = real_val + comp_val
+    cnn = _fit_and_score(
+        _cnn_features(mobilenet, train_crops, device),
+        _cnn_features(mobilenet, val_crops, device),
+    )
+    forensic = _fit_and_score(_forensic_matrix(train_crops), _forensic_matrix(val_crops))
+
+    return {
+        "cnn_val_auc": cnn["auc"],
+        "cnn_val_acc": cnn["acc"],
+        "forensic_val_auc": forensic["auc"],
+        "forensic_val_acc": forensic["acc"],
+    }
+
+
+def run_printed_shirt_realism_eval(
+    v4_patch_path: Path,
+    v5_patch_path: Path,
+    manifest: PhotoSplitManifest,
+    drapes: list[BakedDrape],
+    coco_dir: Path,
+    printed_manifest_path: Path,
+    cfg: PhotorealBenchConfig,
+    *,
+    device: str = "cuda",
+    max_train: int = 96,
+    save_json: Path | None = None,
+) -> dict[str, object]:
+    """Fairly discriminate real printed-shirt crops from v4/v5 printed-shirt composites."""
+    manifest.verify_disjoint()
+    if cfg.objective != "fni":
+        raise ValueError("printed-shirt realism eval requires objective='fni'")
+    if not drapes:
+        raise ValueError("at least one baked drape is required for realism eval")
+    printed_records = load_printed_shirt_manifest(printed_manifest_path)
+    if len(printed_records) < 2:
+        raise ValueError("printed-shirt realism eval requires at least two real crops")
+
+    record_ids = {record.image_id for record in printed_records}
+    split_ids = {
+        record.image_id
+        for records in (
+            manifest.fni_train,
+            manifest.fni_val,
+            manifest.fni_test,
+            manifest.fpi_train,
+            manifest.fpi_val,
+            manifest.fpi_test,
+        )
+        for record in records
+    }
+    split_ids.update(manifest.fni_test_v1_burned)
+    split_ids.update(manifest.fni_test_v2_burned)
+    split_ids.update(manifest.fpi_test_v1_burned)
+    overlap = sorted(record_ids & split_ids)
+    if overlap:
+        raise ValueError(f"printed-shirt records overlap benchmark splits: {overlap[:8]}")
+
+    n_val = min(len(manifest.fni_val), max(1, len(printed_records) // 5))
+    if len(printed_records) >= 48:
+        n_val = min(len(manifest.fni_val), len(printed_records) - 1)
+    n_train = min(len(manifest.fni_train), max_train, len(printed_records) - n_val)
+    if n_train < 1 or n_val < 1:
+        raise ValueError("printed-shirt realism eval requires non-empty train and val cohorts")
+
+    real_train_records = printed_records[:n_train]
+    real_val_records = printed_records[n_train : n_train + n_val]
+    real_train = [
+        load_patch_tensor(Path(record.crop_path), device="cpu").float()[0]
+        for record in real_train_records
+    ]
+    real_val = [
+        load_patch_tensor(Path(record.crop_path), device="cpu").float()[0]
+        for record in real_val_records
+    ]
+    train_photos = [
+        prepare_fni_photo(record, coco_dir, cfg.img_size, remove_shirt_logo=True)
+        for record in manifest.fni_train[:n_train]
+    ]
+    val_photos = [
+        prepare_fni_photo(record, coco_dir, cfg.img_size, remove_shirt_logo=True)
+        for record in manifest.fni_val[:n_val]
+    ]
+    if len(real_val_records) != len(val_photos):
+        raise ValueError("printed realism val cohorts must have equal real and composite counts")
+
+    printer = PrinterConfig(
+        profile="epson_enhanced_matte", physical_width_cm=34.0, physical_height_cm=34.0
+    )
+    textures = {
+        "fni_v4_printed_vs_real": load_patch_tensor(v4_patch_path, 256, device).float(),
+        "fni_v5_printed_vs_real": load_patch_tensor(v5_patch_path, 256, device).float(),
+    }
+    mobilenet = _load_mobilenet(device)
+    arms: dict[str, object] = {}
+    for arm_name, texture in textures.items():
+        mode = "v4" if arm_name.startswith("fni_v4") else "v5"
+        comp = _printed_probe_config(mode)
+        comp_train = [
+            composite
+            for _, composite in _fni_crop_pairs(train_photos, drapes, texture, printer, comp)
+        ]
+        comp_val = [
+            composite
+            for _, composite in _fni_crop_pairs(val_photos, drapes, texture, printer, comp)
+        ]
+        arms[arm_name] = _probe_real_vs_composite(
+            real_train, comp_train, real_val, comp_val, mobilenet, device
+        )
+
+    report: dict[str, object] = {
+        "objective": "fni",
+        "eval_split": "val",
+        "real_train_count": len(real_train),
+        "real_val_count": len(real_val),
+        "v4_patch": str(v4_patch_path),
+        "v5_patch": str(v5_patch_path),
+        "printed_manifest": str(printed_manifest_path),
+        "arms": arms,
+    }
+    if save_json is not None:
+        save_json.parent.mkdir(parents=True, exist_ok=True)
+        save_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
 
 
 def run_realism_eval(

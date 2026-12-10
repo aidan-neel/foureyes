@@ -19,7 +19,7 @@ from yolo_patch_forge.photoreal.coco_photos import (
 )
 from yolo_patch_forge.photoreal.config import PhotoSplitConfig
 from yolo_patch_forge.photoreal.depth_model import MetricDepthEstimator
-from yolo_patch_forge.photoreal.depth_surface import find_best_support_mount
+from yolo_patch_forge.photoreal.depth_surface import SurfaceMount, find_best_support_mount
 from yolo_patch_forge.photoreal.photo_analysis import (
     KP_LEFT_HIP,
     KP_LEFT_SHOULDER,
@@ -28,7 +28,9 @@ from yolo_patch_forge.photoreal.photo_analysis import (
     compute_shirt_plainness_score,
     compute_torso_patch_quad,
     photo_color_and_shirt_luma,
+    rasterize_coco_polygons,
 )
+from yolo_patch_forge.photoreal.shirt_surface import score_shirt_wrinkles
 
 _ANNOTATION_ZIP = "annotations_trainval2017.zip"
 _KEYPOINTS_MEMBER = "annotations/person_keypoints_val2017.json"
@@ -79,7 +81,6 @@ def _is_qualifying_upright_person(
         or not (0.38 <= sh_w / max(torso_h, 1.0) <= 1.55)
     ):
         return False
-
     return all(
         0.02 * img_w <= pt[0] <= 0.98 * img_w and 0.02 * img_h <= pt[1] <= 0.98 * img_h
         for pt in (ls, rs, lh, rh)
@@ -98,10 +99,12 @@ def _sample_fpi_placement_norm(
     h_frac = float(rng.uniform(0.20, 0.40))
     w_frac = min(0.72, h_frac * (img_h / max(float(img_w), 1.0)))
     max_x1, max_y1 = max(0.94 - w_frac, 0.07), max(0.62 - h_frac, 0.08)
-    cands: list[tuple[float, float, float, float]] = []
-    for _ in range(12):
-        x1, y1 = float(rng.uniform(0.06, max_x1)), float(rng.uniform(0.07, max_y1))
-        cands.append((x1, y1, x1 + w_frac, y1 + h_frac))
+    cands = [
+        (x, y, x + w_frac, y + h_frac)
+        for x, y in (
+            (float(rng.uniform(0.06, max_x1)), float(rng.uniform(0.07, max_y1))) for _ in range(12)
+        )
+    ]
 
     focal: list[tuple[float, float, float, float]] = []
     for ann in anns or ():
@@ -112,11 +115,8 @@ def _sample_fpi_placement_norm(
         bn = (bx / img_w, by / img_h, (bx + bw) / img_w, (by + bh) / img_h)
         cid = int(ann.get("category_id", -1))
         if cid in _FPI_SURFACE_IDS:
-            sx1 = float(
-                np.clip(
-                    0.5 * (bn[0] + bn[2]) + rng.uniform(-0.08, 0.08) - 0.5 * w_frac, 0.06, max_x1
-                )
-            )
+            cx = 0.5 * (bn[0] + bn[2]) + float(rng.uniform(-0.08, 0.08)) - 0.5 * w_frac
+            sx1 = float(np.clip(cx, 0.06, max_x1))
             sy1 = float(np.clip(bn[1] - 0.80 * h_frac, 0.06, max(0.86 - h_frac, 0.07)))
             cands.append((sx1, sy1, sx1 + w_frac, sy1 + h_frac))
         if cid in _FPI_FOCAL_IDS:
@@ -142,13 +142,11 @@ def _sample_fpi_placement_norm(
             ix1, ix2 = max(0, int(cx1 * 96)), min(96, max(int(cx1 * 96) + 1, int(cx2 * 96)))
             iy1, iy2 = max(0, int(cy1 * 96)), min(96, max(int(cy1 * 96) + 1, int(cy2 * 96)))
             gm, lm = float(grad_m[iy1:iy2, ix1:ix2].mean()), float(gray_m[iy1:iy2, ix1:ix2].mean())
-            sky_pen = (
-                1.5
-                if (lm < 0.08 or (cy1 < 0.24 and lm > 0.88))
-                else 2.2
-                if (cy1 < 0.32 and gm < 0.035 and lm > max(0.50, low_med * 1.25))
-                else 0.0
-            )
+            sky_pen = 0.0
+            if lm < 0.08 or (cy1 < 0.24 and lm > 0.88):
+                sky_pen = 1.5
+            elif cy1 < 0.32 and gm < 0.035 and lm > max(0.50, low_med * 1.25):
+                sky_pen = 2.2
             cost += gm * 3.8 + sky_pen
         c_area = max((cx2 - cx1) * (cy2 - cy1), 1e-6)
         for ox1, oy1, ox2, oy2 in focal:
@@ -163,7 +161,10 @@ def _sample_fpi_placement_norm(
 
 
 def _collect_fni_pool(
-    kp_data: dict[str, Any], cfg: PhotoSplitConfig, exclude_ids: set[int] | None = None
+    kp_data: dict[str, Any],
+    cfg: PhotoSplitConfig,
+    exclude_ids: set[int] | None = None,
+    wrinkle_scores: dict[int, float] | None = None,
 ) -> tuple[list[FniPhotoRecord], list[FniPhotoRecord], dict[int, bool]]:
     images_by_id = {int(im["id"]): im for im in kp_data["images"]}
     anns_by = _anns_by_img(kp_data)
@@ -189,9 +190,12 @@ def _collect_fni_pool(
         rgb_u8 = _load_rgb(img_path)
         plain = compute_shirt_plainness_score(rgb_u8, quad)
         sat, med_luma, _ = photo_color_and_shirt_luma(rgb_u8, quad)
+        if wrinkle_scores is not None:
+            wrinkle_scores[iid] = score_shirt_wrinkles(
+                rgb_u8, quad, rasterize_coco_polygons(best["segmentation"], h, w)
+            )
         front_by_id[iid] = bool(
-            kp_arr[KP_RIGHT_SHOULDER, 0] < kp_arr[KP_LEFT_SHOULDER, 0]
-            and (kp_arr[0, 2] > 0 or kp_arr[1, 2] > 0 or kp_arr[2, 2] > 0)
+            kp_arr[KP_RIGHT_SHOULDER, 0] < kp_arr[KP_LEFT_SHOULDER, 0] and (kp_arr[:3, 2] > 0).any()
         )
         rec = FniPhotoRecord(
             image_id=iid,
@@ -210,6 +214,18 @@ def _collect_fni_pool(
     return primary, fallback, front_by_id
 
 
+def _fni_sort_key(r: FniPhotoRecord) -> tuple[int, float, int]:
+    return (0 if r.person_count == 1 else 1, r.plainness_score, r.image_id)
+
+
+def _ordered_fni(
+    primary: list[FniPhotoRecord], fallback: list[FniPhotoRecord], need: int
+) -> list[FniPhotoRecord]:
+    return sorted(primary, key=_fni_sort_key) + (
+        sorted(fallback, key=_fni_sort_key) if len(primary) < need else []
+    )
+
+
 def _sample_fni_front_back(
     primary: list[FniPhotoRecord],
     fallback: list[FniPhotoRecord],
@@ -217,13 +233,9 @@ def _sample_fni_front_back(
     need: int,
     rng: np.random.Generator,
 ) -> list[FniPhotoRecord]:
-    def _key(r: FniPhotoRecord) -> tuple[int, float, int]:
-        return (0 if r.person_count == 1 else 1, r.plainness_score, r.image_id)
-
-    ordered = sorted(primary, key=_key) + (
-        sorted(fallback, key=_key) if len(primary) < need else []
-    )
-    pool = ordered[: min(len(ordered), int(need * 1.6))]
+    pool = _ordered_fni(primary, fallback, need)[
+        : min(len(primary) + len(fallback), int(need * 1.6))
+    ]
     front = [r for r in pool if front_by_id.get(r.image_id, True)]
     back = [r for r in pool if not front_by_id.get(r.image_id, True)]
     n_back = min(len(back), max(0, round(0.22 * need)))
@@ -238,6 +250,16 @@ def _sample_fni_front_back(
     return chosen
 
 
+def _mount_fields(mount: SurfaceMount) -> dict[str, Any]:
+    return {
+        "placement_box_norm": mount.box_norm,
+        "mount_kind": mount.mount_kind,
+        "wall_depth_m": mount.wall_depth_m,
+        "plane_abc": mount.plane_abc,
+        "surface_score": mount.score,
+    }
+
+
 def _build_fpi_record(
     im: dict[str, Any],
     anns: list[dict[str, Any]],
@@ -248,42 +270,26 @@ def _build_fpi_record(
     iid, w, h, fname = int(im["id"]), int(im["width"]), int(im["height"]), str(im["file_name"])
     rgb_u8 = _load_rgb(images_dir / fname)
     if depth_estimator is None:
+        box = _sample_fpi_placement_norm(rng, w, h, rgb_u8=rgb_u8, anns=anns)
         return FpiPhotoRecord(
-            image_id=iid,
-            file_name=fname,
-            width=w,
-            height=h,
-            placement_box_norm=_sample_fpi_placement_norm(rng, w, h, rgb_u8=rgb_u8, anns=anns),
+            image_id=iid, file_name=fname, width=w, height=h, placement_box_norm=box
         )
     depth_m = depth_estimator.predict_depth_m(rgb_u8, cache_key=f"coco_{iid}")
     mount = find_best_support_mount(rgb_u8, depth_m, anns)
     if mount is None or not mount.valid:
         return None
-    return FpiPhotoRecord(
-        image_id=iid,
-        file_name=fname,
-        width=w,
-        height=h,
-        placement_box_norm=mount.box_norm,
-        mount_kind=mount.mount_kind,
-        wall_depth_m=mount.wall_depth_m,
-        plane_abc=mount.plane_abc,
-        surface_score=mount.score,
-    )
+    return FpiPhotoRecord(image_id=iid, file_name=fname, width=w, height=h, **_mount_fields(mount))
 
 
 def _fpi_tiers(
     inst_data: dict[str, Any], cfg: PhotoSplitConfig, exclude_ids: set[int] | None = None
 ) -> tuple[list[list[dict[str, Any]]], defaultdict[int, list[dict[str, Any]]]]:
     anns_by = _anns_by_img(inst_data)
-    person_ids = {
+    blocked = {
         int(a["image_id"]) for a in inst_data["annotations"] if int(a["category_id"]) == 1
-    }
-    blocked = person_ids | (exclude_ids or set())
+    } | (exclude_ids or set())
     images_dir = cfg.coco_dir / "images"
-    urban: list[dict[str, Any]] = []
-    neutral: list[dict[str, Any]] = []
-    rest: list[dict[str, Any]] = []
+    urban, neutral, rest = [], [], []
     for im in sorted(inst_data["images"], key=lambda x: int(x["id"])):
         iid = int(im["id"])
         if iid in blocked or min(int(im["width"]), int(im["height"])) < 360:
@@ -291,9 +297,10 @@ def _fpi_tiers(
         if not (images_dir / str(im["file_name"])).is_file():
             continue
         cids = {int(a["category_id"]) for a in anns_by[iid]}
-        (
+        target = (
             rest if (cids & _FPI_EXCLUDE_IDS) else urban if (cids & _FPI_URBAN_IDS) else neutral
-        ).append(im)
+        )
+        target.append(im)
 
     return [urban, neutral, rest], anns_by
 
@@ -329,10 +336,7 @@ def build_or_load_splits_impl(
     need_fni = cfg.fni_train_count + cfg.fni_val_count + cfg.fni_test_count
     chosen_fni = _sample_fni_front_back(primary, fallback, front_by_id, need_fni, rng)
     n_tr, n_va = cfg.fni_train_count, cfg.fni_val_count
-    fni_te = sorted(
-        chosen_fni[n_tr + n_va : need_fni],
-        key=lambda r: (0 if r.person_count == 1 else 1, r.plainness_score, r.image_id),
-    )
+    fni_te = sorted(chosen_fni[n_tr + n_va : need_fni], key=_fni_sort_key)
 
     tiers, anns_by = _fpi_tiers(inst_data, cfg)
     need_fpi = cfg.fpi_train_count + cfg.fpi_val_count + cfg.fpi_test_count
@@ -362,6 +366,23 @@ def build_or_load_splits_impl(
     )
 
 
+def _recompute_fni(rec: FniPhotoRecord) -> FniPhotoRecord:
+    kp = np.asarray(rec.keypoints, dtype=np.float32).reshape(17, 3)
+    q = compute_torso_patch_quad(kp, rec.width, rec.height, width_frac=1.12, height_aspect=1.25)
+    return rec.model_copy(
+        update={"torso_quad": [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in q]}
+    )
+
+
+def _merge_burned(
+    existing: list[int],
+    retired: list[FniPhotoRecord] | list[FpiPhotoRecord],
+    extra: list[int],
+    keep: set[int],
+) -> list[int]:
+    return sorted((set(existing) | {r.image_id for r in retired} | set(extra)) - keep)
+
+
 def carve_v2_splits_impl(
     existing_manifest_path: Path,
     cfg: PhotoSplitConfig,
@@ -373,27 +394,14 @@ def carve_v2_splits_impl(
     kp_data, inst_data = _load_coco_jsons(cfg.coco_dir)
     rng, images_dir = np.random.default_rng(cfg.seed + 2), cfg.coco_dir / "images"
 
-    def _recompute_fni(rec: FniPhotoRecord) -> FniPhotoRecord:
-        kp = np.asarray(rec.keypoints, dtype=np.float32).reshape(17, 3)
-        q = compute_torso_patch_quad(kp, rec.width, rec.height, width_frac=1.12, height_aspect=1.25)
-        return rec.model_copy(
-            update={"torso_quad": [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in q]}
-        )
-
     fni_tr = [_recompute_fni(r) for r in old.fni_train]
     fni_va = [_recompute_fni(r) for r in old.fni_val]
     fni_keep = {r.image_id for r in (*fni_tr, *fni_va)}
-    fni_burned = sorted(
-        (
-            set(old.fni_test_v1_burned)
-            | {r.image_id for r in old.fni_test}
-            | set(cfg.retired_test_fni_ids)
-        )
-        - fni_keep
+    fni_burned = _merge_burned(
+        old.fni_test_v1_burned, old.fni_test, cfg.retired_test_fni_ids, fni_keep
     )
     pri, fb, front = _collect_fni_pool(kp_data, cfg, exclude_ids=fni_keep | set(fni_burned))
     fni_te = _sample_fni_front_back(pri, fb, front, cfg.fni_test_count, rng)
-
     anns_by = _anns_by_img(inst_data)
 
     def _upgrade_fpi(rec: FpiPhotoRecord) -> FpiPhotoRecord:
@@ -402,30 +410,13 @@ def carve_v2_splits_impl(
         rgb_u8 = _load_rgb(images_dir / rec.file_name)
         depth_m = depth_estimator.predict_depth_m(rgb_u8, cache_key=f"coco_{rec.image_id}")
         mount = find_best_support_mount(rgb_u8, depth_m, anns_by[rec.image_id])
-        if mount is None or not mount.valid:
-            return rec
-        return rec.model_copy(
-            update={
-                "placement_box_norm": mount.box_norm,
-                "mount_kind": mount.mount_kind,
-                "wall_depth_m": mount.wall_depth_m,
-                "plane_abc": mount.plane_abc,
-                "surface_score": mount.score,
-            }
-        )
+        return rec.model_copy(update=_mount_fields(mount)) if (mount and mount.valid) else rec
 
-    fpi_tr, fpi_va = (
-        [_upgrade_fpi(r) for r in old.fpi_train],
-        [_upgrade_fpi(r) for r in old.fpi_val],
-    )
+    fpi_tr = [_upgrade_fpi(r) for r in old.fpi_train]
+    fpi_va = [_upgrade_fpi(r) for r in old.fpi_val]
     fpi_keep = {r.image_id for r in (*fpi_tr, *fpi_va)}
-    fpi_burned = sorted(
-        (
-            set(old.fpi_test_v1_burned)
-            | {r.image_id for r in old.fpi_test}
-            | set(cfg.retired_test_fpi_ids)
-        )
-        - fpi_keep
+    fpi_burned = _merge_burned(
+        old.fpi_test_v1_burned, old.fpi_test, cfg.retired_test_fpi_ids, fpi_keep
     )
     tiers, _ = _fpi_tiers(inst_data, cfg, exclude_ids=fpi_keep | set(fpi_burned))
     fpi_te: list[FpiPhotoRecord] = []
@@ -434,8 +425,9 @@ def carve_v2_splits_impl(
             if len(fpi_te) >= cfg.fpi_test_count:
                 break
             im = tier[int(idx)]
-            rec = _build_fpi_record(im, anns_by[int(im["id"])], images_dir, rng, depth_estimator)
-            if rec is not None:
+            if rec := _build_fpi_record(
+                im, anns_by[int(im["id"])], images_dir, rng, depth_estimator
+            ):
                 fpi_te.append(rec)
 
     return _save_manifest(
@@ -452,3 +444,42 @@ def carve_v2_splits_impl(
         ),
         cfg.split_path,
     )
+
+
+def carve_v3_fni_splits_impl(
+    existing_manifest_path: Path, cfg: PhotoSplitConfig
+) -> PhotoSplitManifest:
+    """Retire v2 FNI test IDs to `fni_test_v2_burned` and carve 48 wrinkled FNI `test_v3`."""
+    old = PhotoSplitManifest.model_validate_json(existing_manifest_path.read_text("utf-8"))
+    kp_data, _ = _load_coco_jsons(cfg.coco_dir)
+    rng = np.random.default_rng(cfg.seed + 3)
+
+    fni_tr = [_recompute_fni(r) for r in old.fni_train]
+    fni_va = [_recompute_fni(r) for r in old.fni_val]
+    fni_keep = {r.image_id for r in (*fni_tr, *fni_va)} | set(old.fni_test_v1_burned)
+    v2_burned = _merge_burned(
+        old.fni_test_v2_burned, old.fni_test, cfg.retired_test_fni_ids, fni_keep
+    )
+    fpi_used = {r.image_id for r in (*old.fpi_train, *old.fpi_val, *old.fpi_test)} | set(
+        old.fpi_test_v1_burned
+    )
+    blocked = fni_keep | set(v2_burned) | fpi_used
+
+    wrinkles: dict[int, float] = {}
+    pri, fb, front = _collect_fni_pool(kp_data, cfg, exclude_ids=blocked, wrinkle_scores=wrinkles)
+    need = cfg.fni_test_count
+    pool = _ordered_fni(pri, fb, need)[: max(need * 3, 144)]
+    by_wrinkle = sorted(pool, key=lambda r: wrinkles.get(r.image_id, 0.0), reverse=True)
+    n_wrink = min(len(by_wrinkle), max((need + 1) // 2, 1))
+    wrink_pool = by_wrinkle[: min(len(by_wrinkle), max(n_wrink * 2, need))]
+    chosen = [wrink_pool[int(i)] for i in rng.permutation(len(wrink_pool))[:n_wrink]]
+    rem = [r for r in pool if r.image_id not in {x.image_id for x in chosen}]
+    fni_te = chosen + _sample_fni_front_back(rem, [], front, max(0, need - len(chosen)), rng)
+    rng.shuffle(fni_te)  # type: ignore[arg-type]
+    upd = {
+        "fni_train": fni_tr,
+        "fni_val": fni_va,
+        "fni_test": fni_te[:need],
+        "fni_test_v2_burned": v2_burned,
+    }
+    return _save_manifest(old.model_copy(update=upd), cfg.split_path)

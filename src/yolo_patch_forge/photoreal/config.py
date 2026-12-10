@@ -119,6 +119,16 @@ class CompositeConfig(BaseModel):
     fni_shading_contrast: float = Field(default=1.25, ge=0.5, le=2.5)
     fpi_render_hardware: bool = True
     fpi_use_depth_occlusion: bool = True
+    fni_mode: Literal["v1", "v4", "v5"] = "v5"
+    fni_use_garment_parser: bool = True
+    fni_use_depth_surface: bool = True
+    fni_arc_length_strength: float = Field(default=1.0, ge=0.0, le=2.0)
+    fni_crease_occlusion_strength: float = Field(default=0.75, ge=0.0, le=1.0)
+    fni_weave_strength: float = Field(default=1.0, ge=0.0, le=2.0)
+    fni_dark_shirt_albedo_thresh: float = Field(default=0.24, ge=0.0, le=1.0)
+    fni_seam_margin_px: float = Field(default=3.0, ge=0.0, le=15.0)
+    fni_white_null_space: bool = True
+    fni_use_surface_cache: bool = True
 
 
 class PhotorealTrainConfig(BaseModel):
@@ -152,6 +162,12 @@ class PhotorealTrainConfig(BaseModel):
     nps_weight: float = Field(default=0.06, ge=0.0)
     nps_ceiling: float | None = 0.03
     gamut_weight: float = Field(default=0.08, ge=0.0)
+    init_mode: Literal["pyramid_random", "white_noise"] = "white_noise"
+    init_white_level: float = Field(default=0.96, ge=0.5, le=1.0)
+    init_noise_std: float = Field(default=0.04, ge=0.0, le=0.25)
+    ink_budget: float | None = Field(default=None, gt=0.0, le=1.0)
+    ink_budget_weight: float = Field(default=0.0, ge=0.0)
+    ink_metric: Literal["cmyk", "luma"] = "cmyk"
     lse_beta: float = Field(default=8.0, gt=0.0)
     topk_anchors: int = Field(default=32, ge=1)
     fni_margin: float = Field(default=0.05, ge=0.0, lt=0.9)

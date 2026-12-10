@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import torch
 import torch.nn.functional as F
 
 from yolo_patch_forge.attacks import gbuffer_objectives as gobj
 from yolo_patch_forge.attacks.losses import Box
+from yolo_patch_forge.config import PrinterConfig
 from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
 from yolo_patch_forge.photoreal.config import (
     CompositeConfig,
@@ -14,6 +17,54 @@ from yolo_patch_forge.photoreal.config import (
     PhotorealTrainConfig,
 )
 from yolo_patch_forge.photoreal.photo_analysis import bbox_iou_xyxy
+from yolo_patch_forge.sim3d.isp import apply_printer_model
+
+
+def epson_paper_white_ref(printer: PrinterConfig, device: torch.device) -> torch.Tensor:
+    """Mean deterministic printed reflectance of unprinted white paper."""
+    white = torch.ones((1, 3, 4, 4), device=device)
+    printed = apply_printer_model(white, printer, None, deterministic=True)
+    return printed.mean(dim=(2, 3), keepdim=True).clamp_min(0.1)
+
+
+def compute_ink_coverage(
+    reflectance_lin: torch.Tensor, paper_white: torch.Tensor | None = None
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Physical CMYK and luminance ink coverage of linear print reflectance."""
+    white = reflectance_lin.new_tensor(0.88) if paper_white is None else paper_white
+    rho = (reflectance_lin / white.to(reflectance_lin)).clamp(0.0, 1.0)
+    ink_luma = (
+        (1.0 - (0.2126 * rho[:, 0] + 0.7152 * rho[:, 1] + 0.0722 * rho[:, 2]))
+        .clamp(0.0, 1.0)
+        .mean()
+    )
+    c = (1.0 - rho[:, 0]).clamp(0.0, 1.0)
+    m = (1.0 - rho[:, 1]).clamp(0.0, 1.0)
+    y = (1.0 - rho[:, 2]).clamp(0.0, 1.0)
+    k = torch.minimum(torch.minimum(c, m), y)
+    ink_px = (k + 0.5 * ((c - k) + (m - k) + (y - k))).clamp(0.0, 1.0)
+    return ink_px.mean(), ink_luma
+
+
+def compute_ink_budget_loss(
+    reflectance_lin: torch.Tensor,
+    budget: float | None,
+    weight: float,
+    *,
+    metric: Literal["cmyk", "luma"] = "cmyk",
+    paper_white: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, float, float]:
+    """Hinge-barrier ink budget loss plus exact CMYK and luma coverage values."""
+    ink_cmyk, ink_luma = compute_ink_coverage(reflectance_lin, paper_white)
+    cmyk_value = float(ink_cmyk.item())
+    luma_value = float(ink_luma.item())
+    if budget is None or weight <= 0.0:
+        return reflectance_lin.new_tensor(0.0), cmyk_value, luma_value
+
+    coverage = ink_cmyk if metric == "cmyk" else ink_luma
+    excess = F.relu(coverage - budget)
+    loss = weight * (excess + 4.0 * excess.pow(2))
+    return loss, cmyk_value, luma_value
 
 
 def _fni_target_anchor_mask(boxes: torch.Tensor, target_boxes: list[Box]) -> torch.Tensor:
@@ -162,9 +213,10 @@ def _predict_frames(
     return detections
 
 
-def _matched_person_conf(
+def matched_person_conf(
     detections: list[Detection], gt_box: Box, cfg: PhotorealBenchConfig
 ) -> float:
+    """Return the highest target-class confidence matching `gt_box` by IoU."""
     best = 0.0
     for det in detections:
         det_box = (det.x1, det.y1, det.x2, det.y2)
@@ -176,9 +228,10 @@ def _matched_person_conf(
     return best
 
 
-def _on_cloth_person_conf(
+def on_cloth_person_conf(
     detections: list[Detection], placed_box: Box, cfg: PhotorealBenchConfig
 ) -> float:
+    """Return the highest target-class confidence whose center falls inside the grown cloth box."""
     x1, y1, x2, y2 = placed_box
     grow_x = cfg.fpi_box_grow * max(x2 - x1, 1.0)
     grow_y = cfg.fpi_box_grow * max(y2 - y1, 1.0)
@@ -189,6 +242,10 @@ def _on_cloth_person_conf(
         if det.class_id == cfg.target_class_id and inside:
             best = max(best, det.confidence)
     return best
+
+
+_matched_person_conf = matched_person_conf
+_on_cloth_person_conf = on_cloth_person_conf
 
 
 def _target_count(detections: list[Detection], cfg: PhotorealBenchConfig) -> int:

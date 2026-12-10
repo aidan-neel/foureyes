@@ -30,11 +30,15 @@ from yolo_patch_forge.photoreal.drape_render import BakedDrape
 from yolo_patch_forge.photoreal.objectives import (
     _fni_training_eot,
     _objective_terms,
+    compute_ink_budget_loss,
+    compute_ink_coverage,
+    epson_paper_white_ref,
 )
 from yolo_patch_forge.photoreal.objectives import (
     compute_vanishing_fni_loss as compute_vanishing_fni_loss,
 )
 from yolo_patch_forge.sim3d.epson_matte import compute_epson_gamut_loss, epson_soft_proof_srgb
+from yolo_patch_forge.sim3d.isp import apply_printer_model
 
 PreparedPhoto = PreparedFniPhoto | PreparedFpiPhoto
 
@@ -54,6 +58,7 @@ class _TrainContext:
     drapes: list[BakedDrape]
     ensemble: YOLOEnsemble
     printer: PrinterConfig
+    paper_white: torch.Tensor
     np_rng: np.random.Generator
     torch_rng: torch.Generator
     device: torch.device
@@ -178,12 +183,23 @@ def _forward_ensemble_step(
 
 
 def _regularization_loss(
-    patch: torch.Tensor, cfg: PhotorealTrainConfig
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    patch: torch.Tensor,
+    cfg: PhotorealTrainConfig,
+    printer: PrinterConfig,
+    paper_white: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float, float]:
     tv, nps, gamut = (
         compute_tv_loss(patch),
         compute_nps_loss(patch),
         compute_epson_gamut_loss(patch),
+    )
+    printed = apply_printer_model(patch, printer, None, deterministic=True)
+    ink_loss, ink_cmyk, ink_luma = compute_ink_budget_loss(
+        printed,
+        cfg.ink_budget,
+        cfg.ink_budget_weight,
+        metric=cfg.ink_metric,
+        paper_white=paper_white,
     )
     tv_term = (
         cfg.tv_weight * F.relu(tv - cfg.tv_ceiling) + 0.02 * tv
@@ -195,7 +211,8 @@ def _regularization_loss(
         if cfg.nps_ceiling is not None
         else cfg.nps_weight * nps
     )
-    return tv_term + nps_term + cfg.gamut_weight * gamut, tv, nps, gamut
+    total = tv_term + nps_term + cfg.gamut_weight * gamut + ink_loss
+    return total, tv, nps, gamut, ink_cmyk, ink_luma
 
 
 def _validation_score(ctx: _TrainContext, patch: torch.Tensor) -> float:
@@ -263,7 +280,9 @@ def _run_stage(
         for photo_idx, peak in zip(indices, image_peaks, strict=True):
             photo_ema[photo_idx] = 0.70 * photo_ema[photo_idx] + 0.30 * float(peak)
 
-        reg_loss, tv, nps, gamut = _regularization_loss(param.render(), cfg)
+        reg_loss, tv, nps, gamut, ink_cmyk, ink_luma = _regularization_loss(
+            param.render(), cfg, ctx.printer, ctx.paper_white
+        )
         reg_loss.backward()
         torch.nn.utils.clip_grad_norm_(param.parameters(), max_norm=2.5)
         optimizer.step()
@@ -286,6 +305,10 @@ def _run_stage(
                 "tv": round(float(tv.detach().item()), 5),
                 "nps": round(float(nps.detach().item()), 5),
                 "gamut": round(float(gamut.detach().item()), 5),
+                "ink_coverage_cmyk": round(ink_cmyk, 5),
+                "ink_coverage_luma": round(ink_luma, 5),
+                "ink_budget": cfg.ink_budget,
+                "init_mode": cfg.init_mode,
                 "elapsed_s": round(time.perf_counter() - ctx.started, 1),
             }
             ctx.history.append(rec)
@@ -293,7 +316,8 @@ def _run_stage(
             print(
                 f"[{stage_name} {cfg.name}] step {step:4d}/{steps} | atk={attack:.3f} "
                 f"{peak_str} | tv={rec['tv']:.3f} nps={rec['nps']:.3f} "
-                f"gamut={rec['gamut']:.3f} t={rec['elapsed_s']:.0f}s",
+                f"gamut={rec['gamut']:.3f} inkc={ink_cmyk:.3f} inkl={ink_luma:.3f} "
+                f"budget={cfg.ink_budget} init={cfg.init_mode} t={rec['elapsed_s']:.0f}s",
                 flush=True,
             )
 
@@ -311,6 +335,20 @@ def _run_stage(
             )
 
     return best_patch.detach().clamp(0.0, 1.0)
+
+
+def _initial_patch(
+    cfg: PhotorealTrainConfig, device: torch.device, init_patch_path: Path | None
+) -> torch.Tensor:
+    if init_patch_path is not None:
+        return load_patch_tensor(init_patch_path, cfg.patch_resolution, device)
+    if cfg.init_mode == "pyramid_random":
+        return init_patch(cfg.patch_resolution, "spectral_noise", cfg.seed, device)
+
+    rng = torch.Generator().manual_seed(cfg.seed)
+    size = (1, 3, cfg.patch_resolution, cfg.patch_resolution)
+    noise = torch.randn(size, generator=rng)
+    return (cfg.init_white_level + cfg.init_noise_std * noise).clamp(0.80, 0.995).to(device)
 
 
 def train_photoreal_patch(
@@ -352,12 +390,9 @@ def train_photoreal_patch(
         physical_height_cm=h_cm,
         print_dpi=300,
     )
+    paper_white = epson_paper_white_ref(printer, device)
     ensemble = YOLOEnsemble(list(cfg.models), weights_dir=settings.weights_dir, device=str(device))
-    init = (
-        load_patch_tensor(init_patch_path, cfg.patch_resolution, device)
-        if init_patch_path is not None
-        else init_patch(cfg.patch_resolution, "spectral_noise", cfg.seed, device)
-    )
+    init = _initial_patch(cfg, device, init_patch_path)
     ctx = _TrainContext(
         cfg,
         train_photos,
@@ -365,6 +400,7 @@ def train_photoreal_patch(
         drapes,
         ensemble,
         printer,
+        paper_white,
         np.random.default_rng(cfg.seed),
         torch.Generator(device="cpu").manual_seed(cfg.seed),
         device,
@@ -402,6 +438,8 @@ def train_photoreal_patch(
     save_patch_pngs(final_patch, raw_path, print_path, printer)
     save_tiled_letter_pdf(final_patch, pdf_path, side_cm=pdf_side_cm)
     patch_to_image(epson_soft_proof_srgb(final_patch)).save(soft_path)
+    final_printed = apply_printer_model(final_patch, printer, None, deterministic=True)
+    final_ink_cmyk, final_ink_luma = compute_ink_coverage(final_printed, paper_white)
 
     elapsed = round(time.perf_counter() - ctx.started, 1)
     summary: dict[str, object] = {
@@ -423,6 +461,10 @@ def train_photoreal_patch(
         "final_tv": round(float(compute_tv_loss(final_patch).item()), 5),
         "final_nps": round(float(compute_nps_loss(final_patch).item()), 5),
         "final_gamut": round(float(compute_epson_gamut_loss(final_patch).item()), 5),
+        "ink_coverage_cmyk": round(float(final_ink_cmyk.item()), 5),
+        "ink_coverage_luma": round(float(final_ink_luma.item()), 5),
+        "ink_budget": cfg.ink_budget,
+        "init_mode": cfg.init_mode,
         "history": ctx.history,
     }
     (output_dir / "train_metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")

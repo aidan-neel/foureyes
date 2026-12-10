@@ -29,8 +29,11 @@ from yolo_patch_forge.photoreal.objectives import (
     _on_cloth_person_conf,
     _predict_frames,
     _target_count,
+    compute_ink_coverage,
+    epson_paper_white_ref,
 )
 from yolo_patch_forge.sim3d.epson_matte import compute_epson_gamut_loss
+from yolo_patch_forge.sim3d.isp import apply_printer_model
 
 _EVAL_BATCH_SIZE = 4
 BoxXYXY = tuple[float, float, float, float]
@@ -59,6 +62,7 @@ def _comp_cfg(cfg: PhotorealBenchConfig) -> CompositeConfig:
             "deterministic": True,
             "jpeg_prob": 0.0,
             "fpi_physical_side_cm": cfg.fpi_physical_side_cm,
+            "fni_mode": cfg.composite.fni_mode,
         }
     )
 
@@ -245,6 +249,9 @@ def run_photoreal_benchmark(
         profile="epson_enhanced_matte", physical_width_cm=side_cm, physical_height_cm=side_cm
     )
     patch = load_patch_tensor(patch_path, device=device).float()
+    paper_white = epson_paper_white_ref(printer, patch.device)
+    printed = apply_printer_model(patch, printer, None, deterministic=True)
+    ink_cmyk, ink_luma = compute_ink_coverage(printed, paper_white)
     control = torch.full((1, 3, 256, 256), 0.5, device=device)
     person = (
         load_patch_tensor(person_baseline_path, 256, device).float()
@@ -288,6 +295,8 @@ def run_photoreal_benchmark(
         "tv_loss": round(float(compute_tv_loss(patch).item()), 4),
         "nps_loss": round(float(compute_nps_loss(patch).item()), 4),
         "epson_gamut_loss": round(float(compute_epson_gamut_loss(patch).item()), 4),
+        "ink_coverage_cmyk": round(float(ink_cmyk.item()), 4),
+        "ink_coverage_luma": round(float(ink_luma.item()), 4),
         "per_model": per_model,
     }
     if save_json is not None:
@@ -390,6 +399,14 @@ def compositor_variants(side_cm: float) -> dict[str, CompositeConfig]:
     return {"v1_compositor": v1, "v2_realistic": v2}
 
 
+def fni_v4_vs_v5_variants(side_cm: float) -> dict[str, CompositeConfig]:
+    base = CompositeConfig(deterministic=True, jpeg_prob=0.0, fpi_physical_side_cm=side_cm)
+    return {
+        "fni_v4": base.model_copy(update={"fni_mode": "v4"}),
+        "fni_v5": base.model_copy(update={"fni_mode": "v5"}),
+    }
+
+
 def _attack_summary(per_model: object, objective: AttackObjective) -> dict[str, object]:
     if not isinstance(per_model, dict):
         raise TypeError("benchmark report is missing per-model metrics")
@@ -402,6 +419,8 @@ def _attack_summary(per_model: object, objective: AttackObjective) -> dict[str, 
                 "recall@0.25": metrics["patched_recall"],
                 "recall@0.50": metrics["patched_recall_050"],
                 "mean_conf": metrics["mean_patched_matched_conf"],
+                "mean_conf_drop": metrics["mean_conf_drop"],
+                "control_conf": metrics["mean_control_matched_conf"],
             }
         else:
             out[str(model)] = {
@@ -412,42 +431,58 @@ def _attack_summary(per_model: object, objective: AttackObjective) -> dict[str, 
     return out
 
 
+# fmt: off
 def compare_v1_vs_v2_on_val(
-    patch_path: Path,
-    manifest: PhotoSplitManifest,
-    drapes: list[BakedDrape],
-    coco_dir: Path,
-    cfg: PhotorealBenchConfig,
-    *,
-    split: BenchmarkSplit = "val",
-    weights_dir: Path = Path("weights"),
-    device: str = "cuda",
-    save_json: Path | None = None,
+    patch_path: Path, manifest: PhotoSplitManifest, drapes: list[BakedDrape], coco_dir: Path,
+    cfg: PhotorealBenchConfig, *, split: BenchmarkSplit = "val",
+    weights_dir: Path = Path("weights"), device: str = "cuda", save_json: Path | None = None
 ) -> dict[str, object]:
     if split != "val":
         raise ValueError("v1-vs-v2 compositor comparison is only allowed on the val split")
     arms: dict[str, object] = {}
     for name, comp in compositor_variants(cfg.fpi_physical_side_cm).items():
-        sub_cfg = cfg.model_copy(update={"composite": comp})
         report = run_photoreal_benchmark(
-            patch_path,
-            manifest,
-            drapes,
-            coco_dir,
-            sub_cfg,
-            split="val",
-            weights_dir=weights_dir,
-            device=device,
-        )
+            patch_path, manifest, drapes, coco_dir, cfg.model_copy(update={"composite": comp}),
+            split="val", weights_dir=weights_dir, device=device)
         arms[name] = _attack_summary(report["per_model"], cfg.objective)
 
     comparison: dict[str, object] = {
-        "objective": cfg.objective,
-        "split": "val",
-        "patch": str(patch_path),
-        "arms": arms,
-    }
+        "objective": cfg.objective, "split": "val", "patch": str(patch_path), "arms": arms}
     if save_json is not None:
         save_json.parent.mkdir(parents=True, exist_ok=True)
         save_json.write_text(json.dumps(comparison, indent=2), encoding="utf-8")
     return comparison
+
+
+# fmt: on
+# fmt: off
+def compare_v4_vs_v5_on_val(
+    v4_patch_path: Path, v5_patch_path: Path, manifest: PhotoSplitManifest,
+    drapes: list[BakedDrape], coco_dir: Path, weights_dir: Path, cfg: PhotorealBenchConfig,
+    *, split: BenchmarkSplit = "val", device: str = "cuda", save_json: Path | None = None
+) -> dict[str, object]:
+    if split != "val":
+        raise ValueError("v4-vs-v5 comparison is only allowed on the val split")
+    if cfg.objective != "fni":
+        raise ValueError("v4-vs-v5 comparison requires objective='fni'")
+
+    specs = (
+        ("v4_patch_on_v4_comp", v4_patch_path, "v4"), ("v5_patch_on_v4_comp", v5_patch_path, "v4"),
+        ("v5_patch_on_v5_comp", v5_patch_path, "v5"), ("v4_patch_on_v5_comp", v4_patch_path, "v5"))
+    arms: dict[str, object] = {}
+    for name, patch, mode in specs:
+        comp = cfg.composite.model_copy(
+            update={"deterministic": True, "jpeg_prob": 0.0, "fni_mode": mode})
+        report = run_photoreal_benchmark(
+            patch, manifest, drapes, coco_dir, cfg.model_copy(update={"composite": comp}),
+            split="val", weights_dir=weights_dir, device=device)
+        arms[name] = _attack_summary(report["per_model"], cfg.objective)
+
+    comparison: dict[str, object] = {
+        "objective": "fni", "split": "val", "v4_patch": str(v4_patch_path),
+        "v5_patch": str(v5_patch_path), "arms": arms}
+    if save_json is not None:
+        save_json.parent.mkdir(parents=True, exist_ok=True)
+        save_json.write_text(json.dumps(comparison, indent=2), encoding="utf-8")
+    return comparison
+# fmt: on

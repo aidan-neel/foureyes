@@ -59,6 +59,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--nps-weight", type=float, default=0.06)
     parser.add_argument("--nps-ceiling", type=float, default=0.03)
     parser.add_argument("--gamut-weight", type=float, default=0.08)
+    parser.add_argument("--ink-budget", type=float, default=None)
+    parser.add_argument("--ink-budget-weight", type=float, default=None)
+    parser.add_argument("--ink-metric", choices=("cmyk", "luma"), default="cmyk")
 
     parser.add_argument("--lse-beta", type=float, default=8.0)
     parser.add_argument("--topk-anchors", type=int, default=32)
@@ -66,6 +69,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fni-vanish-hinge-thresh", type=float, default=0.20)
     parser.add_argument("--no-vanish-loss", action="store_true")
     parser.add_argument("--fni-arm-occlude-prob", type=float, default=0.35)
+    parser.add_argument("--fni-mode", choices=("v1", "v4", "v5"), default="v5")
     parser.add_argument("--fpi-size-min-cm", type=float, default=None)
     parser.add_argument("--fpi-size-max-cm", type=float, default=None)
     parser.add_argument("--decoy-class-id", type=int, default=None)
@@ -81,6 +85,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--split-seed", type=int, default=202612)
+    parser.add_argument(
+        "--init-mode", choices=("white_noise", "pyramid_random"), default="white_noise"
+    )
     parser.add_argument("--init-patch", type=Path, default=None)
     parser.add_argument("--jpeg-prob", type=float, default=0.5)
     parser.add_argument("--exposure-jitter-min", type=float, default=0.86)
@@ -179,7 +186,11 @@ def main() -> int:
         fpi_physical_side_cm=side_cm,
         fpi_size_range_cm=fpi_size_range,
         fni_synthetic_arm_occlude_prob=args.fni_arm_occlude_prob,
+        fni_mode=args.fni_mode,
     )
+    ink_budget_weight = args.ink_budget_weight
+    if ink_budget_weight is None:
+        ink_budget_weight = 12.0 if args.ink_budget is not None else 0.0
     cfg = PhotorealTrainConfig(
         name=args.name or f"photoreal_{args.objective}",
         objective=args.objective,
@@ -207,6 +218,10 @@ def main() -> int:
         nps_weight=args.nps_weight,
         nps_ceiling=args.nps_ceiling,
         gamut_weight=args.gamut_weight,
+        init_mode=args.init_mode,
+        ink_budget=args.ink_budget,
+        ink_budget_weight=ink_budget_weight,
+        ink_metric=args.ink_metric,
         lse_beta=args.lse_beta,
         topk_anchors=args.topk_anchors,
         fni_margin=args.fni_margin,
