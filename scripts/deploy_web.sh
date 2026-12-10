@@ -13,6 +13,8 @@ if [[ ! -d "$live" ]]; then
   for dir in runs datasets weights; do ln -sfn "$repo/$dir" "$live/$dir"; done
 fi
 
+# runs/ is a symlink to the main checkout, so tracked result files under it must not be checked out here.
+git -C "$live" sparse-checkout set --no-cone '/*' '!/runs/'
 git -C "$live" checkout --detach --quiet "$rev"
 (cd "$live" && uv sync --frozen --quiet)
 (cd "$live/web" && bun install --frozen-lockfile --silent && bun run build >/dev/null)
