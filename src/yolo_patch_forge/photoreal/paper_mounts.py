@@ -39,6 +39,17 @@ def _candidate_poster_box(
     return (x1_n, y1_n, x2_n, y2_n), (ix1, ix2, iy1, iy2)
 
 
+def _poster_covered_frac(box: BoxXYXY, targets: list[BoxXYXY]) -> float:
+    x1, y1, x2, y2 = box
+    area = max((x2 - x1) * (y2 - y1), 1e-6)
+    covered = 0.0
+    for tx1, ty1, tx2, ty2 in targets:
+        width = max(0.0, min(x2, tx2) - max(x1, tx1))
+        height = max(0.0, min(y2, ty2) - max(y1, ty1))
+        covered += width * height / area
+    return min(covered, 1.0)
+
+
 def _poster_mount_score(
     depth: np.ndarray,
     wall_mask: np.ndarray,
@@ -174,7 +185,7 @@ def find_best_poster_wall_mount(
             mount_box, pixel_box = candidate
             ix1, ix2, iy1, iy2 = pixel_box
             box_valid = wall_mask[iy1:iy2, ix1:ix2]
-            if float(box_valid.mean()) < 0.80:
+            if float(box_valid.mean()) < 0.10:
                 mount_box = None
                 break
             z_wall = float(np.median(depth[iy1:iy2, ix1:ix2][box_valid]))
@@ -189,8 +200,8 @@ def find_best_poster_wall_mount(
         mean_luma = float(gray[iy1:iy2, ix1:ix2].mean()) if gray is not None else 0.5
         if mean_luma < 0.06 or (mount_box[1] < 0.30 and mean_gradient < 0.030 and mean_luma > 0.78):
             continue
-        overlap = ds._box_overlap_frac(mount_box, [*furniture, *avoid])
-        score = 1.60 * base_score - 1.60 * mean_gradient - 0.65 * overlap
+        overlap = _poster_covered_frac(mount_box, [*furniture, *avoid])
+        score = 1.60 * base_score - 0.45 * mean_gradient - 1.20 * overlap
         if score >= 0.62 and (best is None or score > best.score):
             best = ds.SurfaceMount(
                 ds._round_box(mount_box),
