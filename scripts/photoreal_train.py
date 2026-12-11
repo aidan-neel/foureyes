@@ -70,6 +70,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--topk-anchors", type=int, default=32)
     parser.add_argument("--fni-margin", type=float, default=0.05)
     parser.add_argument("--fni-vanish-hinge-thresh", type=float, default=0.10)
+    parser.add_argument("--lambda-xcls", type=float, default=0.0)
     parser.add_argument("--pre-nms-iou-thresh", type=float, default=0.10)
     parser.add_argument("--no-vanish-loss", action="store_true")
     parser.add_argument("--no-pre-nms-vanish", action="store_true")
@@ -246,6 +247,7 @@ def main() -> int:
         fni_use_pre_nms_vanish=not args.no_pre_nms_vanish,
         fni_vanish_hinge_thresh=args.fni_vanish_hinge_thresh,
         fni_pre_nms_iou_thresh=args.pre_nms_iou_thresh,
+        lambda_xcls=args.lambda_xcls,
         fni_synthetic_arm_occlude_prob=args.fni_arm_occlude_prob,
         fpi_size_range_cm=fpi_size_range,
         decoy_class_id=args.decoy_class_id,

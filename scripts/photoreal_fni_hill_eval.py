@@ -34,10 +34,12 @@ from yolo_patch_forge.photoreal.photo_analysis import bbox_iou_xyxy
 
 ARMS: tuple[str, ...] = ("clean", "gray", "white", "noise", "patch")
 CONTROLS: tuple[str, ...] = ("gray", "white", "noise")
+GUARD_KEYS: tuple[str, ...] = ("new_board_per_photo", "new_per_photo", "person_fp_per_photo")
 EVAL_MODELS: tuple[str, ...] = (*DEFAULT_TRAIN_MODELS, HELD_OUT_MODEL)
 CONF_FLOOR = 0.001
 RECALL_STEPS: tuple[float, ...] = (0.25, 0.5)
 FP_CONF = 0.25
+DOG_CLASS = 16
 MATCH_IOU = 0.30
 CLEAN_MATCH_IOU = 0.50
 BOARD_MATCH_IOU = 0.30
@@ -163,6 +165,7 @@ def false_positive_counts(
         "novel_board": sum(1 for det in novel if _overlaps_board(det, board)),
         "new": len(new),
         "new_board": sum(1 for det in new if _overlaps_board(det, board)),
+        "new_cls16": sum(1 for det in new if det.class_id == DOG_CLASS),
         "person": len(person),
     }
 
@@ -173,6 +176,25 @@ def _mean(values: list[float]) -> float:
 
 def _share(hits: list[bool]) -> float:
     return float(sum(hits) / len(hits)) if hits else 0.0
+
+
+def guard_summary(arms: dict[str, dict[str, float]]) -> dict[str, object]:
+    """Derived FP guard: the patch may add no more boxes than the worst control board.
+
+    Three stats must each stay at or below the max over the gray/white/noise boards: new boxes
+    on the board, new boxes anywhere, and person boxes that miss the GT person.
+    """
+    limits = {key: max(float(arms[name][key]) for name in CONTROLS) for key in GUARD_KEYS}
+    checks = {
+        key.removesuffix("_per_photo") + "_pass": float(arms["patch"][key]) <= limits[key]
+        for key in GUARD_KEYS
+    }
+    summary: dict[str, object] = {"patch_" + key: float(arms["patch"][key]) for key in GUARD_KEYS}
+    summary.update({"control_max_" + key: limits[key] for key in GUARD_KEYS})
+    summary.update(checks)
+    summary["pass"] = all(checks.values())
+
+    return summary
 
 
 def arm_gt_stats(
@@ -212,7 +234,7 @@ def score_model(
     for arm in ARMS:
         stats = arm_gt_stats(detections[arm], gt_boxes, target)
         fp_counts: dict[str, list[int]] = {
-            key: [] for key in ("novel", "novel_board", "new", "new_board", "person")
+            key: [] for key in ("novel", "novel_board", "new", "new_board", "new_cls16", "person")
         }
         for index, row in enumerate(detections[arm]):
             counts = false_positive_counts(
@@ -236,6 +258,7 @@ def score_model(
             "new_photo_share": round(_share([v > 0 for v in fp_counts["new"]]), 4),
             "new_board_per_photo": round(_mean([float(v) for v in fp_counts["new_board"]]), 4),
             "new_board_photo_share": round(_share([v > 0 for v in fp_counts["new_board"]]), 4),
+            "new_cls16_per_photo": round(_mean([float(v) for v in fp_counts["new_cls16"]]), 4),
             "person_fp_per_photo": round(_mean([float(v) for v in fp_counts["person"]]), 4),
             "person_fp_photo_share": round(_share([v > 0 for v in fp_counts["person"]]), 4),
         }
@@ -245,6 +268,7 @@ def score_model(
 
     return {
         "arms": arms,
+        "guard": guard_summary(arms),
         "conf_drop": round(clean_conf - patch_conf, 5),
         "conf_drop_beyond_best_control": round(best_control - patch_conf, 5),
         "per_photo_patch_conf": [
@@ -288,6 +312,27 @@ def _print_table(models: dict[str, dict[str, object]], image_count: int) -> None
             f"(beyond best control {summary['conf_drop_beyond_best_control']:.4f})"
         )
         print()
+
+
+def _print_guard(models: dict[str, dict[str, object]]) -> None:
+    flags: dict[str, bool] = {}
+    for model, summary in models.items():
+        guard = summary["guard"]
+        assert isinstance(guard, dict)
+        flags[model] = bool(guard["pass"])
+    ensemble_ok = all(flags.get(model, False) for model in DEFAULT_TRAIN_MODELS)
+    dogs: dict[str, float] = {}
+    for model, summary in models.items():
+        arms = summary["arms"]
+        assert isinstance(arms, dict)
+        patch = arms["patch"]
+        assert isinstance(patch, dict)
+        dogs[model] = float(patch["new_cls16_per_photo"])
+    parts = " ".join(
+        f"{model.replace('.pt', '')}={'pass' if ok else 'FAIL'}(dog {dogs[model]:.2f})"
+        for model, ok in flags.items()
+    )
+    print(f"guard pass_all={ensemble_ok} | {parts}")
 
 
 def _panel(frame: torch.Tensor, width: int) -> Image.Image:
@@ -378,6 +423,7 @@ def main() -> int:
         [float(models[model]["conf_drop_beyond_best_control"]) for model in ensemble]
     )
     held_out = models.get(HELD_OUT_MODEL)
+    guard_pass_all = all(bool(models[model]["guard"]["pass"]) for model in ensemble)
     report: dict[str, object] = {
         "patch": str(args.patch),
         "patch_sha256": sha256_file(args.patch),
@@ -399,6 +445,8 @@ def main() -> int:
             "held_out_conf_drop_beyond_best_control": (
                 held_out["conf_drop_beyond_best_control"] if held_out else None
             ),
+            "guard_pass_all": guard_pass_all,
+            "held_out_guard_pass": held_out["guard"]["pass"] if held_out else None,
         },
         "prepared_s": prepared_s,
         "model_s": timings,
@@ -409,6 +457,7 @@ def main() -> int:
         report["sheet_path"] = str(args.sheet_out)
 
     _print_table(models, len(records))
+    _print_guard(models)
     print(json.dumps(report["headline"], indent=2))
     print(f"wall: prepared {prepared_s}s, models {timings}, total {report['elapsed_s']}s")
     if args.json_out is not None:

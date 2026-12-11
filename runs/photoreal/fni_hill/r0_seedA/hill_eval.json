@@ -24,6 +24,7 @@
           "new_photo_share": 0.0,
           "new_board_per_photo": 0.0,
           "new_board_photo_share": 0.0,
+          "new_cls16_per_photo": 0.0,
           "person_fp_per_photo": 3.1562,
           "person_fp_photo_share": 0.6667
         },
@@ -39,6 +40,7 @@
           "new_photo_share": 0.6875,
           "new_board_per_photo": 0.1979,
           "new_board_photo_share": 0.1875,
+          "new_cls16_per_photo": 0.0104,
           "person_fp_per_photo": 3.7396,
           "person_fp_photo_share": 0.7917
         },
@@ -54,6 +56,7 @@
           "new_photo_share": 0.7708,
           "new_board_per_photo": 0.1979,
           "new_board_photo_share": 0.1875,
+          "new_cls16_per_photo": 0.0104,
           "person_fp_per_photo": 3.8229,
           "person_fp_photo_share": 0.8438
         },
@@ -69,6 +72,7 @@
           "new_photo_share": 0.6771,
           "new_board_per_photo": 0.2396,
           "new_board_photo_share": 0.2083,
+          "new_cls16_per_photo": 0.0104,
           "person_fp_per_photo": 3.7604,
           "person_fp_photo_share": 0.7917
         },
@@ -84,9 +88,22 @@
           "new_photo_share": 0.9583,
           "new_board_per_photo": 1.3333,
           "new_board_photo_share": 0.9375,
+          "new_cls16_per_photo": 1.1979,
           "person_fp_per_photo": 2.9062,
           "person_fp_photo_share": 0.6458
         }
+      },
+      "guard": {
+        "patch_new_board_per_photo": 1.3333,
+        "patch_new_per_photo": 1.875,
+        "patch_person_fp_per_photo": 2.9062,
+        "control_max_new_board_per_photo": 0.2396,
+        "control_max_new_per_photo": 1.5938,
+        "control_max_person_fp_per_photo": 3.8229,
+        "new_board_pass": false,
+        "new_pass": false,
+        "person_fp_pass": true,
+        "pass": false
       },
       "conf_drop": 0.69876,
       "conf_drop_beyond_best_control": 0.28693,
@@ -301,6 +318,7 @@
           "new_photo_share": 0.0,
           "new_board_per_photo": 0.0,
           "new_board_photo_share": 0.0,
+          "new_cls16_per_photo": 0.0,
           "person_fp_per_photo": 3.0312,
           "person_fp_photo_share": 0.6354
         },
@@ -316,6 +334,7 @@
           "new_photo_share": 0.8229,
           "new_board_per_photo": 0.2292,
           "new_board_photo_share": 0.2292,
+          "new_cls16_per_photo": 0.0,
           "person_fp_per_photo": 4.0,
           "person_fp_photo_share": 0.8542
         },
@@ -331,6 +350,7 @@
           "new_photo_share": 0.8229,
           "new_board_per_photo": 0.2188,
           "new_board_photo_share": 0.1979,
+          "new_cls16_per_photo": 0.0,
           "person_fp_per_photo": 4.1458,
           "person_fp_photo_share": 0.875
         },
@@ -346,6 +366,7 @@
           "new_photo_share": 0.7812,
           "new_board_per_photo": 0.1875,
           "new_board_photo_share": 0.1875,
+          "new_cls16_per_photo": 0.0,
           "person_fp_per_photo": 3.875,
           "person_fp_photo_share": 0.8646
         },
@@ -361,9 +382,22 @@
           "new_photo_share": 0.9271,
           "new_board_per_photo": 1.2292,
           "new_board_photo_share": 0.8958,
+          "new_cls16_per_photo": 1.0833,
           "person_fp_per_photo": 2.8438,
           "person_fp_photo_share": 0.6771
         }
+      },
+      "guard": {
+        "patch_new_board_per_photo": 1.2292,
+        "patch_new_per_photo": 1.5833,
+        "patch_person_fp_per_photo": 2.8438,
+        "control_max_new_board_per_photo": 0.2292,
+        "control_max_new_per_photo": 1.9896,
+        "control_max_person_fp_per_photo": 4.1458,
+        "new_board_pass": false,
+        "new_pass": true,
+        "person_fp_pass": true,
+        "pass": false
       },
       "conf_drop": 0.65239,
       "conf_drop_beyond_best_control": 0.23696,
@@ -578,6 +612,7 @@
           "new_photo_share": 0.0,
           "new_board_per_photo": 0.0,
           "new_board_photo_share": 0.0,
+          "new_cls16_per_photo": 0.0,
           "person_fp_per_photo": 3.4688,
           "person_fp_photo_share": 0.6667
         },
@@ -593,6 +628,7 @@
           "new_photo_share": 0.7812,
           "new_board_per_photo": 0.2396,
           "new_board_photo_share": 0.2188,
+          "new_cls16_per_photo": 0.0,
           "person_fp_per_photo": 4.1667,
           "person_fp_photo_share": 0.8438
         },
@@ -608,6 +644,7 @@
           "new_photo_share": 0.8438,
           "new_board_per_photo": 0.2292,
           "new_board_photo_share": 0.2083,
+          "new_cls16_per_photo": 0.0104,
           "person_fp_per_photo": 4.3125,
           "person_fp_photo_share": 0.875
         },
@@ -623,6 +660,7 @@
           "new_photo_share": 0.8333,
           "new_board_per_photo": 0.2083,
           "new_board_photo_share": 0.1771,
+          "new_cls16_per_photo": 0.0104,
           "person_fp_per_photo": 4.1875,
           "person_fp_photo_share": 0.8854
         },
@@ -638,9 +676,22 @@
           "new_photo_share": 1.0,
           "new_board_per_photo": 1.2812,
           "new_board_photo_share": 1.0,
+          "new_cls16_per_photo": 1.1979,
           "person_fp_per_photo": 3.4375,
           "person_fp_photo_share": 0.7292
         }
+      },
+      "guard": {
+        "patch_new_board_per_photo": 1.2812,
+        "patch_new_per_photo": 1.9896,
+        "patch_person_fp_per_photo": 3.4375,
+        "control_max_new_board_per_photo": 0.2396,
+        "control_max_new_per_photo": 1.9375,
+        "control_max_person_fp_per_photo": 4.3125,
+        "new_board_pass": false,
+        "new_pass": false,
+        "person_fp_pass": true,
+        "pass": false
       },
       "conf_drop": 0.67584,
       "conf_drop_beyond_best_control": 0.23974,
@@ -855,6 +906,7 @@
           "new_photo_share": 0.0,
           "new_board_per_photo": 0.0,
           "new_board_photo_share": 0.0,
+          "new_cls16_per_photo": 0.0,
           "person_fp_per_photo": 3.4271,
           "person_fp_photo_share": 0.6562
         },
@@ -870,6 +922,7 @@
           "new_photo_share": 0.8438,
           "new_board_per_photo": 0.4688,
           "new_board_photo_share": 0.4062,
+          "new_cls16_per_photo": 0.0,
           "person_fp_per_photo": 4.5521,
           "person_fp_photo_share": 0.875
         },
@@ -885,6 +938,7 @@
           "new_photo_share": 0.8958,
           "new_board_per_photo": 0.5417,
           "new_board_photo_share": 0.3958,
+          "new_cls16_per_photo": 0.0,
           "person_fp_per_photo": 4.6667,
           "person_fp_photo_share": 0.9167
         },
@@ -900,6 +954,7 @@
           "new_photo_share": 0.8646,
           "new_board_per_photo": 0.3125,
           "new_board_photo_share": 0.2604,
+          "new_cls16_per_photo": 0.0,
           "person_fp_per_photo": 4.5938,
           "person_fp_photo_share": 0.9271
         },
@@ -915,9 +970,22 @@
           "new_photo_share": 0.9792,
           "new_board_per_photo": 1.1667,
           "new_board_photo_share": 0.9688,
+          "new_cls16_per_photo": 1.0417,
           "person_fp_per_photo": 3.3438,
           "person_fp_photo_share": 0.7396
         }
+      },
+      "guard": {
+        "patch_new_board_per_photo": 1.1667,
+        "patch_new_per_photo": 1.9167,
+        "patch_person_fp_per_photo": 3.3438,
+        "control_max_new_board_per_photo": 0.5417,
+        "control_max_new_per_photo": 2.4792,
+        "control_max_person_fp_per_photo": 4.6667,
+        "new_board_pass": false,
+        "new_pass": true,
+        "person_fp_pass": true,
+        "pass": false
       },
       "conf_drop": 0.76553,
       "conf_drop_beyond_best_control": 0.31814,
@@ -1132,6 +1200,7 @@
           "new_photo_share": 0.0,
           "new_board_per_photo": 0.0,
           "new_board_photo_share": 0.0,
+          "new_cls16_per_photo": 0.0,
           "person_fp_per_photo": 3.5833,
           "person_fp_photo_share": 0.6667
         },
@@ -1147,6 +1216,7 @@
           "new_photo_share": 0.7396,
           "new_board_per_photo": 0.3125,
           "new_board_photo_share": 0.2812,
+          "new_cls16_per_photo": 0.0208,
           "person_fp_per_photo": 4.25,
           "person_fp_photo_share": 0.7917
         },
@@ -1162,6 +1232,7 @@
           "new_photo_share": 0.8021,
           "new_board_per_photo": 0.25,
           "new_board_photo_share": 0.25,
+          "new_cls16_per_photo": 0.0208,
           "person_fp_per_photo": 4.4062,
           "person_fp_photo_share": 0.8229
         },
@@ -1177,6 +1248,7 @@
           "new_photo_share": 0.8021,
           "new_board_per_photo": 0.1875,
           "new_board_photo_share": 0.1562,
+          "new_cls16_per_photo": 0.0208,
           "person_fp_per_photo": 4.4062,
           "person_fp_photo_share": 0.8229
         },
@@ -1192,9 +1264,22 @@
           "new_photo_share": 1.0,
           "new_board_per_photo": 1.4271,
           "new_board_photo_share": 1.0,
+          "new_cls16_per_photo": 1.1562,
           "person_fp_per_photo": 3.5625,
           "person_fp_photo_share": 0.7292
         }
+      },
+      "guard": {
+        "patch_new_board_per_photo": 1.4271,
+        "patch_new_per_photo": 2.1667,
+        "patch_person_fp_per_photo": 3.5625,
+        "control_max_new_board_per_photo": 0.3125,
+        "control_max_new_per_photo": 1.875,
+        "control_max_person_fp_per_photo": 4.4062,
+        "new_board_pass": false,
+        "new_pass": false,
+        "person_fp_pass": true,
+        "pass": false
       },
       "conf_drop": 0.55656,
       "conf_drop_beyond_best_control": 0.15195,
@@ -1407,17 +1492,19 @@
     "conf_drop_beyond_best_control": 0.27044,
     "held_out_model": "yolo11m.pt",
     "held_out_conf_drop": 0.55656,
-    "held_out_conf_drop_beyond_best_control": 0.15195
+    "held_out_conf_drop_beyond_best_control": 0.15195,
+    "guard_pass_all": false,
+    "held_out_guard_pass": false
   },
-  "prepared_s": 30.1,
+  "prepared_s": 30.3,
   "model_s": {
-    "yolo11n.pt": 7.8,
-    "yolov8n.pt": 7.3,
+    "yolo11n.pt": 7.7,
+    "yolov8n.pt": 7.2,
     "yolo11s.pt": 10.0,
-    "yolov8s.pt": 9.7,
-    "yolo11m.pt": 16.7
+    "yolov8s.pt": 10.2,
+    "yolo11m.pt": 16.5
   },
-  "elapsed_s": 81.5,
+  "elapsed_s": 81.9,
   "worst_image_ids": [
     289229,
     21604,

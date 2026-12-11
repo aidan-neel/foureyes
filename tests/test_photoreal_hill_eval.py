@@ -72,7 +72,7 @@ def test_false_positive_counts_separate_board_and_person_boxes() -> None:
     arm = [
         _det(100.0, 100.0, 300.0, 500.0, 0.2),
         _det(120.0, 250.0, 290.0, 460.0, 0.6),
-        _det(600.0, 60.0, 660.0, 200.0, 0.3, 56),
+        _det(600.0, 60.0, 660.0, 200.0, 0.3, 16),
         _det(600.0, 300.0, 660.0, 440.0, 0.4),
     ]
 
@@ -81,7 +81,75 @@ def test_false_positive_counts_separate_board_and_person_boxes() -> None:
     assert counts["novel"] == 3
     assert counts["novel_board"] == 1
     assert counts["new"] == 2
+    assert counts["new_cls16"] == 1
     assert counts["person"] == 1
+
+
+def _guard_row(new_board: float, new: float, person_fp: float) -> dict[str, float]:
+    return {
+        "new_board_per_photo": new_board,
+        "new_per_photo": new,
+        "person_fp_per_photo": person_fp,
+    }
+
+
+def _guard_arms(patch: dict[str, float]) -> dict:
+    arms = {
+        "clean": _guard_row(0.0, 0.0, 0.0),
+        "gray": _guard_row(0.2, 1.5, 3.7),
+        "white": _guard_row(0.5, 1.6, 4.3),
+        "noise": _guard_row(0.3, 1.4, 4.2),
+    }
+    arms["patch"] = patch
+
+    return arms
+
+
+def test_guard_passes_when_patch_matches_the_worst_control_board() -> None:
+    module = _hill_eval()
+
+    guard = module.guard_summary(_guard_arms(_guard_row(0.5, 1.6, 4.3)))
+
+    assert guard["pass"] is True
+    assert guard["new_board_pass"] is True
+    assert guard["new_pass"] is True
+    assert guard["person_fp_pass"] is True
+    assert guard["control_max_new_board_per_photo"] == 0.5
+    assert guard["control_max_new_per_photo"] == 1.6
+    assert guard["control_max_person_fp_per_photo"] == 4.3
+
+
+def test_guard_fails_on_new_boxes_on_the_board_only() -> None:
+    module = _hill_eval()
+
+    guard = module.guard_summary(_guard_arms(_guard_row(1.2, 1.6, 4.3)))
+
+    assert guard["pass"] is False
+    assert guard["new_board_pass"] is False
+    assert guard["new_pass"] is True
+    assert guard["person_fp_pass"] is True
+
+
+def test_guard_fails_when_whole_frame_new_boxes_or_person_fps_exceed_controls() -> None:
+    module = _hill_eval()
+
+    whole_frame = module.guard_summary(_guard_arms(_guard_row(0.5, 2.0, 4.3)))
+    person = module.guard_summary(_guard_arms(_guard_row(0.5, 1.6, 4.4)))
+
+    assert whole_frame["new_pass"] is False
+    assert whole_frame["person_fp_pass"] is True
+    assert person["new_pass"] is True
+    assert person["person_fp_pass"] is False
+    assert person["pass"] is False
+
+
+def test_guard_compares_against_boards_not_the_clean_frame() -> None:
+    module = _hill_eval()
+
+    guard = module.guard_summary(_guard_arms(_guard_row(0.0, 0.0, 0.0)))
+
+    assert guard["control_max_new_board_per_photo"] == 0.5
+    assert guard["pass"] is True
 
 
 def test_sealed_splits_are_not_scoreable() -> None:

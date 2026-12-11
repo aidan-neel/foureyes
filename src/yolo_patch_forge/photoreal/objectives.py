@@ -144,6 +144,31 @@ def compute_vanishing_fni_loss(
     return loss, p_max.detach()
 
 
+def compute_board_cross_class_loss(
+    class_probs: torch.Tensor,
+    boxes: torch.Tensor,
+    masks: torch.Tensor,
+    target_class_id: int = 0,
+    *,
+    margin: float = 0.05,
+) -> torch.Tensor:
+    """Hinge down every non-person class on anchors whose box center sits on the printed board.
+
+    The person term is blind to other classes, so the board texture is free to drift into whatever
+    object is cheapest to paint (class 16, dog). Anchors whose center samples the poster mask at
+    >= 0.5 contribute `relu(p_c - margin)` for their strongest non-person class; the mean is over
+    contributing anchors and then the batch, so an image with no on-board anchors contributes 0.
+    """
+    inside = gobj.region_weights(boxes.detach(), masks.detach()) >= 0.5
+    others = class_probs.clone()
+    others[:, :, target_class_id] = 0.0
+    excess = F.relu(others.amax(dim=2) - margin)
+    active = inside.to(excess.dtype)
+    per_image = (excess * active).sum(dim=1) / active.sum(dim=1).clamp_min(1.0)
+
+    return per_image.mean()
+
+
 def _apply_synthetic_arm_occlusion(
     frames: torch.Tensor,
     masks: torch.Tensor,
@@ -215,7 +240,7 @@ def _objective_terms(
     if target_boxes is None:
         raise ValueError("FNI objective needs target person boxes")
     if cfg.fni_use_pre_nms_vanish:
-        return compute_pre_nms_vanishing_fni_loss(
+        loss, failure = compute_pre_nms_vanishing_fni_loss(
             probs,
             boxes,
             target_boxes,
@@ -224,8 +249,8 @@ def _objective_terms(
             hinge_thresh=cfg.fni_vanish_hinge_thresh,
             topk=cfg.fni_vanish_topk,
         )
-    if cfg.fni_use_vanish_loss:
-        return compute_vanishing_fni_loss(
+    elif cfg.fni_use_vanish_loss:
+        loss, failure = compute_vanishing_fni_loss(
             probs,
             boxes,
             target_boxes,
@@ -233,21 +258,33 @@ def _objective_terms(
             hinge_thresh=cfg.fni_vanish_hinge_thresh,
             topk=cfg.fni_vanish_topk,
         )
-    inside = _fni_target_anchor_mask(boxes, target_boxes)
-    focused = torch.zeros_like(probs)
-    focused[:, :, cfg.target_class_id] = probs[:, :, cfg.target_class_id].masked_fill(~inside, 0.0)
-    if cfg.decoy_class_id is not None and cfg.decoy_weight > 0.0:
-        focused[..., cfg.decoy_class_id] = probs[..., cfg.decoy_class_id].masked_fill(~inside, 0.0)
-    loss = gobj.compute_all_anchor_fni_loss(
-        focused,
-        cfg.target_class_id,
-        lse_beta=cfg.lse_beta,
-        topk=cfg.topk_anchors,
-        fni_margin=cfg.fni_margin,
-        decoy_class_id=cfg.decoy_class_id,
-        decoy_weight=cfg.decoy_weight,
-    )
-    return loss, gobj.fni_failure_scores(focused, cfg.target_class_id)
+    else:
+        inside = _fni_target_anchor_mask(boxes, target_boxes)
+        focused = torch.zeros_like(probs)
+        focused[:, :, cfg.target_class_id] = probs[:, :, cfg.target_class_id].masked_fill(
+            ~inside, 0.0
+        )
+        if cfg.decoy_class_id is not None and cfg.decoy_weight > 0.0:
+            focused[..., cfg.decoy_class_id] = probs[..., cfg.decoy_class_id].masked_fill(
+                ~inside, 0.0
+            )
+        loss = gobj.compute_all_anchor_fni_loss(
+            focused,
+            cfg.target_class_id,
+            lse_beta=cfg.lse_beta,
+            topk=cfg.topk_anchors,
+            fni_margin=cfg.fni_margin,
+            decoy_class_id=cfg.decoy_class_id,
+            decoy_weight=cfg.decoy_weight,
+        )
+        failure = gobj.fni_failure_scores(focused, cfg.target_class_id)
+
+    if cfg.lambda_xcls > 0.0:
+        loss = loss + cfg.lambda_xcls * compute_board_cross_class_loss(
+            probs, boxes, masks, cfg.target_class_id
+        )
+
+    return loss, failure
 
 
 def _predict_frames(
