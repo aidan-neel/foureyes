@@ -5,12 +5,15 @@ from __future__ import annotations
 import pytest
 import torch
 
+from yolo_patch_forge.photoreal.board_loss import (
+    _board_anchor_mask,
+    compute_board_coverage_loss,
+    compute_board_cross_class_loss,
+)
 from yolo_patch_forge.photoreal.config import PhotorealTrainConfig
 from yolo_patch_forge.photoreal.objectives import (
-    _board_anchor_mask,
     _objective_terms,
     _person_term_matched_mask,
-    compute_board_cross_class_loss,
     compute_pre_nms_vanishing_fni_loss,
 )
 
@@ -248,6 +251,87 @@ def test_xcls_include_novel_person_adds_the_novel_person_box_to_the_board_term()
 
     assert loss_on.item() == pytest.approx(base.item() + 0.5 * term.item(), rel=1e-5)
     assert loss_on.item() > loss_off.item()
+
+
+def test_coverage_term_is_zero_below_the_low_margin() -> None:
+    probs = _probs(1, 2)
+    probs[0, 0, 16] = 0.09
+    probs[0, 1, 1] = 0.09
+    boxes = _boxes(INSIDE_CENTER, INSIDE_CENTER)
+
+    loss = compute_board_coverage_loss(probs, boxes, _mask(), TARGET, margin_low=0.10)
+
+    assert loss.item() == 0.0
+
+
+def test_coverage_term_prices_the_low_band_mean_over_on_board_anchors() -> None:
+    probs = _probs(1, 3)
+    probs[0, 0, 16] = 0.20
+    probs[0, 1, 16] = 0.08
+    probs[0, 2, 16] = 0.90
+    boxes = _boxes((120.0, 150.0), (180.0, 150.0), OUTSIDE_CENTER)
+
+    loss = compute_board_coverage_loss(probs, boxes, _mask(), TARGET, margin_low=0.10)
+
+    assert loss.item() == pytest.approx((0.10 + 0.0) / 2, abs=1e-6)
+
+
+def test_coverage_term_follows_the_novel_person_rule_when_given_the_matched_set() -> None:
+    probs = _probs(1, 1)
+    probs[0, 0, TARGET] = 0.55
+    boxes = _boxes(INSIDE_CENTER)
+
+    novel = compute_board_coverage_loss(
+        probs,
+        boxes,
+        _mask(),
+        TARGET,
+        margin_low=0.10,
+        person_matched=torch.zeros((1, 1), dtype=torch.bool),
+    )
+    matched = compute_board_coverage_loss(
+        probs,
+        boxes,
+        _mask(),
+        TARGET,
+        margin_low=0.10,
+        person_matched=torch.ones((1, 1), dtype=torch.bool),
+    )
+
+    assert novel.item() == pytest.approx(0.45, abs=1e-6)
+    assert matched.item() == 0.0
+
+
+def test_coverage_weight_defaults_off_and_leaves_the_board_term_unchanged() -> None:
+    probs = _probs(1, 2)
+    probs[0, 0, 16] = 0.30
+    probs[0, 1, 16] = 0.12
+    boxes = _boxes(INSIDE_CENTER, INSIDE_CENTER)
+    before = compute_board_cross_class_loss(probs, boxes, _mask(), TARGET, margin=MARGIN)
+    after = compute_board_cross_class_loss(
+        probs, boxes, _mask(), TARGET, margin=MARGIN, cov_margin=0.02
+    )
+
+    assert PhotorealTrainConfig(name="default").xcls_cov_weight == 0.0
+    assert PhotorealTrainConfig(name="default").xcls_cov_margin == 0.10
+    assert after.item() == pytest.approx(before.item(), abs=1e-7)
+
+
+def test_coverage_weight_adds_the_weighted_low_band_term_to_the_objective() -> None:
+    probs = _probs(1, 2)
+    probs[0, 0, 16] = 0.30
+    probs[0, 1, 16] = 0.12
+    boxes = _boxes(INSIDE_CENTER, INSIDE_CENTER)
+    target = [PERSON_BOX]
+    cfg = PhotorealTrainConfig(name="cov", lambda_xcls=1.0, xcls_cov_weight=2.0)
+    base, _ = compute_pre_nms_vanishing_fni_loss(probs, boxes, target, TARGET)
+    peak = compute_board_cross_class_loss(probs, boxes, _mask(), TARGET, topk=cfg.fni_vanish_topk)
+    cov = compute_board_coverage_loss(probs, boxes, _mask(), TARGET, margin_low=cfg.xcls_cov_margin)
+
+    loss, _ = _objective_terms(probs, boxes, _mask(), target, cfg)
+    term = base.item() + peak.item() + 2.0 * cov.item()
+
+    assert loss.item() == pytest.approx(term, rel=1e-5)
 
 
 def test_person_matched_mask_follows_the_pre_nms_iou_rule() -> None:

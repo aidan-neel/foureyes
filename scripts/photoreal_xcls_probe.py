@@ -13,6 +13,12 @@ from yolo_patch_forge.attacks.patch_io import load_patch_tensor
 from yolo_patch_forge.config import PrinterConfig
 from yolo_patch_forge.models.yolo_adapter import DifferentiableYOLO
 from yolo_patch_forge.photoreal.benchmark import _comp_cfg
+from yolo_patch_forge.photoreal.board_loss import (
+    _board_anchor_mask,
+    _board_class_score,
+    compute_board_coverage_loss,
+    compute_board_cross_class_loss,
+)
 from yolo_patch_forge.photoreal.coco_photos import (
     FniPhotoRecord,
     PhotoSplitManifest,
@@ -29,10 +35,7 @@ from yolo_patch_forge.photoreal.eligibility import require_fni_handheld_eligible
 from yolo_patch_forge.photoreal.fni_hill_metrics import MATCH_IOU
 from yolo_patch_forge.photoreal.frozen import FrozenCandidate
 from yolo_patch_forge.photoreal.objectives import (
-    _board_anchor_mask,
-    _board_class_score,
     _gt_matched_anchor_mask,
-    compute_board_cross_class_loss,
     compute_pre_nms_vanishing_fni_loss,
 )
 
@@ -41,6 +44,7 @@ DEFAULT_FROZEN = Path("runs/photoreal/fni_v6/final/frozen.json")
 _BATCH = 4
 TOP_K = PhotorealTrainConfig(name="probe").fni_vanish_topk
 PERSON_MATCH_IOU = 0.10
+COVERAGE_MARGIN = 0.10
 Box = tuple[float, float, float, float]
 
 
@@ -164,6 +168,7 @@ def main() -> int:
             "covered": 0.0,
             "novel": 0.0,
             "added": 0.0,
+            "cov": 0.0,
         }
         sums.update({f"m{margin}": 0.0 for margin in args.margins})
         sums.update({f"npm{margin}": 0.0 for margin in args.margins})
@@ -197,6 +202,16 @@ def main() -> int:
             sums["covered"] += covered
             sums["novel"] += novel
             sums["added"] += added
+            sums["cov"] += float(
+                compute_board_coverage_loss(
+                    batch_probs,
+                    batch_boxes,
+                    batch_masks,
+                    cfg.target_class_id,
+                    margin_low=COVERAGE_MARGIN,
+                    person_matched=matched,
+                ).item()
+            )
             for margin in args.margins:
                 for key, person_matched in (("", None), ("np", matched)):
                     sums[f"{key}m{margin}"] += float(
@@ -222,6 +237,7 @@ def main() -> int:
             "board_anchor_share": round(sums["covered"] / step_count, 4),
             "novel_person_anchors_p025": round(sums["novel"] / photo_count, 3),
             "new_person_anchors_p025": round(sums["added"] / photo_count, 3),
+            "board_coverage_m0.1": round(sums["cov"] / step_count, 5),
         }
         for margin in args.margins:
             value = sums[f"m{margin}"] / step_count
@@ -236,7 +252,7 @@ def main() -> int:
     ids = [record.image_id for record in records]
     print(f"patch {args.patch} | split {args.split} | board {side_cm:g} cm | photos {ids}")
     header = f"{'model':<12} {'person':>8} {'peak':>6} {'peakNP':>7} {'board%':>7}"
-    header += f" {'novP':>5} {'newP':>5}"
+    header += f" {'novP':>5} {'newP':>5} {'cov.1':>7}"
     for margin in args.margins:
         header += f" {'xcls.' + f'{margin:g}':>8} {'np':>8} {'ratio':>7}"
     print(header)
@@ -246,6 +262,7 @@ def main() -> int:
             f"{row['board_peak_prob_novel_person']:>7.3f} {row['board_anchor_share']:>6.1%}"
         )
         line += f" {row['novel_person_anchors_p025']:>5.2f} {row['new_person_anchors_p025']:>5.2f}"
+        line += f" {row['board_coverage_m0.1']:>7.4f}"
         for margin in args.margins:
             line += (
                 f" {row[f'xcls_m{margin}']:>8.4f} {row[f'xcls_np_m{margin}']:>8.4f}"

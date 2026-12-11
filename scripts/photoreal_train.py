@@ -84,6 +84,13 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also price person-class boxes on the board that miss the GT person",
     )
+    parser.add_argument(
+        "--xcls-cov-weight",
+        type=float,
+        default=0.0,
+        help="weight of the mean low-band board excess added to the cross-class term",
+    )
+    parser.add_argument("--xcls-cov-margin", type=float, default=0.10)
     parser.add_argument("--pre-nms-iou-thresh", type=float, default=0.10)
     parser.add_argument("--no-vanish-loss", action="store_true")
     parser.add_argument("--no-pre-nms-vanish", action="store_true")
@@ -270,6 +277,8 @@ def main() -> int:
         lambda_xcls=args.lambda_xcls,
         xcls_margin=args.xcls_margin,
         xcls_include_novel_person=args.xcls_include_novel_person,
+        xcls_cov_weight=args.xcls_cov_weight,
+        xcls_cov_margin=args.xcls_cov_margin,
         fni_synthetic_arm_occlude_prob=args.fni_arm_occlude_prob,
         fpi_size_range_cm=fpi_size_range,
         decoy_class_id=args.decoy_class_id,
