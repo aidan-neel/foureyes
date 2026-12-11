@@ -41,6 +41,8 @@ class FrozenCandidate(BaseModel):
     test_scored: bool = False
     test_scored_at: str | None = None
     test_benchmark_path: str | None = None
+    test_split: str | None = None
+    eval_sizes_cm: tuple[float, ...] | None = None
 
 
 def sha256_file(path: Path) -> str:
@@ -62,6 +64,8 @@ def freeze_candidate(
     ink_budget: float | None = None,
     eligibility_rule: str | None = None,
     selection_rule: str | None = None,
+    test_split: str | None = None,
+    eval_sizes_cm: tuple[float, ...] | None = None,
 ) -> FrozenCandidate:
     side_cm = cfg.fpi_physical_side_cm if cfg.objective == "fpi" else cfg.fni_physical_side_cm
     frozen = FrozenCandidate(
@@ -87,6 +91,8 @@ def freeze_candidate(
         config=cfg.model_dump(mode="json"),
         val_metrics=val_metrics,
         frozen_at=datetime.now(UTC).isoformat(),
+        test_split=test_split,
+        eval_sizes_cm=eval_sizes_cm,
     )
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
