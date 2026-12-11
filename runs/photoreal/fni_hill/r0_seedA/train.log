@@ -1,0 +1,40 @@
+[pyramid fni_hill_r0_seedA] step    0/1000 | atk=5.802 yolo11n=0.766 yolov8n=0.721 yolo11s=0.826 yolov8s=0.729 | tv=0.049 nps=0.113 gamut=0.040 inkc=0.130 inkl=0.118 budget=0.4 init=white_noise t=2s
+[pyramid fni_hill_r0_seedA] step   50/1000 | atk=5.500 yolo11n=0.697 yolov8n=0.675 yolo11s=0.812 yolov8s=0.765 | tv=0.068 nps=0.131 gamut=0.050 inkc=0.158 inkl=0.138 budget=0.4 init=white_noise t=40s
+[pyramid fni_hill_r0_seedA] step  100/1000 | atk=5.245 yolo11n=0.704 yolov8n=0.734 yolo11s=0.777 yolov8s=0.688 | tv=0.102 nps=0.152 gamut=0.068 inkc=0.207 inkl=0.176 budget=0.4 init=white_noise t=78s
+  [ema-val pyramid  100] mean_peak=0.672 (best=0.672)
+[pyramid fni_hill_r0_seedA] step  150/1000 | atk=5.655 yolo11n=0.771 yolov8n=0.669 yolo11s=0.749 yolov8s=0.805 | tv=0.131 nps=0.162 gamut=0.083 inkc=0.251 inkl=0.211 budget=0.4 init=white_noise t=117s
+[pyramid fni_hill_r0_seedA] step  200/1000 | atk=5.656 yolo11n=0.752 yolov8n=0.661 yolo11s=0.737 yolov8s=0.788 | tv=0.152 nps=0.169 gamut=0.094 inkc=0.287 inkl=0.241 budget=0.4 init=white_noise t=154s
+  [ema-val pyramid  200] mean_peak=0.626 (best=0.626)
+[pyramid fni_hill_r0_seedA] step  250/1000 | atk=4.512 yolo11n=0.575 yolov8n=0.550 yolo11s=0.764 yolov8s=0.686 | tv=0.166 nps=0.174 gamut=0.102 inkc=0.318 inkl=0.267 budget=0.4 init=white_noise t=180s
+[pyramid fni_hill_r0_seedA] step  300/1000 | atk=3.562 yolo11n=0.470 yolov8n=0.495 yolo11s=0.678 yolov8s=0.637 | tv=0.171 nps=0.174 gamut=0.105 inkc=0.334 inkl=0.280 budget=0.4 init=white_noise t=223s
+  [ema-val pyramid  300] mean_peak=0.606 (best=0.606)
+[pyramid fni_hill_r0_seedA] step  350/1000 | atk=4.693 yolo11n=0.586 yolov8n=0.658 yolo11s=0.690 yolov8s=0.694 | tv=0.177 nps=0.177 gamut=0.109 inkc=0.353 inkl=0.296 budget=0.4 init=white_noise t=261s
+[pyramid fni_hill_r0_seedA] step  400/1000 | atk=3.730 yolo11n=0.598 yolov8n=0.522 yolo11s=0.627 yolov8s=0.656 | tv=0.179 nps=0.178 gamut=0.112 inkc=0.368 inkl=0.310 budget=0.4 init=white_noise t=299s
+  [ema-val pyramid  400] mean_peak=0.570 (best=0.570)
+[pyramid fni_hill_r0_seedA] step  450/1000 | atk=2.764 yolo11n=0.482 yolov8n=0.405 yolo11s=0.576 yolov8s=0.599 | tv=0.181 nps=0.179 gamut=0.114 inkc=0.380 inkl=0.323 budget=0.4 init=white_noise t=338s
+[pyramid fni_hill_r0_seedA] step  500/1000 | atk=5.070 yolo11n=0.662 yolov8n=0.648 yolo11s=0.757 yolov8s=0.739 | tv=0.185 nps=0.179 gamut=0.116 inkc=0.394 inkl=0.335 budget=0.4 init=white_noise t=375s
+  [ema-val pyramid  500] mean_peak=0.520 (best=0.520)
+[pyramid fni_hill_r0_seedA] step  550/1000 | atk=3.625 yolo11n=0.624 yolov8n=0.484 yolo11s=0.665 yolov8s=0.543 | tv=0.183 nps=0.179 gamut=0.117 inkc=0.399 inkl=0.340 budget=0.4 init=white_noise t=419s
+[pyramid fni_hill_r0_seedA] step  600/1000 | atk=3.294 yolo11n=0.428 yolov8n=0.448 yolo11s=0.732 yolov8s=0.567 | tv=0.180 nps=0.177 gamut=0.116 inkc=0.398 inkl=0.340 budget=0.4 init=white_noise t=466s
+  [ema-val pyramid  600] mean_peak=0.489 (best=0.489)
+[pyramid fni_hill_r0_seedA] step  650/1000 | atk=3.530 yolo11n=0.570 yolov8n=0.521 yolo11s=0.637 yolov8s=0.482 | tv=0.179 nps=0.177 gamut=0.115 inkc=0.400 inkl=0.342 budget=0.4 init=white_noise t=505s
+[pyramid fni_hill_r0_seedA] step  700/1000 | atk=3.924 yolo11n=0.607 yolov8n=0.556 yolo11s=0.644 yolov8s=0.639 | tv=0.178 nps=0.176 gamut=0.115 inkc=0.400 inkl=0.343 budget=0.4 init=white_noise t=534s
+  [ema-val pyramid  700] mean_peak=0.465 (best=0.465)
+[pyramid fni_hill_r0_seedA] step  750/1000 | atk=5.888 yolo11n=0.742 yolov8n=0.730 yolo11s=0.788 yolov8s=0.839 | tv=0.177 nps=0.175 gamut=0.114 inkc=0.400 inkl=0.343 budget=0.4 init=white_noise t=556s
+[pyramid fni_hill_r0_seedA] step  800/1000 | atk=2.695 yolo11n=0.553 yolov8n=0.483 yolo11s=0.510 yolov8s=0.295 | tv=0.176 nps=0.175 gamut=0.113 inkc=0.400 inkl=0.343 budget=0.4 init=white_noise t=577s
+  [ema-val pyramid  800] mean_peak=0.448 (best=0.448)
+[pyramid fni_hill_r0_seedA] step  850/1000 | atk=4.971 yolo11n=0.645 yolov8n=0.677 yolo11s=0.646 yolov8s=0.676 | tv=0.176 nps=0.174 gamut=0.113 inkc=0.400 inkl=0.344 budget=0.4 init=white_noise t=599s
+[pyramid fni_hill_r0_seedA] step  900/1000 | atk=4.956 yolo11n=0.635 yolov8n=0.628 yolo11s=0.788 yolov8s=0.611 | tv=0.176 nps=0.174 gamut=0.113 inkc=0.400 inkl=0.344 budget=0.4 init=white_noise t=620s
+  [ema-val pyramid  900] mean_peak=0.437 (best=0.437)
+[pyramid fni_hill_r0_seedA] step  950/1000 | atk=2.834 yolo11n=0.454 yolov8n=0.446 yolo11s=0.505 yolov8s=0.433 | tv=0.176 nps=0.174 gamut=0.113 inkc=0.400 inkl=0.344 budget=0.4 init=white_noise t=664s
+[pyramid fni_hill_r0_seedA] step  999/1000 | atk=1.870 yolo11n=0.398 yolov8n=0.346 yolo11s=0.449 yolov8s=0.385 | tv=0.176 nps=0.173 gamut=0.113 inkc=0.400 inkl=0.344 budget=0.4 init=white_noise t=705s
+  [ema-val pyramid  999] mean_peak=0.435 (best=0.435)
+[raw_refine fni_hill_r0_seedA] step    0/250 | atk=3.275 yolo11n=0.572 yolov8n=0.527 yolo11s=0.548 yolov8s=0.524 | tv=0.176 nps=0.174 gamut=0.113 inkc=0.400 inkl=0.344 budget=0.4 init=white_noise t=710s
+[raw_refine fni_hill_r0_seedA] step   50/250 | atk=3.082 yolo11n=0.512 yolov8n=0.555 yolo11s=0.495 yolov8s=0.510 | tv=0.182 nps=0.167 gamut=0.105 inkc=0.401 inkl=0.351 budget=0.4 init=white_noise t=752s
+[raw_refine fni_hill_r0_seedA] step  100/250 | atk=3.577 yolo11n=0.484 yolov8n=0.501 yolo11s=0.609 yolov8s=0.497 | tv=0.181 nps=0.162 gamut=0.100 inkc=0.400 inkl=0.354 budget=0.4 init=white_noise t=792s
+  [ema-val raw_refine  100] mean_peak=0.419 (best=0.419)
+[raw_refine fni_hill_r0_seedA] step  150/250 | atk=4.293 yolo11n=0.565 yolov8n=0.671 yolo11s=0.674 yolov8s=0.628 | tv=0.178 nps=0.158 gamut=0.097 inkc=0.400 inkl=0.355 budget=0.4 init=white_noise t=835s
+[raw_refine fni_hill_r0_seedA] step  200/250 | atk=3.516 yolo11n=0.446 yolov8n=0.595 yolo11s=0.584 yolov8s=0.584 | tv=0.176 nps=0.155 gamut=0.096 inkc=0.400 inkl=0.356 budget=0.4 init=white_noise t=864s
+  [ema-val raw_refine  200] mean_peak=0.396 (best=0.396)
+[raw_refine fni_hill_r0_seedA] step  249/250 | atk=5.057 yolo11n=0.650 yolov8n=0.687 yolo11s=0.694 yolov8s=0.643 | tv=0.175 nps=0.154 gamut=0.096 inkc=0.400 inkl=0.356 budget=0.4 init=white_noise t=906s
+  [ema-val raw_refine  249] mean_peak=0.390 (best=0.390)

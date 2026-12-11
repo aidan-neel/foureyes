@@ -91,40 +91,43 @@ class PhotoSplitManifest(BaseModel):
     fpi_train: list[FpiPhotoRecord]
     fpi_val: list[FpiPhotoRecord]
     fpi_test: list[FpiPhotoRecord]
+    fni_hill_val: list[FniPhotoRecord] = Field(default_factory=list)
+    fni_test_v4: list[FniPhotoRecord] = Field(default_factory=list)
     fni_test_v1_burned: list[int] = Field(default_factory=list)
     fni_test_v2_burned: list[int] = Field(default_factory=list)
     fpi_test_v1_burned: list[int] = Field(default_factory=list)
     fpi_test_v2_burned: list[int] = Field(default_factory=list)
 
+    def photo_lists(
+        self,
+    ) -> tuple[tuple[str, list[FniPhotoRecord] | list[FpiPhotoRecord] | list[int]], ...]:
+        """Every photo list in this manifest, labelled for error messages."""
+        return (
+            ("FNI train", self.fni_train),
+            ("FNI val", self.fni_val),
+            ("FNI test", self.fni_test),
+            ("FNI hill_val", self.fni_hill_val),
+            ("FNI test_v4", self.fni_test_v4),
+            ("FNI test_v1_burned", self.fni_test_v1_burned),
+            ("FNI test_v2_burned", self.fni_test_v2_burned),
+            ("FPI train", self.fpi_train),
+            ("FPI val", self.fpi_val),
+            ("FPI test", self.fpi_test),
+            ("FPI test_v1_burned", self.fpi_test_v1_burned),
+            ("FPI test_v2_burned", self.fpi_test_v2_burned),
+        )
+
     def verify_disjoint(self) -> None:
-        """Raise ValueError if any train/val/test/burned splits share an image_id."""
-        for label, groups in (
-            (
-                "FNI",
-                (
-                    self.fni_train,
-                    self.fni_val,
-                    self.fni_test,
-                    self.fni_test_v1_burned,
-                    self.fni_test_v2_burned,
-                ),
-            ),
-            (
-                "FPI",
-                (
-                    self.fpi_train,
-                    self.fpi_val,
-                    self.fpi_test,
-                    self.fpi_test_v1_burned,
-                    self.fpi_test_v2_burned,
-                ),
-            ),
-        ):
-            sets = [{x if isinstance(x, int) else x.image_id for x in g} for g in groups]
-            for i in range(len(sets)):
-                for j in range(i + 1, len(sets)):
-                    if sets[i] & sets[j]:
-                        raise ValueError(f"{label} train/val/test splits overlap on image_id")
+        """Raise ValueError if a photo list repeats an image_id or shares one with another list."""
+        lists = self.photo_lists()
+        ids = [[x if isinstance(x, int) else x.image_id for x in records] for _, records in lists]
+        for (label, _), list_ids in zip(lists, ids, strict=True):
+            if len(list_ids) != len(set(list_ids)):
+                raise ValueError(f"{label} repeats an image_id")
+        for i, (label_a, _) in enumerate(lists):
+            for j in range(i + 1, len(lists)):
+                if set(ids[i]) & set(ids[j]):
+                    raise ValueError(f"{label_a} and {lists[j][0]} overlap on image_id")
 
 
 @dataclass(frozen=True)
