@@ -89,6 +89,15 @@ def _box_iou(a: np.ndarray, b: np.ndarray) -> float:
     return float(inter / union) if union > 0 else 0.0
 
 
+def mask_box(mask: torch.Tensor) -> tuple[float, float, float, float] | None:
+    """The `(x1, y1, x2, y2)` box around the pixels a `(1, H, W)` patch mask mostly covers."""
+    ys, xs = torch.nonzero(mask.squeeze(0) > 0.5, as_tuple=True)
+    if not xs.numel():
+        return None
+
+    return float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1)
+
+
 def composite_config(patch: PatchSpec) -> CompositeConfig:
     """The benchmark's deterministic compositor settings for this patch."""
     side_key = "fni_physical_side_cm" if patch.objective == "fni" else "fpi_physical_side_cm"
@@ -280,20 +289,13 @@ class PhotorealBackend:
         )
         deadline.check("compositing")
         with torch.no_grad():
-            frames, _ = composite_fni_batch(patch_tensor, [prepared], [drape], printer, comp)
-        quad = prepared.quad_mask.squeeze(0).float()
-        ys, xs = torch.nonzero(quad > 0.5, as_tuple=True)
-        patch_box = (
-            (float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1))
-            if xs.numel()
-            else None
-        )
+            frames, masks = composite_fni_batch(patch_tensor, [prepared], [drape], printer, comp)
 
         return Scene(
             frames=torch.stack([prepared.image_srgb.float(), frames[0].detach().float().cpu()]),
             valid_rect=letterbox_rect(record.width, record.height, img_size),
             target_box=prepared.gt_person_box,
-            patch_box=patch_box,
+            patch_box=mask_box(masks[0].float().cpu()),
             drape_id=drape.drape_id,
             notes=notes,
         )
