@@ -337,6 +337,11 @@ def _run_stage(
     return best_patch.detach().clamp(0.0, 1.0)
 
 
+def _keep_refined(keep: bool, stage1_val: float, stage2_val: float) -> bool:
+    """Whether the raw-refine patch replaces the first stage, judged on the val split."""
+    return keep or stage2_val < stage1_val
+
+
 def _initial_patch(
     cfg: PhotorealTrainConfig, device: torch.device, init_patch_path: Path | None
 ) -> torch.Tensor:
@@ -416,6 +421,7 @@ def train_photoreal_patch(
         else init.detach().clamp(0.0, 1.0)
     )
     stage1_val = _validation_score(ctx, stage1)
+    print(f"  [stage-select] stage1 mean_peak={stage1_val:.3f}", flush=True)
     final_patch = stage1
     if cfg.raw_refine_steps > 0:
         stage2 = _run_stage(
@@ -428,7 +434,13 @@ def train_photoreal_patch(
             ctx,
             log_every,
         )
-        if _validation_score(ctx, stage2) < stage1_val:
+        stage2_val = _validation_score(ctx, stage2)
+        keep_stage2 = _keep_refined(cfg.keep_raw_refine, stage1_val, stage2_val)
+        print(
+            f"  [stage-select] raw_refine mean_peak={stage2_val:.3f} keep={keep_stage2}",
+            flush=True,
+        )
+        if keep_stage2:
             final_patch = stage2
 
     raw_path = output_dir / "patch_raw.png"

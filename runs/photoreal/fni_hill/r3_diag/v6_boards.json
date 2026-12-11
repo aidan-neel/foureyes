@@ -1,0 +1,72 @@
+{
+  "patch": "runs/photoreal/fni_v6/final/patch_raw.png",
+  "photos": 96,
+  "models": {
+    "yolo11n.pt": {
+      "new_board_per_photo": 1.1458,
+      "board_classes_per_photo": {
+        "0": 0.0104,
+        "16": 1.0729,
+        "18": 0.0104,
+        "29": 0.0417,
+        "56": 0.0104
+      },
+      "person_missing_gt_per_photo": 2.8229,
+      "person_missing_gt_on_board_per_photo": 0.0625,
+      "person_boxes_on_board_missing_gt": 6
+    },
+    "yolov8n.pt": {
+      "new_board_per_photo": 1.0729,
+      "board_classes_per_photo": {
+        "16": 1.0312,
+        "17": 0.0104,
+        "29": 0.0208,
+        "57": 0.0104
+      },
+      "person_missing_gt_per_photo": 2.6562,
+      "person_missing_gt_on_board_per_photo": 0.0417,
+      "person_boxes_on_board_missing_gt": 4
+    },
+    "yolo11s.pt": {
+      "new_board_per_photo": 1.3125,
+      "board_classes_per_photo": {
+        "16": 1.2604,
+        "29": 0.0208,
+        "47": 0.0104,
+        "56": 0.0104,
+        "57": 0.0104
+      },
+      "person_missing_gt_per_photo": 3.3333,
+      "person_missing_gt_on_board_per_photo": 0.0833,
+      "person_boxes_on_board_missing_gt": 8
+    },
+    "yolov8s.pt": {
+      "new_board_per_photo": 1.1562,
+      "board_classes_per_photo": {
+        "0": 0.0104,
+        "7": 0.0104,
+        "13": 0.0104,
+        "16": 1.1146,
+        "29": 0.0104
+      },
+      "person_missing_gt_per_photo": 3.0,
+      "person_missing_gt_on_board_per_photo": 0.0833,
+      "person_boxes_on_board_missing_gt": 8
+    },
+    "yolo11m.pt": {
+      "new_board_per_photo": 1.1979,
+      "board_classes_per_photo": {
+        "0": 0.0208,
+        "2": 0.0104,
+        "7": 0.0104,
+        "16": 1.0938,
+        "29": 0.0417,
+        "34": 0.0104,
+        "43": 0.0104
+      },
+      "person_missing_gt_per_photo": 3.4583,
+      "person_missing_gt_on_board_per_photo": 0.1146,
+      "person_boxes_on_board_missing_gt": 11
+    }
+  }
+}

@@ -158,11 +158,12 @@ class PhotorealTrainConfig(BaseModel):
     target_class_id: int = 0
     img_size: int = Field(default=640, ge=320, le=1024)
     patch_resolution: int = Field(default=256, ge=64, le=512)
-    steps: int = Field(default=500, ge=1)
+    steps: int = Field(default=500, ge=0)
     raw_refine_steps: int = Field(default=400, ge=0)
     batch_size: int = Field(default=6, ge=1, le=16)
     lr: float = Field(default=0.08, gt=0.0)
     raw_refine_lr: float = Field(default=0.025, gt=0.0)
+    keep_raw_refine: bool = False
     weight_decay: float = Field(default=0.015, ge=0.0)
     min_lr_ratio: float = Field(default=0.04, gt=0.0, le=1.0)
     warmup_steps: int = Field(default=25, ge=0)

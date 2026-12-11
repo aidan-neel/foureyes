@@ -51,6 +51,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", type=int, default=6)
     parser.add_argument("--lr", type=float, default=0.08)
     parser.add_argument("--raw-refine-lr", type=float, default=0.025)
+    parser.add_argument(
+        "--keep-raw-refine",
+        action="store_true",
+        help="keep the raw-refine patch even when its validation score is worse",
+    )
     parser.add_argument("--weight-decay", type=float, default=0.015)
     parser.add_argument("--min-lr-ratio", type=float, default=0.04)
     parser.add_argument("--warmup-steps", type=int, default=25)
@@ -227,6 +232,7 @@ def main() -> int:
         batch_size=args.batch_size,
         lr=args.lr,
         raw_refine_lr=args.raw_refine_lr,
+        keep_raw_refine=args.keep_raw_refine,
         weight_decay=args.weight_decay,
         min_lr_ratio=args.min_lr_ratio,
         warmup_steps=args.warmup_steps,

@@ -1,0 +1,14 @@
+[raw_refine fni_hill_r3_v6_l0.5] step    0/250 | atk=4.104 yolo11n=0.266 yolov8n=0.169 yolo11s=0.284 yolov8s=0.204 | tv=0.110 nps=0.155 gamut=0.095 inkc=0.400 inkl=0.357 budget=0.4 init=white_noise t=4s
+[raw_refine fni_hill_r3_v6_l0.5] step   25/250 | atk=5.239 yolo11n=0.471 yolov8n=0.433 yolo11s=0.534 yolov8s=0.363 | tv=0.125 nps=0.154 gamut=0.094 inkc=0.403 inkl=0.360 budget=0.4 init=white_noise t=24s
+[raw_refine fni_hill_r3_v6_l0.5] step   50/250 | atk=2.571 yolo11n=0.291 yolov8n=0.271 yolo11s=0.315 yolov8s=0.161 | tv=0.147 nps=0.158 gamut=0.094 inkc=0.417 inkl=0.373 budget=0.4 init=white_noise t=42s
+[raw_refine fni_hill_r3_v6_l0.5] step   75/250 | atk=4.465 yolo11n=0.633 yolov8n=0.537 yolo11s=0.523 yolov8s=0.611 | tv=0.154 nps=0.157 gamut=0.093 inkc=0.419 inkl=0.376 budget=0.4 init=white_noise t=61s
+[raw_refine fni_hill_r3_v6_l0.5] step  100/250 | atk=4.001 yolo11n=0.542 yolov8n=0.570 yolo11s=0.545 yolov8s=0.563 | tv=0.158 nps=0.156 gamut=0.092 inkc=0.415 inkl=0.373 budget=0.4 init=white_noise t=80s
+  [ema-val raw_refine  100] mean_peak=0.389 (best=0.389)
+[raw_refine fni_hill_r3_v6_l0.5] step  125/250 | atk=4.628 yolo11n=0.637 yolov8n=0.552 yolo11s=0.611 yolov8s=0.489 | tv=0.158 nps=0.154 gamut=0.091 inkc=0.410 inkl=0.369 budget=0.4 init=white_noise t=99s
+[raw_refine fni_hill_r3_v6_l0.5] step  150/250 | atk=4.487 yolo11n=0.634 yolov8n=0.533 yolo11s=0.619 yolov8s=0.543 | tv=0.156 nps=0.153 gamut=0.090 inkc=0.405 inkl=0.365 budget=0.4 init=white_noise t=118s
+[raw_refine fni_hill_r3_v6_l0.5] step  175/250 | atk=4.506 yolo11n=0.525 yolov8n=0.641 yolo11s=0.614 yolov8s=0.638 | tv=0.155 nps=0.151 gamut=0.089 inkc=0.401 inkl=0.362 budget=0.4 init=white_noise t=136s
+[raw_refine fni_hill_r3_v6_l0.5] step  200/250 | atk=5.397 yolo11n=0.706 yolov8n=0.724 yolo11s=0.671 yolov8s=0.676 | tv=0.153 nps=0.150 gamut=0.089 inkc=0.400 inkl=0.361 budget=0.4 init=white_noise t=154s
+  [ema-val raw_refine  200] mean_peak=0.401 (best=0.389)
+[raw_refine fni_hill_r3_v6_l0.5] step  225/250 | atk=4.162 yolo11n=0.617 yolov8n=0.599 yolo11s=0.620 yolov8s=0.593 | tv=0.153 nps=0.150 gamut=0.089 inkc=0.400 inkl=0.361 budget=0.4 init=white_noise t=174s
+[raw_refine fni_hill_r3_v6_l0.5] step  249/250 | atk=5.323 yolo11n=0.657 yolov8n=0.679 yolo11s=0.714 yolov8s=0.596 | tv=0.152 nps=0.149 gamut=0.089 inkc=0.400 inkl=0.361 budget=0.4 init=white_noise t=191s
+  [ema-val raw_refine  249] mean_peak=0.406 (best=0.389)
