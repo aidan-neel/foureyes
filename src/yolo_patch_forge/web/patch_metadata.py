@@ -98,12 +98,71 @@ def board_side_cm_range(run_dir: Path) -> tuple[float, float] | None:
     return None
 
 
+class _HillArm(BaseModel):
+    recall_025: float
+
+
+class _HillArms(BaseModel):
+    clean: _HillArm
+    patch: _HillArm
+
+
+class _HillModel(BaseModel):
+    conf_drop: float
+    conf_drop_beyond_best_control: float
+    arms: _HillArms
+
+
+class _HillSize(BaseModel):
+    models: dict[str, _HillModel]
+
+
+class _HillReport(BaseModel):
+    sizes: dict[str, _HillSize]
+
+
+def _hill_per_model(
+    report: dict[str, object], side_cm: float
+) -> dict[str, dict[str, float]] | None:
+    """Per-model numbers from an FNI hill-ruler report, at the patch's own printed size."""
+    try:
+        hill = _HillReport.model_validate(report)
+    except ValidationError:
+        return None
+    scored = [size for side, size in hill.sizes.items() if float(side) == side_cm]
+    if not scored:
+        return None
+
+    per_model: dict[str, dict[str, float]] = {}
+    for model, numbers in scored[0].models.items():
+        clean, patched = numbers.arms.clean.recall_025, numbers.arms.patch.recall_025
+        per_model[model] = {
+            "clean_recall": clean,
+            "patched_recall": patched,
+            "recall_drop": round(clean - patched, 4),
+            "mean_conf_drop": numbers.conf_drop,
+            "conf_drop_beyond_best_control": numbers.conf_drop_beyond_best_control,
+        }
+
+    return per_model
+
+
 def benchmark_summary(
-    report: dict[str, object] | None, json_url: str | None, default_split: str = "test"
+    report: dict[str, object] | None,
+    json_url: str | None,
+    default_split: str = "test",
+    side_cm: float | None = None,
 ) -> BenchmarkSummary | None:
-    """Per-model numbers from any benchmark JSON layout the photoreal runs have written."""
-    per_model = report.get("per_model") if report else None
-    if report is None or not isinstance(per_model, dict):
+    """Per-model numbers from any benchmark JSON layout the photoreal runs have written.
+
+    A hill-ruler report scores several board sizes; `side_cm` picks the one to show.
+    """
+    if report is None:
+        return None
+    per_model = report.get("per_model")
+    if not isinstance(per_model, dict):
+        per_model = _hill_per_model(report, side_cm) if side_cm is not None else None
+    if per_model is None:
         return None
 
     split = report.get("split")
@@ -219,7 +278,7 @@ def load_frozen(root: Path, patch_path: Path) -> FrozenRun | None:
     test_path = _photoreal_file(root, frozen.test_benchmark_path)
     if test_path is not None:
         url = photoreal_artifact_url(test_path.relative_to(root).as_posix())
-        test = benchmark_summary(read_json(test_path), url)
+        test = benchmark_summary(read_json(test_path), url, side_cm=frozen.physical_side_cm)
 
     entry = FrozenPatch(
         id=run_dir.name,

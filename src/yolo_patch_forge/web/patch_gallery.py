@@ -415,7 +415,11 @@ class PatchGallery:
         self._cached: tuple[float, list[GalleryPatchFiles]] | None = None
 
     def _build(self) -> list[GalleryPatchFiles]:
-        photoreal = sorted(_photoreal(self.runs_dir), key=lambda found: found.name, reverse=True)
+        photoreal = sorted(
+            _photoreal(self.runs_dir),
+            key=lambda found: (found.frozen.frozen_at if found.frozen else "", found.name),
+            reverse=True,
+        )
         photoreal.sort(key=lambda found: (found.badge != "frozen", found.objective))
         found = [
             *photoreal,

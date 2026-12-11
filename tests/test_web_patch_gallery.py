@@ -294,3 +294,14 @@ def test_a_misclassify_patch_renders_on_the_shirt_and_says_so(client):
 
     assert body["objective"] == "fni" and body["target_class"] == "person"
     assert any("no misclassify scene" in note for note in body["notes"])
+
+
+def test_the_most_recently_frozen_patch_of_an_objective_is_listed_first(tmp_path: Path):
+    root = tmp_path / "runs" / "photoreal"
+    _frozen(root, "fni_v9", frozen_at="2026-12-10T00:00:00+00:00")
+    _frozen(root, "fni_hill/final", frozen_at="2026-12-11T00:00:00+00:00")
+    png(root / "fni_v9" / "ink15" / "patch_raw.png")
+
+    ids = [item.entry.id for item in PatchGallery(tmp_path / "runs", tmp_path / "v1").patches()]
+
+    assert ids == ["photoreal-fni_hill_final", "photoreal-fni_v9", "photoreal-fni_v9_ink15"]
