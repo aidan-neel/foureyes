@@ -197,9 +197,9 @@
     "train_metrics_path": "runs/photoreal/fni_hill/r4_long_l0.7_s202/train_metrics.json"
   },
   "frozen_at": "2026-12-11T13:08:34.546985+00:00",
-  "test_scored": false,
-  "test_scored_at": null,
-  "test_benchmark_path": null,
+  "test_scored": true,
+  "test_scored_at": "2026-12-11T13:12:47.759725+00:00",
+  "test_benchmark_path": "runs/photoreal/fni_hill/final/test_eval.json",
   "test_split": "fni_test_v4",
   "eval_sizes_cm": [
     30.48,

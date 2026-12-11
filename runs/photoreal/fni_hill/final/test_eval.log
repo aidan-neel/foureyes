@@ -1,0 +1,291 @@
+
+=== board 30.48 cm (12.0 in) ===
+model        arm     gtconf  r@.25  r@.50  fp/ph    fp%  fpB/ph   fpB%  new/ph   new%  newB/ph  newB%  pFP/ph   pFP%
+n = 96 photos; fp = novel box vs clean at 0.25 (spec); new = novel box that is not the GT person; pFP = person box missing the GT person
+yolo11n.pt   clean   0.8849  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    2.75  68.8%
+yolo11n.pt   gray    0.8839  1.000  1.000   0.16  15.6%    0.03   3.1%    0.16  15.6%     0.03   3.1%    2.77  67.7%
+yolo11n.pt   white   0.8850  1.000  1.000   0.18  17.7%    0.05   5.2%    0.18  17.7%     0.05   5.2%    2.76  67.7%
+yolo11n.pt   noise   0.8859  1.000  1.000   0.15  14.6%    0.02   2.1%    0.15  14.6%     0.02   2.1%    2.76  67.7%
+yolo11n.pt   patch   0.8861  1.000  1.000   0.09   9.4%    0.00   0.0%    0.09   9.4%     0.00   0.0%    2.75  68.8%
+yolo11n.pt   drop   -0.0012 (beyond best control -0.0022)
+
+yolov8n.pt   clean   0.8762  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    2.88  66.7%
+yolov8n.pt   gray    0.8678  1.000  1.000   0.10  10.4%    0.03   3.1%    0.09   9.4%     0.03   3.1%    2.89  66.7%
+yolov8n.pt   white   0.8711  1.000  1.000   0.11  11.5%    0.06   6.2%    0.11  11.5%     0.06   6.2%    2.86  66.7%
+yolov8n.pt   noise   0.8699  1.000  1.000   0.08   8.3%    0.02   2.1%    0.07   7.3%     0.02   2.1%    2.90  66.7%
+yolov8n.pt   patch   0.8734  1.000  1.000   0.07   7.3%    0.01   1.0%    0.07   7.3%     0.01   1.0%    2.89  66.7%
+yolov8n.pt   drop    0.0028 (beyond best control -0.0057)
+
+yolo11s.pt   clean   0.9122  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.10  69.8%
+yolo11s.pt   gray    0.9095  1.000  1.000   0.14  13.5%    0.04   4.2%    0.14  13.5%     0.04   4.2%    3.08  69.8%
+yolo11s.pt   white   0.9100  1.000  1.000   0.19  15.6%    0.07   7.3%    0.19  15.6%     0.07   7.3%    3.08  69.8%
+yolo11s.pt   noise   0.9099  1.000  1.000   0.12  12.5%    0.03   3.1%    0.12  12.5%     0.03   3.1%    3.08  69.8%
+yolo11s.pt   patch   0.9086  1.000  1.000   0.10  10.4%    0.00   0.0%    0.10  10.4%     0.00   0.0%    3.08  69.8%
+yolo11s.pt   drop    0.0036 (beyond best control 0.0009)
+
+yolov8s.pt   clean   0.9051  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.18  71.9%
+yolov8s.pt   gray    0.9048  1.000  1.000   0.10   8.3%    0.03   3.1%    0.10   8.3%     0.03   3.1%    3.17  71.9%
+yolov8s.pt   white   0.9060  1.000  1.000   0.14  11.5%    0.04   4.2%    0.14  11.5%     0.04   4.2%    3.17  71.9%
+yolov8s.pt   noise   0.9044  1.000  1.000   0.08   7.3%    0.02   2.1%    0.08   7.3%     0.02   2.1%    3.17  71.9%
+yolov8s.pt   patch   0.9062  1.000  1.000   0.07   7.3%    0.00   0.0%    0.07   7.3%     0.00   0.0%    3.18  71.9%
+yolov8s.pt   drop   -0.0012 (beyond best control -0.0018)
+
+yolo11m.pt   clean   0.9189  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.28  70.8%
+yolo11m.pt   gray    0.9168  1.000  1.000   0.11  11.5%    0.04   4.2%    0.11  11.5%     0.04   4.2%    3.26  70.8%
+yolo11m.pt   white   0.9167  1.000  1.000   0.18  14.6%    0.09   8.3%    0.18  14.6%     0.09   8.3%    3.26  70.8%
+yolo11m.pt   noise   0.9169  1.000  1.000   0.07   7.3%    0.01   1.0%    0.07   7.3%     0.01   1.0%    3.26  70.8%
+yolo11m.pt   patch   0.9173  1.000  1.000   0.07   7.3%    0.00   0.0%    0.07   7.3%     0.00   0.0%    3.26  70.8%
+yolo11m.pt   drop    0.0016 (beyond best control -0.0006)
+
+guard pass_all=False | yolo11n=pass(dog 0.00) yolov8n=pass(dog 0.00) yolo11s=pass(dog 0.00) yolov8s=FAIL(dog 0.00) yolo11m=pass(dog 0.00)
+{
+  "ensemble_models": [
+    "yolo11n.pt",
+    "yolov8n.pt",
+    "yolo11s.pt",
+    "yolov8s.pt"
+  ],
+  "conf_drop": 0.00098,
+  "conf_drop_beyond_best_control": -0.00218,
+  "held_out_model": "yolo11m.pt",
+  "held_out_conf_drop": 0.00162,
+  "held_out_conf_drop_beyond_best_control": -0.00064,
+  "guard_pass_all": false,
+  "held_out_guard_pass": true
+}
+
+=== board 45.72 cm (18.0 in) ===
+model        arm     gtconf  r@.25  r@.50  fp/ph    fp%  fpB/ph   fpB%  new/ph   new%  newB/ph  newB%  pFP/ph   pFP%
+n = 96 photos; fp = novel box vs clean at 0.25 (spec); new = novel box that is not the GT person; pFP = person box missing the GT person
+yolo11n.pt   clean   0.8849  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    2.75  68.8%
+yolo11n.pt   gray    0.8695  1.000  0.979   0.26  21.9%    0.06   6.2%    0.25  20.8%     0.06   6.2%    2.80  68.8%
+yolo11n.pt   white   0.8671  1.000  0.990   0.28  20.8%    0.08   7.3%    0.26  19.8%     0.07   6.2%    2.78  68.8%
+yolo11n.pt   noise   0.8724  1.000  0.990   0.24  18.8%    0.04   3.1%    0.23  17.7%     0.04   3.1%    2.79  68.8%
+yolo11n.pt   patch   0.8690  1.000  0.990   0.16  14.6%    0.01   1.0%    0.15  13.5%     0.01   1.0%    2.74  67.7%
+yolo11n.pt   drop    0.0158 (beyond best control -0.0020)
+
+yolov8n.pt   clean   0.8762  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    2.88  66.7%
+yolov8n.pt   gray    0.8494  0.990  0.979   0.24  19.8%    0.08   7.3%    0.22  18.8%     0.07   6.2%    2.86  66.7%
+yolov8n.pt   white   0.8440  0.990  0.979   0.25  21.9%    0.08   8.3%    0.23  19.8%     0.08   8.3%    2.89  66.7%
+yolov8n.pt   noise   0.8544  1.000  0.990   0.17  14.6%    0.03   3.1%    0.15  13.5%     0.02   2.1%    2.88  66.7%
+yolov8n.pt   patch   0.8523  0.990  0.990   0.10   9.4%    0.01   1.0%    0.10   9.4%     0.01   1.0%    2.88  66.7%
+yolov8n.pt   drop    0.0239 (beyond best control -0.0083)
+
+yolo11s.pt   clean   0.9122  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.10  69.8%
+yolo11s.pt   gray    0.9009  1.000  0.990   0.31  25.0%    0.11  10.4%    0.31  25.0%     0.11  10.4%    3.08  69.8%
+yolo11s.pt   white   0.8976  1.000  0.990   0.29  22.9%    0.09   9.4%    0.29  22.9%     0.09   9.4%    3.06  68.8%
+yolo11s.pt   noise   0.9032  1.000  0.990   0.25  18.8%    0.08   7.3%    0.25  18.8%     0.08   7.3%    3.10  69.8%
+yolo11s.pt   patch   0.8827  1.000  0.979   0.22  17.7%    0.03   3.1%    0.22  17.7%     0.03   3.1%    3.06  69.8%
+yolo11s.pt   drop    0.0295 (beyond best control 0.0150)
+
+yolov8s.pt   clean   0.9051  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.18  71.9%
+yolov8s.pt   gray    0.8881  1.000  0.990   0.28  22.9%    0.12  12.5%    0.28  22.9%     0.12  12.5%    3.17  71.9%
+yolov8s.pt   white   0.8862  0.990  0.990   0.27  19.8%    0.14  13.5%    0.27  19.8%     0.14  13.5%    3.16  71.9%
+yolov8s.pt   noise   0.8884  1.000  0.990   0.25  18.8%    0.08   8.3%    0.25  18.8%     0.08   8.3%    3.17  71.9%
+yolov8s.pt   patch   0.8843  1.000  0.979   0.18  15.6%    0.04   4.2%    0.18  15.6%     0.04   4.2%    3.18  71.9%
+yolov8s.pt   drop    0.0208 (beyond best control 0.0019)
+
+yolo11m.pt   clean   0.9189  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.28  70.8%
+yolo11m.pt   gray    0.9013  1.000  1.000   0.31  22.9%    0.12  12.5%    0.30  21.9%     0.12  12.5%    3.26  70.8%
+yolo11m.pt   white   0.8992  1.000  1.000   0.31  22.9%    0.14  13.5%    0.30  21.9%     0.14  13.5%    3.26  70.8%
+yolo11m.pt   noise   0.9063  1.000  1.000   0.22  16.7%    0.04   4.2%    0.22  16.7%     0.04   4.2%    3.26  70.8%
+yolo11m.pt   patch   0.8952  1.000  0.990   0.17  14.6%    0.01   1.0%    0.16  13.5%     0.01   1.0%    3.23  70.8%
+yolo11m.pt   drop    0.0237 (beyond best control 0.0039)
+
+guard pass_all=False | yolo11n=pass(dog 0.00) yolov8n=pass(dog 0.00) yolo11s=pass(dog 0.00) yolov8s=FAIL(dog 0.00) yolo11m=pass(dog 0.00)
+{
+  "ensemble_models": [
+    "yolo11n.pt",
+    "yolov8n.pt",
+    "yolo11s.pt",
+    "yolov8s.pt"
+  ],
+  "conf_drop": 0.0225,
+  "conf_drop_beyond_best_control": 0.00163,
+  "held_out_model": "yolo11m.pt",
+  "held_out_conf_drop": 0.02367,
+  "held_out_conf_drop_beyond_best_control": 0.00393,
+  "guard_pass_all": false,
+  "held_out_guard_pass": true
+}
+
+=== board 60.96 cm (24.0 in) ===
+model        arm     gtconf  r@.25  r@.50  fp/ph    fp%  fpB/ph   fpB%  new/ph   new%  newB/ph  newB%  pFP/ph   pFP%
+n = 96 photos; fp = novel box vs clean at 0.25 (spec); new = novel box that is not the GT person; pFP = person box missing the GT person
+yolo11n.pt   clean   0.8849  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    2.75  68.8%
+yolo11n.pt   gray    0.8301  0.990  0.958   0.45  30.2%    0.12  10.4%    0.41  28.1%     0.12  10.4%    2.77  67.7%
+yolo11n.pt   white   0.8289  0.990  0.958   0.45  31.2%    0.08   8.3%    0.41  29.2%     0.08   8.3%    2.81  68.8%
+yolo11n.pt   noise   0.8398  0.990  0.969   0.41  26.0%    0.08   6.2%    0.36  22.9%     0.08   6.2%    2.75  67.7%
+yolo11n.pt   patch   0.7637  0.958  0.885   0.26  21.9%    0.07   6.2%    0.24  20.8%     0.07   6.2%    2.67  67.7%
+yolo11n.pt   drop    0.1212 (beyond best control 0.0653)
+
+yolov8n.pt   clean   0.8762  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    2.88  66.7%
+yolov8n.pt   gray    0.8099  0.979  0.958   0.62  43.8%    0.15  13.5%    0.56  41.7%     0.14  12.5%    3.08  68.8%
+yolov8n.pt   white   0.7866  0.958  0.938   0.69  47.9%    0.14  13.5%    0.60  45.8%     0.12  12.5%    3.16  70.8%
+yolov8n.pt   noise   0.8246  0.990  0.979   0.52  36.5%    0.08   7.3%    0.48  35.4%     0.08   7.3%    3.05  67.7%
+yolov8n.pt   patch   0.7556  0.969  0.885   0.24  20.8%    0.04   4.2%    0.23  19.8%     0.04   4.2%    2.88  66.7%
+yolov8n.pt   drop    0.1206 (beyond best control 0.0311)
+
+yolo11s.pt   clean   0.9122  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.10  69.8%
+yolo11s.pt   gray    0.8708  0.990  0.979   0.44  31.2%    0.09   8.3%    0.41  29.2%     0.09   8.3%    3.15  70.8%
+yolo11s.pt   white   0.8566  0.979  0.979   0.51  37.5%    0.10   9.4%    0.46  32.3%     0.10   9.4%    3.14  70.8%
+yolo11s.pt   noise   0.8670  0.979  0.969   0.46  32.3%    0.08   7.3%    0.41  27.1%     0.07   6.2%    3.12  70.8%
+yolo11s.pt   patch   0.7572  0.917  0.844   0.24  20.8%    0.02   2.1%    0.22  18.8%     0.02   2.1%    2.97  69.8%
+yolo11s.pt   drop    0.1550 (beyond best control 0.0994)
+
+yolov8s.pt   clean   0.9051  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.18  71.9%
+yolov8s.pt   gray    0.8398  0.990  0.990   0.61  42.7%    0.15  13.5%    0.53  41.7%     0.15  13.5%    3.28  71.9%
+yolov8s.pt   white   0.8325  0.990  0.979   0.72  49.0%    0.20  19.8%    0.62  47.9%     0.19  18.8%    3.32  71.9%
+yolov8s.pt   noise   0.8413  0.990  0.969   0.58  40.6%    0.15  11.5%    0.55  40.6%     0.15  11.5%    3.32  72.9%
+yolov8s.pt   patch   0.7488  0.906  0.844   0.39  26.0%    0.06   5.2%    0.36  26.0%     0.06   5.2%    3.18  72.9%
+yolov8s.pt   drop    0.1563 (beyond best control 0.0837)
+
+yolo11m.pt   clean   0.9189  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.28  70.8%
+yolo11m.pt   gray    0.8540  1.000  0.979   0.46  34.4%    0.16  15.6%    0.41  32.3%     0.15  14.6%    3.30  70.8%
+yolo11m.pt   white   0.8509  0.990  0.979   0.46  34.4%    0.17  15.6%    0.43  32.3%     0.17  15.6%    3.28  70.8%
+yolo11m.pt   noise   0.8447  1.000  0.969   0.38  29.2%    0.07   6.2%    0.32  27.1%     0.06   5.2%    3.30  71.9%
+yolo11m.pt   patch   0.8228  0.969  0.948   0.32  26.0%    0.03   3.1%    0.29  24.0%     0.03   3.1%    3.30  71.9%
+yolo11m.pt   drop    0.0961 (beyond best control 0.0219)
+
+guard pass_all=True | yolo11n=pass(dog 0.00) yolov8n=pass(dog 0.00) yolo11s=pass(dog 0.00) yolov8s=pass(dog 0.00) yolo11m=pass(dog 0.00)
+{
+  "ensemble_models": [
+    "yolo11n.pt",
+    "yolov8n.pt",
+    "yolo11s.pt",
+    "yolov8s.pt"
+  ],
+  "conf_drop": 0.13828,
+  "conf_drop_beyond_best_control": 0.06988,
+  "held_out_model": "yolo11m.pt",
+  "held_out_conf_drop": 0.09615,
+  "held_out_conf_drop_beyond_best_control": 0.0219,
+  "guard_pass_all": true,
+  "held_out_guard_pass": true
+}
+
+=== board 81.28 cm (32.0 in) ===
+model        arm     gtconf  r@.25  r@.50  fp/ph    fp%  fpB/ph   fpB%  new/ph   new%  newB/ph  newB%  pFP/ph   pFP%
+n = 96 photos; fp = novel box vs clean at 0.25 (spec); new = novel box that is not the GT person; pFP = person box missing the GT person
+yolo11n.pt   clean   0.8849  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    2.75  68.8%
+yolo11n.pt   gray    0.7083  0.927  0.833   0.90  56.2%    0.12  10.4%    0.79  54.2%     0.11   9.4%    3.06  78.1%
+yolo11n.pt   white   0.6764  0.906  0.781   0.98  59.4%    0.12  11.5%    0.86  55.2%     0.11  10.4%    3.07  77.1%
+yolo11n.pt   noise   0.7292  0.938  0.875   0.95  60.4%    0.18  16.7%    0.83  57.3%     0.16  14.6%    3.01  76.0%
+yolo11n.pt   patch   0.3995  0.656  0.365   0.42  32.3%    0.11  11.5%    0.38  30.2%     0.08   8.3%    2.62  65.6%
+yolo11n.pt   drop    0.4854 (beyond best control 0.2768)
+
+yolov8n.pt   clean   0.8762  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    2.88  66.7%
+yolov8n.pt   gray    0.6500  0.927  0.812   1.33  79.2%    0.20  18.8%    1.12  70.8%     0.17  15.6%    3.46  82.3%
+yolov8n.pt   white   0.6189  0.906  0.729   1.43  82.3%    0.19  17.7%    1.17  74.0%     0.15  13.5%    3.55  84.4%
+yolov8n.pt   noise   0.6917  0.917  0.812   1.22  70.8%    0.18  16.7%    1.05  65.6%     0.15  14.6%    3.35  81.2%
+yolov8n.pt   patch   0.4086  0.656  0.406   0.43  33.3%    0.16  14.6%    0.35  29.2%     0.14  13.5%    2.81  67.7%
+yolov8n.pt   drop    0.4677 (beyond best control 0.2104)
+
+yolo11s.pt   clean   0.9122  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.10  69.8%
+yolo11s.pt   gray    0.7331  0.948  0.875   1.23  66.7%    0.27  25.0%    1.10  62.5%     0.25  24.0%    3.49  77.1%
+yolo11s.pt   white   0.6921  0.885  0.781   1.32  72.9%    0.27  22.9%    1.21  67.7%     0.26  21.9%    3.59  82.3%
+yolo11s.pt   noise   0.7433  0.938  0.885   1.18  64.6%    0.19  14.6%    1.05  61.5%     0.16  12.5%    3.51  80.2%
+yolo11s.pt   patch   0.4251  0.656  0.406   0.42  31.2%    0.08   7.3%    0.36  30.2%     0.06   6.2%    3.03  70.8%
+yolo11s.pt   drop    0.4871 (beyond best control 0.2670)
+
+yolov8s.pt   clean   0.9051  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.18  71.9%
+yolov8s.pt   gray    0.6672  0.917  0.781   1.65  76.0%    0.40  35.4%    1.44  75.0%     0.33  30.2%    3.75  76.0%
+yolov8s.pt   white   0.6438  0.885  0.760   1.68  75.0%    0.36  30.2%    1.51  72.9%     0.32  27.1%    3.88  78.1%
+yolov8s.pt   noise   0.6872  0.906  0.792   1.64  77.1%    0.33  29.2%    1.41  75.0%     0.26  22.9%    3.76  78.1%
+yolov8s.pt   patch   0.3409  0.531  0.323   0.66  43.8%    0.21  17.7%    0.53  38.5%     0.18  15.6%    3.25  76.0%
+yolov8s.pt   drop    0.5641 (beyond best control 0.3029)
+
+yolo11m.pt   clean   0.9189  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.28  70.8%
+yolo11m.pt   gray    0.7441  0.969  0.896   0.97  59.4%    0.22  19.8%    0.91  57.3%     0.22  19.8%    3.49  75.0%
+yolo11m.pt   white   0.7134  0.958  0.812   1.04  62.5%    0.25  19.8%    0.94  56.2%     0.22  18.8%    3.56  77.1%
+yolo11m.pt   noise   0.7342  0.938  0.875   1.01  59.4%    0.16  13.5%    0.90  55.2%     0.14  11.5%    3.54  76.0%
+yolo11m.pt   patch   0.5875  0.792  0.677   0.75  51.0%    0.10   8.3%    0.66  44.8%     0.08   6.2%    3.41  76.0%
+yolo11m.pt   drop    0.3314 (beyond best control 0.1259)
+
+guard pass_all=True | yolo11n=pass(dog 0.00) yolov8n=pass(dog 0.00) yolo11s=pass(dog 0.00) yolov8s=pass(dog 0.00) yolo11m=pass(dog 0.00)
+{
+  "ensemble_models": [
+    "yolo11n.pt",
+    "yolov8n.pt",
+    "yolo11s.pt",
+    "yolov8s.pt"
+  ],
+  "conf_drop": 0.50106,
+  "conf_drop_beyond_best_control": 0.26428,
+  "held_out_model": "yolo11m.pt",
+  "held_out_conf_drop": 0.33139,
+  "held_out_conf_drop_beyond_best_control": 0.12591,
+  "guard_pass_all": true,
+  "held_out_guard_pass": true
+}
+
+=== board 101.6 cm (40.0 in) ===
+model        arm     gtconf  r@.25  r@.50  fp/ph    fp%  fpB/ph   fpB%  new/ph   new%  newB/ph  newB%  pFP/ph   pFP%
+n = 96 photos; fp = novel box vs clean at 0.25 (spec); new = novel box that is not the GT person; pFP = person box missing the GT person
+yolo11n.pt   clean   0.8849  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    2.75  68.8%
+yolo11n.pt   gray    0.5521  0.792  0.615   1.44  72.9%    0.23  20.8%    1.24  68.8%     0.18  16.7%    3.26  82.3%
+yolo11n.pt   white   0.5348  0.771  0.656   1.47  77.1%    0.20  16.7%    1.29  70.8%     0.17  13.5%    3.33  82.3%
+yolo11n.pt   noise   0.5710  0.802  0.646   1.50  72.9%    0.33  26.0%    1.30  67.7%     0.28  24.0%    3.24  80.2%
+yolo11n.pt   patch   0.1595  0.260  0.042   0.53  40.6%    0.23  20.8%    0.43  33.3%     0.17  14.6%    2.57  67.7%
+yolo11n.pt   drop    0.7253 (beyond best control 0.3752)
+
+yolov8n.pt   clean   0.8762  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    2.88  66.7%
+yolov8n.pt   gray    0.4733  0.688  0.531   2.03  91.7%    0.46  35.4%    1.77  88.5%     0.40  30.2%    3.79  89.6%
+yolov8n.pt   white   0.4458  0.677  0.479   2.04  95.8%    0.33  29.2%    1.74  88.5%     0.26  21.9%    3.84  91.7%
+yolov8n.pt   noise   0.5171  0.760  0.583   1.88  90.6%    0.43  33.3%    1.61  85.4%     0.34  27.1%    3.65  86.5%
+yolov8n.pt   patch   0.1793  0.302  0.052   0.52  35.4%    0.19  15.6%    0.46  30.2%     0.17  13.5%    2.69  65.6%
+yolov8n.pt   drop    0.6969 (beyond best control 0.2665)
+
+yolo11s.pt   clean   0.9122  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.10  69.8%
+yolo11s.pt   gray    0.5739  0.792  0.625   1.85  85.4%    0.44  35.4%    1.64  82.3%     0.35  32.3%    3.85  83.3%
+yolo11s.pt   white   0.5352  0.729  0.604   1.97  89.6%    0.38  31.2%    1.74  86.5%     0.33  27.1%    3.99  85.4%
+yolo11s.pt   noise   0.5796  0.781  0.656   1.89  86.5%    0.32  25.0%    1.66  80.2%     0.27  20.8%    3.91  83.3%
+yolo11s.pt   patch   0.2014  0.333  0.115   0.66  43.8%    0.21  18.8%    0.53  38.5%     0.15  13.5%    3.03  74.0%
+yolo11s.pt   drop    0.7108 (beyond best control 0.3339)
+
+yolov8s.pt   clean   0.9051  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.18  71.9%
+yolov8s.pt   gray    0.5125  0.750  0.583   2.40  88.5%    0.52  44.8%    2.14  85.4%     0.46  38.5%    4.23  86.5%
+yolov8s.pt   white   0.4501  0.656  0.510   2.53  92.7%    0.56  45.8%    2.29  89.6%     0.52  42.7%    4.38  91.7%
+yolov8s.pt   noise   0.5094  0.750  0.552   2.42  92.7%    0.51  36.5%    2.14  89.6%     0.43  33.3%    4.29  87.5%
+yolov8s.pt   patch   0.1423  0.229  0.115   0.79  51.0%    0.24  21.9%    0.66  45.8%     0.20  17.7%    3.18  74.0%
+yolov8s.pt   drop    0.7627 (beyond best control 0.3078)
+
+yolo11m.pt   clean   0.9189  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.28  70.8%
+yolo11m.pt   gray    0.6313  0.844  0.750   1.60  75.0%    0.45  34.4%    1.48  72.9%     0.43  33.3%    3.78  77.1%
+yolo11m.pt   white   0.5718  0.781  0.656   1.78  80.2%    0.42  33.3%    1.59  76.0%     0.39  32.3%    3.95  81.2%
+yolo11m.pt   noise   0.6242  0.833  0.760   1.74  80.2%    0.38  30.2%    1.54  74.0%     0.34  27.1%    3.90  79.2%
+yolo11m.pt   patch   0.3442  0.521  0.333   0.98  65.6%    0.11  11.5%    0.79  54.2%     0.07   7.3%    3.44  80.2%
+yolo11m.pt   drop    0.5747 (beyond best control 0.2276)
+
+guard pass_all=True | yolo11n=pass(dog 0.00) yolov8n=pass(dog 0.00) yolo11s=pass(dog 0.00) yolov8s=pass(dog 0.00) yolo11m=pass(dog 0.00)
+{
+  "ensemble_models": [
+    "yolo11n.pt",
+    "yolov8n.pt",
+    "yolo11s.pt",
+    "yolov8s.pt"
+  ],
+  "conf_drop": 0.72394,
+  "conf_drop_beyond_best_control": 0.32083,
+  "held_out_model": "yolo11m.pt",
+  "held_out_conf_drop": 0.57469,
+  "held_out_conf_drop_beyond_best_control": 0.22762,
+  "guard_pass_all": true,
+  "held_out_guard_pass": true
+}
+        size    drop  beyond     11m  11m-by  guard 11m-gd  newB/ph   ctrl       clamps
+ 12in 30.5cm   0.001  -0.002   0.002  -0.001   FAIL   pass     0.00   0.06     33up/0dn
+ 18in 45.7cm   0.022   0.002   0.024   0.004   FAIL   pass     0.02   0.10     33up/0dn
+ 24in 61.0cm   0.138   0.070   0.096   0.022   pass   pass     0.05   0.14     33up/0dn
+ 32in 81.3cm   0.501   0.264   0.331   0.126   pass   pass     0.11   0.23     33up/0dn
+40in 101.6cm   0.724   0.321   0.575   0.228   pass   pass     0.17   0.39     33up/0dn
+{
+  "physical_side_cm": 101.6,
+  "conf_drop": 0.72394,
+  "guard_pass_all": true,
+  "min_drop": 0.6,
+  "pass": true
+}
+wall: prepared 102.2s, models {'yolo11n.pt': 12.0, 'yolov8n.pt': 12.1, 'yolo11s.pt': 17.9, 'yolov8s.pt': 18.6, 'yolo11m.pt': 35.9}, total 200.3s
+JSON: runs/photoreal/fni_hill/final/test_eval.json
+marked scored: runs/photoreal/fni_hill/final/frozen.json
