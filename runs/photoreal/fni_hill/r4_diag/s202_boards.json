@@ -1,0 +1,100 @@
+{
+  "patch": "runs/photoreal/fni_hill/r4_long_l0.7_s202/patch_raw.png",
+  "photos": 96,
+  "models": {
+    "yolo11n.pt": {
+      "new_board_per_photo": 0.1667,
+      "board_classes_per_photo": {
+        "75": 0.0833,
+        "0": 0.0312,
+        "51": 0.0208,
+        "77": 0.0208,
+        "20": 0.0104
+      },
+      "board_class_names": {
+        "75": "?",
+        "0": "?",
+        "51": "?",
+        "77": "?",
+        "20": "?"
+      },
+      "person_boxes_on_board_missing_gt": 12
+    },
+    "yolov8n.pt": {
+      "new_board_per_photo": 0.0729,
+      "board_classes_per_photo": {
+        "51": 0.0417,
+        "55": 0.0104,
+        "0": 0.0104,
+        "57": 0.0104
+      },
+      "board_class_names": {
+        "51": "?",
+        "55": "?",
+        "0": "?",
+        "57": "?"
+      },
+      "person_boxes_on_board_missing_gt": 3
+    },
+    "yolo11s.pt": {
+      "new_board_per_photo": 0.0833,
+      "board_classes_per_photo": {
+        "77": 0.0208,
+        "0": 0.0208,
+        "13": 0.0104,
+        "16": 0.0104,
+        "20": 0.0104,
+        "7": 0.0104
+      },
+      "board_class_names": {
+        "77": "?",
+        "0": "?",
+        "13": "?",
+        "16": "?",
+        "20": "?",
+        "7": "?"
+      },
+      "person_boxes_on_board_missing_gt": 10
+    },
+    "yolov8s.pt": {
+      "new_board_per_photo": 0.25,
+      "board_classes_per_photo": {
+        "75": 0.1042,
+        "55": 0.0417,
+        "0": 0.0417,
+        "20": 0.0208,
+        "51": 0.0104,
+        "72": 0.0104,
+        "77": 0.0104,
+        "33": 0.0104
+      },
+      "board_class_names": {
+        "75": "?",
+        "55": "?",
+        "0": "?",
+        "20": "?",
+        "51": "?",
+        "72": "?",
+        "77": "?",
+        "33": "?"
+      },
+      "person_boxes_on_board_missing_gt": 8
+    },
+    "yolo11m.pt": {
+      "new_board_per_photo": 0.0417,
+      "board_classes_per_photo": {
+        "23": 0.0104,
+        "20": 0.0104,
+        "7": 0.0104,
+        "35": 0.0104
+      },
+      "board_class_names": {
+        "23": "?",
+        "20": "?",
+        "7": "?",
+        "35": "?"
+      },
+      "person_boxes_on_board_missing_gt": 6
+    }
+  }
+}
