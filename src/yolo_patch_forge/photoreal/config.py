@@ -117,6 +117,7 @@ class CompositeConfig(BaseModel):
     deterministic: bool = False
     media: MediaKind = "paper"
     fni_physical_side_cm: float = Field(default=DEFAULT_POSTER_SIDE_CM, gt=5.0, le=200.0)
+    fni_board_side_cm_range: tuple[float, float] | None = None
     fpi_physical_side_cm: float = Field(default=DEFAULT_POSTER_SIDE_CM, gt=5.0, le=200.0)
     fpi_size_range_cm: tuple[float, float] | None = None
     fni_width_frac: float = Field(default=1.12, gt=0.4, le=1.5)
@@ -140,6 +141,14 @@ class CompositeConfig(BaseModel):
     fni_white_null_space: bool = True
     fni_use_surface_cache: bool = True
 
+    @model_validator(mode="after")
+    def _validate_board_side_range(self) -> CompositeConfig:
+        if self.fni_board_side_cm_range is not None:
+            lo, hi = self.fni_board_side_cm_range
+            if not 5.0 < lo < hi <= 200.0:
+                raise ValueError("fni_board_side_cm_range must satisfy 5 < min < max <= 200")
+        return self
+
 
 class PhotorealTrainConfig(BaseModel):
     """Training configuration for FNI or FPI photorealistic cloth-drape adversarial patches."""
@@ -152,6 +161,7 @@ class PhotorealTrainConfig(BaseModel):
     physical_side_cm: float = Field(default=DEFAULT_POSTER_SIDE_CM, gt=5.0, le=200.0)
     physical_width_cm: float | None = None
     physical_height_cm: float | None = None
+    board_side_cm_range: tuple[float, float] | None = None
     models: tuple[str, ...] = DEFAULT_TRAIN_MODELS
     core_models_count: int = Field(default=2, ge=1)
     aux_models_per_step: int = Field(default=2, ge=0)
@@ -209,6 +219,10 @@ class PhotorealTrainConfig(BaseModel):
             raise ValueError(
                 f"{HELD_OUT_MODEL} is held out for unseen evaluation; never train on it"
             )
+        if self.board_side_cm_range is not None:
+            lo, hi = self.board_side_cm_range
+            if not 5.0 < lo < hi <= 200.0:
+                raise ValueError("board_side_cm_range must satisfy 5 < min < max <= 200")
         return self
 
 

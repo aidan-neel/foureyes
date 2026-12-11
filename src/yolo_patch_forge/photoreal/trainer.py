@@ -23,6 +23,7 @@ from yolo_patch_forge.attacks.patch_io import (
 from yolo_patch_forge.attacks.pyramid import PatchParameterization, init_patch
 from yolo_patch_forge.config import ForgeSettings, ParamStyle, PrinterConfig
 from yolo_patch_forge.models.yolo_adapter import YOLOEnsemble
+from yolo_patch_forge.photoreal.board_size import board_size_metadata
 from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto, PreparedFpiPhoto
 from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite_fpi_batch
 from yolo_patch_forge.photoreal.config import CompositeConfig, PhotorealTrainConfig
@@ -385,12 +386,14 @@ def train_photoreal_patch(
         update={
             "media": cfg.media,
             "fni_physical_side_cm": max(w_cm, h_cm),
+            "fni_board_side_cm_range": cfg.board_side_cm_range,
             "fni_synthetic_arm_occlude_prob": cfg.fni_synthetic_arm_occlude_prob,
             "fpi_physical_side_cm": max(w_cm, h_cm),
             "fpi_size_range_cm": cfg.fpi_size_range_cm or cfg.composite.fpi_size_range_cm,
         }
     )
     cfg = cfg.model_copy(update={"composite": composite})
+    board_size_meta = board_size_metadata(train_photos, cfg)
     printer = PrinterConfig(
         profile="epson_enhanced_matte",
         physical_width_cm=w_cm,
@@ -467,6 +470,7 @@ def train_photoreal_patch(
         "physical_side_cm": pdf_side_cm,
         "physical_width_cm": w_cm,
         "physical_height_cm": h_cm,
+        **board_size_meta,
         "train_photos_count": len(train_photos),
         "val_photos_count": len(val_photos),
         "drapes_count": len(drapes),

@@ -24,6 +24,7 @@ class FrozenCandidate(BaseModel):
     split_path: str
     split_sha256: str
     physical_side_cm: float
+    board_side_cm_range: tuple[float, float] | None = None
     media: str = "paper"
     physical_width_cm: float | None = None
     physical_height_cm: float | None = None
@@ -70,6 +71,7 @@ def freeze_candidate(
         split_path=str(split_path),
         split_sha256=sha256_file(split_path),
         physical_side_cm=side_cm,
+        board_side_cm_range=cfg.composite.fni_board_side_cm_range,
         media=cfg.composite.media,
         physical_width_cm=side_cm,
         physical_height_cm=side_cm,

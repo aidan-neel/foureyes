@@ -41,6 +41,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--physical-side-cm", type=float, default=DEFAULT_POSTER_SIDE_CM)
     parser.add_argument("--physical-width-cm", type=float, default=None)
     parser.add_argument("--physical-height-cm", type=float, default=None)
+    parser.add_argument("--board-side-cm-min", type=float, default=None)
+    parser.add_argument("--board-side-cm-max", type=float, default=None)
     parser.add_argument("--media", choices=("paper", "cloth"), default="paper")
     parser.add_argument("--target-class-id", type=int, default=0)
     parser.add_argument("--img-size", type=int, default=640)
@@ -192,6 +194,11 @@ def main() -> int:
     fpi_size_range = (
         None if args.fpi_size_min_cm is None else (args.fpi_size_min_cm, args.fpi_size_max_cm)
     )
+    if (args.board_side_cm_min is None) != (args.board_side_cm_max is None):
+        raise ValueError("--board-side-cm-min and --board-side-cm-max must be passed together")
+    board_side_range = (
+        None if args.board_side_cm_min is None else (args.board_side_cm_min, args.board_side_cm_max)
+    )
     side_cm, width_cm, height_cm = _physical_size_cm(args)
     composite = CompositeConfig(
         deterministic=args.deterministic_composites,
@@ -221,6 +228,7 @@ def main() -> int:
         physical_side_cm=side_cm,
         physical_width_cm=width_cm,
         physical_height_cm=height_cm,
+        board_side_cm_range=board_side_range,
         models=tuple(args.models),
         core_models_count=args.core_models,
         aux_models_per_step=args.aux_models_per_step,

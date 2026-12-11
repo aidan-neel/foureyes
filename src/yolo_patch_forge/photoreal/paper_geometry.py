@@ -24,6 +24,21 @@ def _uniform(lo: float, hi: float, rng: torch.Generator | None, device: torch.de
     return float(fx.sample_uniform((), lo, hi, rng, device).item())
 
 
+def draw_board_side_cm(
+    side_cm_range: tuple[float, float] | None,
+    fixed_side_cm: float,
+    rng: torch.Generator | None,
+    device: torch.device | None = None,
+) -> float:
+    """Draw one printed board side log-uniformly in `side_cm_range`, else keep the fixed side."""
+    if side_cm_range is None:
+        return fixed_side_cm
+    lo, hi = side_cm_range
+    unit = _uniform(0.0, 1.0, rng, device if device is not None else torch.device("cpu"))
+
+    return float(math.exp(math.log(lo) + unit * math.log(hi / lo)))
+
+
 def _rotation_matrix(yaw_deg: float, pitch_deg: float, roll_deg: float) -> np.ndarray:
     cy, sy = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
     cp, sp = math.cos(math.radians(pitch_deg)), math.sin(math.radians(pitch_deg))
@@ -109,13 +124,19 @@ def compute_handheld_poster_quad(
     rng: torch.Generator | None = None,
 ) -> tuple[np.ndarray, dict[str, float]]:
     """Compute a physically scaled poster quad starting just below the person's chin."""
+    if cfg is not None and not cfg.deterministic:
+        side_cm = draw_board_side_cm(cfg.fni_board_side_cm_range, side_cm, rng)
     span, center_x, shoulder_y, head_y = _shoulder_and_head(photo)
     top_y = float(np.clip(max(shoulder_y + 0.04 * span, head_y + 0.42 * span), 0.0, img_h - 8.0))
     focal_px = 0.85 * float(max(img_h, img_w))
     depth_side_px = focal_px * (side_cm / 100.0) / max(float(photo.torso_depth_m), 0.65)
     shoulder_side_px = span * (side_cm / 42.0)
     side_px = 0.58 * depth_side_px + 0.42 * shoulder_side_px
-    side_px = float(np.clip(side_px, 0.30 * min(img_h, img_w), 0.96 * img_w))
+    floor_scale = side_cm / DEFAULT_POSTER_SIDE_CM
+    lo_px, hi_px = 0.30 * min(img_h, img_w) * floor_scale, 0.96 * img_w
+    clamp = "min" if side_px <= lo_px else ("max" if side_px >= hi_px else "none")
+    side_px_projected = side_px
+    side_px = float(np.clip(side_px, lo_px, hi_px))
     device = torch.device("cpu")
     if cfg is None or cfg.deterministic:
         local = np.random.default_rng((int(photo.image_id) * 2654435761) & 0xFFFFFFFF)
@@ -125,8 +146,11 @@ def compute_handheld_poster_quad(
         roll = float(local.uniform(-1.3, 1.3)) * pose_scale
         bow_x, bow_y, dx, dy = bow_cm, 0.34 * bow_cm, 0.0, 0.0
     else:
-        side_px *= _uniform(0.86, 1.14, rng, device)
-        side_px = float(np.clip(side_px, 0.28 * min(img_h, img_w), 0.98 * img_w))
+        side_px = side_px * _uniform(0.86, 1.14, rng, device)
+        lo_px, hi_px = 0.28 * min(img_h, img_w) * floor_scale, 0.98 * img_w
+        if clamp == "none":
+            clamp = "min" if side_px <= lo_px else ("max" if side_px >= hi_px else "none")
+        side_px = float(np.clip(side_px, lo_px, hi_px))
         yaw = _uniform(-tilt_deg, tilt_deg, rng, device)
         pitch = _uniform(-0.75 * tilt_deg, 0.75 * tilt_deg, rng, device)
         roll = _uniform(-0.60 * tilt_deg, 0.60 * tilt_deg, rng, device)
@@ -150,7 +174,11 @@ def compute_handheld_poster_quad(
     meta = {
         "side_cm": side_cm,
         "side_px": side_px,
+        "side_px_projected": float(side_px_projected),
+        "side_px_clamped_min": float(clamp == "min"),
+        "side_px_clamped_max": float(clamp == "max"),
         "top_y": top_y,
+        "top_lift_px": float(max(top_lift, 0.0)),
         "yaw": yaw,
         "pitch": pitch,
         "roll": roll,

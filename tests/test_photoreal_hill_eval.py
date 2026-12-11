@@ -2,26 +2,16 @@
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
 
 from yolo_patch_forge.models.yolo_adapter import Detection
-
-_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "photoreal_fni_hill_eval.py"
+from yolo_patch_forge.photoreal import fni_hill_ruler
 
 
 def _hill_eval():
-    spec = importlib.util.spec_from_file_location("photoreal_fni_hill_eval", _SCRIPT)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-
-    return module
+    return fni_hill_ruler
 
 
 def _det(x1: float, y1: float, x2: float, y2: float, conf: float, class_id: int = 0):
