@@ -48,6 +48,14 @@ def test_keep_raw_refine_flag_is_on_the_cli() -> None:
     assert parser.parse_args(["--out-dir", "x", "--keep-raw-refine"]).keep_raw_refine is True
 
 
+def test_xcls_person_exempt_iou_flag_is_on_the_cli_and_unset_by_default() -> None:
+    parser = _train_script()._build_parser()
+
+    assert parser.parse_args(["--out-dir", "x"]).xcls_person_exempt_iou is None
+    parsed = parser.parse_args(["--out-dir", "x", "--xcls-person-exempt-iou", "0.3"])
+    assert parsed.xcls_person_exempt_iou == pytest.approx(0.3)
+
+
 @pytest.mark.parametrize("steps", [0, 1])
 def test_zero_pyramid_steps_with_a_refine_budget_is_valid(steps: int) -> None:
     cfg = PhotorealTrainConfig(steps=steps, raw_refine_steps=250)

@@ -212,7 +212,15 @@ def _fni_training_eot(
 def _person_term_matched_mask(
     boxes: torch.Tensor, target_boxes: list[Box], cfg: PhotorealTrainConfig
 ) -> torch.Tensor:
-    """Anchors the active person term matches to the GT person, in its own matching rule."""
+    """Anchors the board term exempts as GT-person evidence, in the person term's matching rule.
+
+    `xcls_person_exempt_iou` narrows the exemption to that GT IoU for the board term only. The hill
+    guard calls a person box good only from its own match IoU, so exempting the band under it leaves
+    boxes the guard counts unpriced; unset keeps the person term's rule and the loss as it was.
+    """
+    if cfg.xcls_person_exempt_iou is not None:
+        return _gt_matched_anchor_mask(boxes, target_boxes, cfg.xcls_person_exempt_iou)
+
     if cfg.fni_use_pre_nms_vanish:
         return _gt_matched_anchor_mask(boxes, target_boxes, cfg.fni_pre_nms_iou_thresh)
 

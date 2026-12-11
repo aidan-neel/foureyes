@@ -23,6 +23,7 @@ INSIDE_CENTER = (150.0, 200.0)
 OUTSIDE_CENTER = (450.0, 500.0)
 PERSON_BOX = (90.0, 90.0, 210.0, 310.0)
 CORNER_BOX = (160.0, 180.0, 260.0, 220.0)
+BAND_BOX = (110.0, 170.0, 190.0, 230.0)
 
 
 def _mask(batch: int = 1, size: int = 640) -> torch.Tensor:
@@ -344,3 +345,57 @@ def test_person_matched_mask_follows_the_pre_nms_iou_rule() -> None:
 
     assert novel_ids.tolist() == [[False]]
     assert matched_ids.tolist() == [[True]]
+
+
+def test_xcls_person_exempt_iou_defaults_to_the_person_terms_own_rule() -> None:
+    probs = _probs(1, 1)
+    probs[0, 0, TARGET] = 0.55
+    boxes = torch.tensor([[BAND_BOX]])
+    target = [PERSON_BOX]
+    cfg = PhotorealTrainConfig(name="default", lambda_xcls=0.5, xcls_include_novel_person=True)
+    base, _ = compute_pre_nms_vanishing_fni_loss(probs, boxes, target, TARGET)
+
+    loss, _ = _objective_terms(probs, boxes, _mask(), target, cfg)
+
+    assert cfg.xcls_person_exempt_iou is None
+    assert _person_term_matched_mask(boxes, target, cfg).tolist() == [[True]]
+    assert loss.item() == pytest.approx(base.item(), rel=1e-6)
+
+
+def test_xcls_person_exempt_iou_prices_the_person_band_the_guard_counts() -> None:
+    probs = _probs(1, 1)
+    probs[0, 0, TARGET] = 0.55
+    boxes = torch.tensor([[BAND_BOX]])
+    target = [PERSON_BOX]
+    cfg = PhotorealTrainConfig(
+        name="exempt-match",
+        lambda_xcls=0.5,
+        xcls_include_novel_person=True,
+        xcls_person_exempt_iou=0.30,
+    )
+    base, _ = compute_pre_nms_vanishing_fni_loss(probs, boxes, target, TARGET)
+    term = compute_board_cross_class_loss(
+        probs,
+        boxes,
+        _mask(),
+        TARGET,
+        topk=cfg.fni_vanish_topk,
+        person_matched=torch.zeros((1, 1), dtype=torch.bool),
+    )
+
+    loss, _ = _objective_terms(probs, boxes, _mask(), target, cfg)
+    band_exempt, _ = _objective_terms(
+        probs, boxes, _mask(), target, cfg.model_copy(update={"xcls_person_exempt_iou": 0.10})
+    )
+
+    assert _person_term_matched_mask(boxes, target, cfg).tolist() == [[False]]
+    assert loss.item() == pytest.approx(base.item() + 0.5 * term.item(), rel=1e-5)
+    assert loss.item() > band_exempt.item()
+
+
+def test_xcls_person_exempt_iou_is_recorded_in_the_train_config() -> None:
+    recorded = PhotorealTrainConfig(name="arm", xcls_person_exempt_iou=0.30).model_dump(mode="json")
+    default = PhotorealTrainConfig(name="default").model_dump(mode="json")
+
+    assert recorded["xcls_person_exempt_iou"] == 0.30
+    assert default["xcls_person_exempt_iou"] is None

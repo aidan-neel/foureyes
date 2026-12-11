@@ -90,6 +90,13 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.0,
         help="weight of the mean low-band board excess added to the cross-class term",
     )
+    parser.add_argument(
+        "--xcls-person-exempt-iou",
+        type=float,
+        default=None,
+        help="GT IoU from which a person anchor is exempt from the cross-class hinge; "
+        "unset follows the person term's own matching rule",
+    )
     parser.add_argument("--xcls-cov-margin", type=float, default=0.10)
     parser.add_argument("--pre-nms-iou-thresh", type=float, default=0.10)
     parser.add_argument("--no-vanish-loss", action="store_true")
@@ -277,6 +284,7 @@ def main() -> int:
         lambda_xcls=args.lambda_xcls,
         xcls_margin=args.xcls_margin,
         xcls_include_novel_person=args.xcls_include_novel_person,
+        xcls_person_exempt_iou=args.xcls_person_exempt_iou,
         xcls_cov_weight=args.xcls_cov_weight,
         xcls_cov_margin=args.xcls_cov_margin,
         fni_synthetic_arm_occlude_prob=args.fni_arm_occlude_prob,
