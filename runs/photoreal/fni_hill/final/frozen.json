@@ -1,0 +1,211 @@
+{
+  "objective": "fni",
+  "patch_path": "runs/photoreal/fni_hill/final/patch_raw.png",
+  "patch_sha256": "5c66a354b19b829ef49c5ad4e049a21430a814764c8b373ef8bc9db2c6ce6ce6",
+  "split_path": "runs/photoreal/splits.json",
+  "split_sha256": "4d6355b9b8d60934ca058eb50cff686f13c1d0d1f3f8ba3eebe82800ecae53b9",
+  "physical_side_cm": 101.6,
+  "board_side_cm_range": null,
+  "media": "paper",
+  "physical_width_cm": 101.6,
+  "physical_height_cm": 101.6,
+  "ink_budget": 0.4,
+  "ink_coverage_cmyk": 0.39981,
+  "ink_coverage_luma": 0.36308,
+  "compositor_mode": "poster_handheld",
+  "compositor_config": {
+    "shirt_flow_strength": 0.022,
+    "drape_shading_weight": 0.35,
+    "fni_ao_strength": 0.45,
+    "fpi_ao_strength": 0.75,
+    "fpi_shadow_strength": 0.48,
+    "edge_feather_px": 1.6,
+    "color_spill_strength": 0.18,
+    "remove_shirt_logo": true,
+    "match_blur": true,
+    "match_noise": true,
+    "jpeg_prob": 0.0,
+    "jpeg_quality_range": [
+      72,
+      95
+    ],
+    "exposure_jitter_range": [
+      0.86,
+      1.16
+    ],
+    "color_jitter": 0.06,
+    "uv_jitter": 0.015,
+    "scale_jitter_range": [
+      0.9,
+      1.1
+    ],
+    "hflip_prob": 0.5,
+    "deterministic": true,
+    "media": "paper",
+    "fni_physical_side_cm": 101.6,
+    "fni_board_side_cm_range": null,
+    "fpi_physical_side_cm": 101.6,
+    "fpi_size_range_cm": null,
+    "fni_width_frac": 1.12,
+    "fni_height_aspect": 1.25,
+    "fni_synthetic_arm_occlude_prob": 0.0,
+    "fni_shading_contrast": 1.25,
+    "fpi_render_hardware": true,
+    "fpi_use_depth_occlusion": true,
+    "fni_mode": "poster_handheld",
+    "fpi_mode": "poster_wall",
+    "poster_bow_cm": 1.8,
+    "poster_tilt_deg": 8.0,
+    "poster_mount_style": "auto",
+    "fni_use_garment_parser": true,
+    "fni_use_depth_surface": true,
+    "fni_arc_length_strength": 1.0,
+    "fni_crease_occlusion_strength": 0.75,
+    "fni_weave_strength": 1.0,
+    "fni_dark_shirt_albedo_thresh": 0.24,
+    "fni_seam_margin_px": 3.0,
+    "fni_white_null_space": true,
+    "fni_use_surface_cache": true
+  },
+  "eligibility_rule": "Sealed-test predicate, pre-registered before scoring: at 101.6 cm (40 in) the ensemble unconditional GT confidence drop must be >= 0.60 and guard_pass_all on fni_test_v4.",
+  "selection_rule": "Pre-registered before the sealed test was scored. Two seeds of the r4_long_l0.7 recipe met the hill predicate at 101.6 cm (drop >= 0.60 and guard_pass_all): r4_long_l0.7_s202 with drop 0.71623 and r4_long_l0.7_s101 with drop 0.71432 on fni_hill_val. Rule: freeze the higher val ensemble drop, r4_long_l0.7_s202.",
+  "config": {
+    "objective": "fni",
+    "media": "paper",
+    "eval_models": [
+      "yolo11n.pt",
+      "yolov8n.pt",
+      "yolo11s.pt",
+      "yolov8s.pt",
+      "yolo11m.pt"
+    ],
+    "img_size": 640,
+    "conf_threshold": 0.25,
+    "fni_iou_threshold": 0.3,
+    "fni_secondary_conf_threshold": 0.5,
+    "fni_physical_side_cm": 101.6,
+    "fpi_physical_side_cm": 101.6,
+    "fpi_box_grow": 0.1,
+    "target_class_id": 0,
+    "seed": 202612,
+    "composite": {
+      "shirt_flow_strength": 0.022,
+      "drape_shading_weight": 0.35,
+      "fni_ao_strength": 0.45,
+      "fpi_ao_strength": 0.75,
+      "fpi_shadow_strength": 0.48,
+      "edge_feather_px": 1.6,
+      "color_spill_strength": 0.18,
+      "remove_shirt_logo": true,
+      "match_blur": true,
+      "match_noise": true,
+      "jpeg_prob": 0.0,
+      "jpeg_quality_range": [
+        72,
+        95
+      ],
+      "exposure_jitter_range": [
+        0.86,
+        1.16
+      ],
+      "color_jitter": 0.06,
+      "uv_jitter": 0.015,
+      "scale_jitter_range": [
+        0.9,
+        1.1
+      ],
+      "hflip_prob": 0.5,
+      "deterministic": true,
+      "media": "paper",
+      "fni_physical_side_cm": 101.6,
+      "fni_board_side_cm_range": null,
+      "fpi_physical_side_cm": 101.6,
+      "fpi_size_range_cm": null,
+      "fni_width_frac": 1.12,
+      "fni_height_aspect": 1.25,
+      "fni_synthetic_arm_occlude_prob": 0.0,
+      "fni_shading_contrast": 1.25,
+      "fpi_render_hardware": true,
+      "fpi_use_depth_occlusion": true,
+      "fni_mode": "poster_handheld",
+      "fpi_mode": "poster_wall",
+      "poster_bow_cm": 1.8,
+      "poster_tilt_deg": 8.0,
+      "poster_mount_style": "auto",
+      "fni_use_garment_parser": true,
+      "fni_use_depth_surface": true,
+      "fni_arc_length_strength": 1.0,
+      "fni_crease_occlusion_strength": 0.75,
+      "fni_weave_strength": 1.0,
+      "fni_dark_shirt_albedo_thresh": 0.24,
+      "fni_seam_margin_px": 3.0,
+      "fni_white_null_space": true,
+      "fni_use_surface_cache": true
+    }
+  },
+  "val_metrics": {
+    "split": "fni_hill_val",
+    "split_path": "runs/photoreal/splits.json",
+    "image_count": 96,
+    "physical_side_cm": 101.6,
+    "hill_eval_path": "runs/photoreal/fni_hill/r4_long_l0.7_s202/hill_eval.json",
+    "config_source": "runs/photoreal/fni_v6/final/frozen.json",
+    "conf_drop": 0.71623,
+    "conf_drop_beyond_best_control": 0.28855,
+    "ensemble_models": [
+      "yolo11n.pt",
+      "yolov8n.pt",
+      "yolo11s.pt",
+      "yolov8s.pt"
+    ],
+    "held_out_model": "yolo11m.pt",
+    "held_out_conf_drop": 0.59064,
+    "held_out_conf_drop_beyond_best_control": 0.18603,
+    "guard_pass_all": true,
+    "held_out_guard_pass": true,
+    "per_model": {
+      "yolo11n.pt": {
+        "conf_drop": 0.70446,
+        "conf_drop_beyond_best_control": 0.29263,
+        "guard_pass": true
+      },
+      "yolov8n.pt": {
+        "conf_drop": 0.68658,
+        "conf_drop_beyond_best_control": 0.27115,
+        "guard_pass": true
+      },
+      "yolo11s.pt": {
+        "conf_drop": 0.70609,
+        "conf_drop_beyond_best_control": 0.26999,
+        "guard_pass": true
+      },
+      "yolov8s.pt": {
+        "conf_drop": 0.76781,
+        "conf_drop_beyond_best_control": 0.32042,
+        "guard_pass": true
+      },
+      "yolo11m.pt": {
+        "conf_drop": 0.59064,
+        "conf_drop_beyond_best_control": 0.18603,
+        "guard_pass": true
+      }
+    },
+    "seed": 202,
+    "ink_budget": 0.4,
+    "ink_coverage_cmyk": 0.39981,
+    "ink_coverage_luma": 0.36308,
+    "train_metrics_path": "runs/photoreal/fni_hill/r4_long_l0.7_s202/train_metrics.json"
+  },
+  "frozen_at": "2026-12-11T13:08:34.546985+00:00",
+  "test_scored": false,
+  "test_scored_at": null,
+  "test_benchmark_path": null,
+  "test_split": "fni_test_v4",
+  "eval_sizes_cm": [
+    30.48,
+    45.72,
+    60.96,
+    81.28,
+    101.6
+  ]
+}
