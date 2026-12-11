@@ -40,7 +40,7 @@ def _frozen(root: Path, run: str, **overrides: object) -> None:
 
 def _disk(tmp_path: Path) -> tuple[Path, Path]:
     runs, dataset = tmp_path / "runs", tmp_path / "v1"
-    _frozen(runs / "photoreal", "fni_v9")
+    _frozen(runs / "photoreal", "fni_v9", board_side_cm_range=[30.0, 60.0])
     png(runs / "photoreal" / "fpi_v1" / "patch_raw.png")
     old_report = {"test_images": 48, "per_model": {"yolo11n.pt": {"hallucination_rate": 0.25}}}
     _write(runs / "photoreal" / "fpi_v1" / "benchmark_fpi.json", old_report)
@@ -50,14 +50,24 @@ def _disk(tmp_path: Path) -> tuple[Path, Path]:
     png(chair / "patch_raw.png")
     meta = {"objective": "fpi", "target": "chair", "target_class_id": 56, "split": "test"}
     _write(chair / "fresh_attack.json", meta)
-    _write(chair / "train_metrics.json", {"config": {"physical_side_cm": 61.0}})
+    _write(
+        chair / "train_metrics.json",
+        {"config": {"physical_side_cm": 61.0}, "board_side_cm_range": [45.72, 101.6]},
+    )
     png(runs / "defense_attacks" / "fresh_004_fni_person" / "patch_raw.png")
     _write(runs / "defense_attacks" / "fresh_004_fni_person" / "fresh_attack.json", "{oops")
 
     png(runs / "hillclimb" / "dust2_round1" / "patch_raw.png")
+    _write(
+        runs / "hillclimb" / "dust2_round1" / "train_metrics.json",
+        {"board_side_cm_range": [60.0, 30.0]},
+    )
     car = runs / "hillclimb" / "r2" / "r2_car_fni"
     png(car / "patch_raw.png")
-    _write(car / "train_metrics.json", {"config": {"target_class_id": 2}})
+    _write(
+        car / "train_metrics.json",
+        {"config": {"target_class_id": 2, "board_side_cm_range": [20, 40]}},
+    )
 
     rows = [
         {
@@ -96,17 +106,24 @@ def test_gallery_lists_every_group_in_order_with_its_metadata(tmp_path: Path):
     frozen, earlier = patches["photoreal-fni_v9"], patches["photoreal-fpi_v1"]
     assert frozen.badge == "frozen" and frozen.metrics and frozen.metrics.split == "test"
     assert frozen.caveats == [] and frozen.frozen and frozen.frozen.sha256_matches
+    assert frozen.board_side_cm_range == (30.0, 60.0)
     assert earlier.badge == "earlier_iteration" and earlier.render_objective == "fpi"
     assert earlier.metrics and earlier.metrics.image_count == 48
+    assert earlier.board_side_cm_range is None
     chair = patches["fresh-fresh_003_fpi_chair"]
     assert (chair.target_class, chair.split, chair.physical_side_cm) == ("chair", "test", 61.0)
     assert chair.caveats == [NOT_OPTIMISED] and chair.metrics is None
+    assert chair.board_side_cm_range == (45.72, 101.6)
     assert patches["fresh-fresh_004_fni_person"].render_objective == "fni"
+    assert patches["fresh-fresh_004_fni_person"].board_side_cm_range is None
     car = patches["hillclimb-r2--r2_car_fni"]
     assert car.target_class == "car" and "hide a car" in car.caveats[1]
+    assert car.board_side_cm_range == (20.0, 40.0)
+    assert patches["hillclimb-dust2_round1"].board_side_cm_range is None
     misclassify = patches["v1-val_23_misclassify_person"]
     assert (misclassify.objective, misclassify.render_objective) == ("misclassify", "fni")
     assert misclassify.trained_score and misclassify.trained_score.value == 0.5
+    assert misclassify.board_side_cm_range is None
     assert patches["v1-train_07_fpi_dog"].render_objective == "fpi"
 
 

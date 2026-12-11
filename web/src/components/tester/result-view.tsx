@@ -1,7 +1,15 @@
 import { cn, SegmentedControl } from "@neel-ui/react";
 import { useState } from "react";
 import type { ModelResult, RenderResponse, Verdict } from "../../api/photoreal-schema";
-import { formatConf, formatMs, humanize, modelLabel } from "../../lib/format";
+import {
+  cmToInches,
+  formatCm,
+  formatConf,
+  formatInches,
+  formatMs,
+  humanize,
+  modelLabel,
+} from "../../lib/format";
 import { BoxedImage, type Region } from "./boxed-image";
 import { PatchMetrics } from "./patch-metrics";
 
@@ -104,7 +112,8 @@ export function ResultView({ result, heldOut }: ResultViewProps) {
         </h2>
         <p className="font-mono text-fg-muted text-meta">
           {result.device} · {result.drape_id} · {formatMs(result.elapsed_ms)} · conf ≥{" "}
-          {result.conf_threshold}
+          {result.conf_threshold} · {formatCm(result.physical_side_cm)} (
+          {formatInches(cmToInches(result.physical_side_cm))})
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

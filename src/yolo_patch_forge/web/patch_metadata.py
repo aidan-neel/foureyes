@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,6 +57,45 @@ def _numbers(values: dict[object, object]) -> dict[str, float]:
         for key, value in values.items()
         if isinstance(value, int | float) and not isinstance(value, bool)
     }
+
+
+def _side_range(value: object) -> tuple[float, float] | None:
+    if not isinstance(value, list | tuple) or len(value) != 2:
+        return None
+    low, high = value
+    if (
+        isinstance(low, bool)
+        or isinstance(high, bool)
+        or not isinstance(low, int | float)
+        or not isinstance(high, int | float)
+    ):
+        return None
+    low_cm, high_cm = float(low), float(high)
+    if not (math.isfinite(low_cm) and math.isfinite(high_cm)) or not 0.0 < low_cm <= high_cm:
+        return None
+
+    return (low_cm, high_cm)
+
+
+def board_side_cm_range(run_dir: Path) -> tuple[float, float] | None:
+    """The board sizes a patch was trained at, when its metadata records them.
+
+    Future training writes `board_side_cm_range: [min, max]` into frozen.json or
+    train_metrics.json (top level, or inside `config`). Absent or unreadable
+    metadata simply means the range is unknown.
+    """
+    frozen = read_json(run_dir / "frozen.json") or {}
+    metrics = read_json(run_dir / "train_metrics.json") or {}
+    raw_config = metrics.get("config")
+    sources: list[dict[str, object]] = [frozen, metrics]
+    if isinstance(raw_config, dict):
+        sources.append(raw_config)
+    for source in sources:
+        parsed = _side_range(source.get("board_side_cm_range"))
+        if parsed is not None:
+            return parsed
+
+    return None
 
 
 def benchmark_summary(

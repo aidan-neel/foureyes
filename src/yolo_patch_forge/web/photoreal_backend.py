@@ -257,9 +257,10 @@ class PhotorealBackend:
             record = self._annotate_person(photo, device, estimate_depth=poster)
             if poster and not fni_handheld_poster_eligible(record):
                 raise PhotoUnsuitableError(
-                    "this photo does not show a person who can hold a 40 in poster: stand "
-                    "upright facing the camera with the head, both shoulders and both hips "
-                    "visible, the whole torso in frame, and clear space below the chin"
+                    f"this photo does not show a person who can hold a "
+                    f"{patch.physical_side_cm / 2.54:g} in poster: stand upright facing "
+                    "the camera with the head, both shoulders and both hips visible, "
+                    "the whole torso in frame, and clear space below the chin"
                 )
             img_size = upload_img_size(record.width, record.height)
             coco_dir, drape = photo.root, drapes[0]

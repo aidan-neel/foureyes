@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import math
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Objective = Literal["fni", "fpi"]
 UploadId = Annotated[str, Field(pattern=r"^[0-9a-f]{16}$")]
@@ -13,6 +14,9 @@ PatchId = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0
 GalleryGroup = Literal["photoreal", "fresh", "earlier"]
 PatchBadge = Literal["frozen", "earlier_iteration", "fresh", "earlier"]
 PatchObjective = Literal["fni", "fpi", "misclassify"]
+
+PRINTED_SIDE_MIN_CM = 10.0
+PRINTED_SIDE_MAX_CM = 150.0
 
 
 class HealthResponse(BaseModel):
@@ -67,6 +71,7 @@ class GalleryPatch(BaseModel):
     target_class_id: int
     split: str | None
     physical_side_cm: float
+    board_side_cm_range: tuple[float, float] | None = None
     media: Literal["paper", "cloth"]
     render_mode: str
     metrics: BenchmarkSummary | None
@@ -137,6 +142,27 @@ class TesterRenderRequest(BaseModel):
 
     patch: Annotated[GalleryPatchRef | UploadedPatchRef, Field(discriminator="source")]
     photo: Annotated[GalleryPhotoRef | UploadedPhotoRef, Field(discriminator="source")]
+    physical_side_cm: float | None = Field(
+        default=None,
+        description=(
+            "Printed patch side in cm; omit to use the patch's own size. "
+            f"Must be between {PRINTED_SIDE_MIN_CM:g} and {PRINTED_SIDE_MAX_CM:g} cm."
+        ),
+    )
+
+    @field_validator("physical_side_cm")
+    @classmethod
+    def _printed_side_in_range(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        if not math.isfinite(value) or not (PRINTED_SIDE_MIN_CM <= value <= PRINTED_SIDE_MAX_CM):
+            raise ValueError(
+                f"physical_side_cm must be between {PRINTED_SIDE_MIN_CM:g} and "
+                f"{PRINTED_SIDE_MAX_CM:g} cm (about 3.9 to 59.1 in); got {value:g} cm. "
+                "Pick a printed size in that range, or omit physical_side_cm to use "
+                "the patch's own size."
+            )
+        return value
 
 
 class Box(BaseModel):
@@ -187,6 +213,7 @@ class TesterRenderResponse(BaseModel):
     drape_id: str
     elapsed_ms: float
     conf_threshold: float
+    physical_side_cm: float
     clean_image: str
     patched_image: str
     target_box: Box | None

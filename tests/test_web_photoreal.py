@@ -11,11 +11,15 @@ from PIL import Image
 from web_fakes import VALID, FakeBackend, det, png
 
 from yolo_patch_forge.config import ForgeSettings
+from yolo_patch_forge.photoreal.config import CompositeConfig, PhotorealBenchConfig
 from yolo_patch_forge.web.app import WebSettings, create_app
 from yolo_patch_forge.web.gpu import RenderTimeoutError
 from yolo_patch_forge.web.photoreal_catalog import CocoPhoto
 from yolo_patch_forge.web.photoreal_tester import (
     Deadline,
+    PatchSpec,
+    PhotoUnsuitableError,
+    TesterEngine,
     UploadedPhoto,
     fni_verdict,
     fpi_verdict,
@@ -88,6 +92,26 @@ def client(tmp_path: Path, backend: FakeBackend, monkeypatch):
     root = tmp_path / "runs" / "photoreal"
     _frozen(root, "fni_a", "fni")
     _frozen(root, "fpi_a", "fpi")
+    _frozen(
+        root,
+        "fni_cloth",
+        "fni",
+        compositor_mode="v5",
+        config={"objective": "fni", "composite": {"fni_mode": "v5"}},
+    )
+    _frozen(
+        root,
+        "fni_poster",
+        "fni",
+        physical_side_cm=101.6,
+        media="paper",
+        compositor_mode="poster_handheld",
+        config={
+            "objective": "fni",
+            "media": "paper",
+            "composite": {"media": "paper", "fni_mode": "poster_handheld"},
+        },
+    )
     (root / "broken").mkdir()
     (root / "broken" / "frozen.json").write_text("{}")
     splits = {
@@ -112,15 +136,25 @@ def client(tmp_path: Path, backend: FakeBackend, monkeypatch):
         yield test_client
 
 
-def _render(client, patch: dict, photo: dict):
-    return client.post("/api/photoreal/render", json={"patch": patch, "photo": photo})
+def _render(client, patch: dict, photo: dict, side_cm: float | None = None):
+    body: dict = {"patch": patch, "photo": photo}
+    if side_cm is not None:
+        body["physical_side_cm"] = side_cm
+
+    return client.post("/api/photoreal/render", json=body)
 
 
 def test_catalog_lists_frozen_patches_with_metrics_and_every_gallery_photo(client):
     body = client.get("/api/photoreal/catalog").json()
 
-    assert [patch["id"] for patch in body["patches"]] == ["photoreal-fni_a", "photoreal-fpi_a"]
-    fni = body["patches"][0]
+    assert [patch["id"] for patch in body["patches"]] == [
+        "photoreal-fni_poster",
+        "photoreal-fni_cloth",
+        "photoreal-fni_a",
+        "photoreal-fpi_a",
+    ]
+    fni = next(patch for patch in body["patches"] if patch["id"] == "photoreal-fni_a")
+    assert fni["board_side_cm_range"] is None
     assert fni["badge"] == "frozen" and fni["frozen"]["sha256_matches"]
     assert fni["metrics"]["image_count"] == 4
     assert fni["metrics"]["json_url"] == "/api/artifacts/photoreal/fni_a/benchmark_fni_test.json"
@@ -214,6 +248,119 @@ def test_uploaded_patch_and_photo_render_with_default_benchmark_settings(client,
     assert spec.objective == "fpi" and spec.physical_side_cm == 101.6
     assert isinstance(uploaded, UploadedPhoto) and uploaded.upload.width == 400
     assert (uploaded.root / "images" / uploaded.upload.file_name).is_file()
+
+
+def test_render_without_a_size_uses_and_echoes_the_patchs_own_side(client, backend):
+    response = _render(
+        client,
+        {"source": "gallery", "id": "photoreal-fni_a"},
+        {"source": "gallery", "id": "coco-fni-13"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["physical_side_cm"] == 34.0
+    spec, _, _ = backend.composed[-1]
+    assert spec.physical_side_cm == 34.0
+
+
+@pytest.mark.parametrize(
+    ("patch_id", "photo_id"),
+    [("photoreal-fni_poster", "coco-fni-13"), ("photoreal-fpi_a", "coco-fpi-21")],
+)
+def test_render_with_a_chosen_size_overrides_and_echoes_it(client, backend, patch_id, photo_id):
+    response = _render(
+        client,
+        {"source": "gallery", "id": patch_id},
+        {"source": "gallery", "id": photo_id},
+        side_cm=45.72,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["physical_side_cm"] == 45.72
+    spec, _, _ = backend.composed[-1]
+    assert spec.physical_side_cm == 45.72
+
+
+def test_render_size_override_applies_to_an_uploaded_patch(client, backend):
+    patch = client.post(
+        "/api/photoreal/uploads/patch",
+        content=_png_bytes((300, 300)),
+        headers={"content-type": "image/png"},
+    ).json()
+    photo = client.post(
+        "/api/photoreal/uploads/photo",
+        content=_png_bytes((400, 300)),
+        headers={"content-type": "image/png"},
+    ).json()
+
+    response = _render(
+        client,
+        {"source": "upload", "upload_id": patch["upload_id"], "objective": "fni"},
+        {"source": "upload", "upload_id": photo["upload_id"]},
+        side_cm=30.48,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["physical_side_cm"] == 30.48
+    spec, _, _ = backend.composed[-1]
+    assert spec.physical_side_cm == 30.48
+
+
+@pytest.mark.parametrize("side_cm", [5.0, 9.9, 150.1, 200.0])
+def test_render_rejects_sizes_outside_10_to_150_cm(client, side_cm):
+    response = _render(
+        client,
+        {"source": "gallery", "id": "photoreal-fni_a"},
+        {"source": "gallery", "id": "coco-fni-13"},
+        side_cm=side_cm,
+    )
+
+    assert response.status_code == 422
+    detail = json.dumps(response.json())
+    assert "physical_side_cm" in detail and "10" in detail and "150" in detail
+
+
+def test_render_size_override_is_refused_for_a_shirt_print_but_its_own_size_renders(client):
+    refused = _render(
+        client,
+        {"source": "gallery", "id": "photoreal-fni_cloth"},
+        {"source": "gallery", "id": "coco-fni-13"},
+        side_cm=45.72,
+    )
+
+    assert refused.status_code == 422
+    assert "shirt" in json.dumps(refused.json())
+
+    own = _render(
+        client,
+        {"source": "gallery", "id": "photoreal-fni_cloth"},
+        {"source": "gallery", "id": "coco-fni-13"},
+    )
+    assert own.status_code == 200 and own.json()["physical_side_cm"] == 34.0
+
+
+def test_printed_size_guard_refuses_shirt_prints_but_scales_banners(tmp_path):
+    bench = PhotorealBenchConfig(
+        objective="fni",
+        media="cloth",
+        composite=CompositeConfig(media="cloth", fni_mode="v5", fpi_mode="cloth_v2"),
+    )
+
+    def spec(objective: str) -> PatchSpec:
+        return PatchSpec(
+            objective=objective,  # ty: ignore[invalid-argument-type] -- misclassify is checked at runtime
+            label="x",
+            path=tmp_path / "patch.png",
+            bench=bench,
+            physical_side_cm=34.0,
+            gallery=None,
+        )
+
+    for objective in ("fni", "misclassify"):
+        with pytest.raises(PhotoUnsuitableError, match="shirt"):
+            TesterEngine._with_printed_size(spec(objective), 45.72)
+    assert TesterEngine._with_printed_size(spec("fpi"), 45.72).physical_side_cm == 45.72
+    assert TesterEngine._with_printed_size(spec("fni"), None).physical_side_cm == 34.0
 
 
 def test_stock_photos_render_as_cached_uploads(client, backend):

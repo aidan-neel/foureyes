@@ -10,6 +10,20 @@ export const modelLabel = (model: string) => MODEL_LABELS.get(model) ?? model.re
 
 export const humanize = (value: string) => value.replaceAll("_", " ");
 
+export const CM_PER_INCH = 2.54;
+
+export const cmToInches = (cm: number) => cm / CM_PER_INCH;
+
+export const inchesToCm = (inches: number) => inches * CM_PER_INCH;
+
+/** One decimal place at most, with no trailing `.0`: `40`, `13.4`, `45.7`. */
+export const formatMeasure = (value: number) =>
+  Number.isInteger(value) ? `${value}` : value.toFixed(1);
+
+export const formatInches = (inches: number) => `${formatMeasure(inches)} in`;
+
+export const formatCm = (cm: number) => `${formatMeasure(cm)} cm`;
+
 const MOUNT_LABELS: Record<string, string> = {
   poster_handheld: "handheld board",
   poster_wall: "wall poster",

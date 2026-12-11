@@ -52,6 +52,7 @@ const galleryPatchSchema = z.object({
   target_class_id: z.number(),
   split: z.string().nullable(),
   physical_side_cm: z.number(),
+  board_side_cm_range: z.tuple([z.number(), z.number()]).nullable(),
   media: z.enum(["paper", "cloth"]),
   render_mode: z.string(),
   metrics: benchmarkSummarySchema.nullable(),
@@ -112,6 +113,7 @@ export type PhotoRef = z.infer<typeof photoRefSchema>;
 export const renderRequestSchema = z.strictObject({
   patch: patchRefSchema,
   photo: photoRefSchema,
+  physical_side_cm: z.number().min(10).max(150).optional(),
 });
 export type RenderRequest = z.infer<typeof renderRequestSchema>;
 
@@ -157,6 +159,7 @@ export const renderResponseSchema = z.object({
   drape_id: z.string(),
   elapsed_ms: z.number(),
   conf_threshold: z.number(),
+  physical_side_cm: z.number(),
   clean_image: z.string().startsWith("data:image/png;base64,"),
   patched_image: z.string().startsWith("data:image/png;base64,"),
   target_box: boxSchema.nullable(),

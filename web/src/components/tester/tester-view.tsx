@@ -6,8 +6,10 @@ import type { Catalog, GallerySplit, Objective, RenderResponse } from "../../api
 import { errorMessage } from "../../hooks/use-resource";
 import { PatchPanel } from "./patch-panel";
 import { PhotoPicker } from "./photo-picker";
+import { PrintSizeControl } from "./print-size-control";
 import { ResultView } from "./result-view";
 import {
+  defaultSideCm,
   initialSelection,
   objectiveOf,
   type PatchChoice,
@@ -15,6 +17,8 @@ import {
   reconcile,
   renderRequest,
   type Selection,
+  selectedPatch,
+  sizeAppliesTo,
   type UploadedImage,
   type UploadedPatch,
 } from "./selection";
@@ -116,6 +120,9 @@ export function TesterView({ catalog }: { readonly catalog: Catalog }) {
 
   const changeSplit = (split: GallerySplit) => setSelection({ ...selection, split });
 
+  const changePrintedSize = (printedSizeIn: number | null | undefined) =>
+    update({ ...selection, printedSizeIn });
+
   const run = async () => {
     if (!request || pending) return;
 
@@ -153,6 +160,13 @@ export function TesterView({ catalog }: { readonly catalog: Catalog }) {
           onSplitChange={changeSplit}
           onChoose={choosePhoto}
           onUploaded={uploadPhoto}
+        />
+        <PrintSizeControl
+          patch={selectedPatch(catalog, selection)}
+          applies={sizeAppliesTo(catalog, selection)}
+          defaultSideCm={defaultSideCm(catalog, selection)}
+          printedSizeIn={selection.printedSizeIn}
+          onChange={changePrintedSize}
         />
         <Button
           variant="primary"

@@ -21,6 +21,7 @@ from yolo_patch_forge.web.catalog import NotFoundError, UnsafePathError, confine
 from yolo_patch_forge.web.patch_metadata import (
     PHOTOREAL_DIR,
     benchmark_summary,
+    board_side_cm_range,
     load_frozen,
     photoreal_artifact_url,
     read_json,
@@ -182,6 +183,7 @@ class _Found:
     target_class: str | None = None
     split: str | None = None
     side_cm: float | None = None
+    board_range: tuple[float, float] | None = None
     media: str | None = None
     mode: str | None = None
     metrics: BenchmarkSummary | None = None
@@ -214,6 +216,7 @@ def _files(found: _Found, patch_id: str) -> GalleryPatchFiles:
         target_class_id=found.target_class_id,
         split=found.split,
         physical_side_cm=found.side_cm or _default_side(render),
+        board_side_cm_range=found.board_range,
         media=bench.composite.media,
         render_mode=mode,
         metrics=found.metrics,
@@ -264,6 +267,7 @@ def _photoreal(runs_dir: Path) -> Iterator[_Found]:
                 objective=frozen.entry.objective,
                 target_class_id=frozen.bench.target_class_id,
                 side_cm=frozen.entry.physical_side_cm,
+                board_range=board_side_cm_range(path.parent),
                 media=frozen.media,
                 mode=frozen.mode,
                 metrics=metrics,
@@ -289,6 +293,7 @@ def _photoreal(runs_dir: Path) -> Iterator[_Found]:
             objective=objective,
             target_class_id=config.target_class_id,
             side_cm=config.physical_side_cm,
+            board_range=board_side_cm_range(path.parent),
             media=_trained_media(config),
             mode=_trained_mode(config, objective),
             metrics=metrics,
@@ -315,6 +320,7 @@ def _fresh(runs_dir: Path) -> Iterator[_Found]:
             target_class=meta.target if meta else None,
             split=meta.split if meta else None,
             side_cm=config.physical_side_cm,
+            board_range=board_side_cm_range(path.parent),
             media=_trained_media(config),
             mode=_trained_mode(config, objective),
         )
@@ -336,6 +342,7 @@ def _hillclimb(runs_dir: Path) -> Iterator[_Found]:
             objective=objective,
             target_class_id=config.target_class_id,
             side_cm=config.physical_side_cm,
+            board_range=board_side_cm_range(path.parent),
             media=_trained_media(config),
             mode=_trained_mode(config, objective),
         )

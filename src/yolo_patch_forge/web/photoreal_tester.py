@@ -6,7 +6,7 @@ import base64
 import io
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -314,9 +314,30 @@ class TesterEngine:
             upload=entry, label=label, root=self.store.root, depth_path=self.store.depth_path(entry)
         )
 
+    @staticmethod
+    def _with_printed_size(patch: PatchSpec, side_cm: float | None) -> PatchSpec:
+        """The patch at the requested printed size, or the patch as trained when none is asked.
+
+        Poster boards and FPI banners scale with the physical side in the compositor.
+        An FNI shirt print is sized by the person's torso instead, so there is no board
+        size to change; refuse rather than silently render the torso size.
+        """
+        if side_cm is None:
+            return patch
+        comp = patch.bench.composite
+        poster = comp.media == "paper" and comp.fni_mode == "poster_handheld"
+        if patch.objective in ("fni", "misclassify") and not poster:
+            raise PhotoUnsuitableError(
+                f"printed size does not apply to {patch.label}: it renders as a shirt "
+                "print sized by the person's torso, so there is no board size to change. "
+                "Pick a poster patch to test other sizes, or omit physical_side_cm."
+            )
+
+        return replace(patch, physical_side_cm=side_cm)
+
     def render(self, request: TesterRenderRequest) -> TesterRenderResponse:
         started = self._clock()
-        patch = self.resolve_patch(request.patch)
+        patch = self._with_printed_size(self.resolve_patch(request.patch), request.physical_side_cm)
         photo = self.resolve_photo(request, patch.objective)
         device = self.backend.pick_device()
         notes: list[str] = list(patch.gallery.caveats) if patch.gallery else []
@@ -348,6 +369,7 @@ class TesterEngine:
             drape_id=scene.drape_id,
             elapsed_ms=round((self._clock() - started) * 1000.0, 1),
             conf_threshold=patch.bench.conf_threshold,
+            physical_side_cm=patch.physical_side_cm,
             clean_image=png_data_url(scene.frames[0], scene.valid_rect),
             patched_image=png_data_url(scene.frames[1], scene.valid_rect),
             target_box=_crop_box(scene.target_box, scene.valid_rect),
