@@ -7,15 +7,18 @@ import torch
 
 from yolo_patch_forge.photoreal.config import PhotorealTrainConfig
 from yolo_patch_forge.photoreal.objectives import (
+    _board_anchor_mask,
     _objective_terms,
     compute_board_cross_class_loss,
     compute_pre_nms_vanishing_fni_loss,
 )
 
 TARGET = 0
+MARGIN = 0.05
 INSIDE_CENTER = (150.0, 200.0)
 OUTSIDE_CENTER = (450.0, 500.0)
 PERSON_BOX = (90.0, 90.0, 210.0, 310.0)
+CORNER_BOX = (160.0, 180.0, 260.0, 220.0)
 
 
 def _mask(batch: int = 1, size: int = 640) -> torch.Tensor:
@@ -45,28 +48,46 @@ def test_cross_class_term_is_zero_below_the_margin() -> None:
     probs = torch.full((2, 2, 5), 0.04)
     boxes = _boxes(INSIDE_CENTER, INSIDE_CENTER, batch=2)
 
-    loss = compute_board_cross_class_loss(probs, boxes, _mask(2), TARGET)
+    loss = compute_board_cross_class_loss(probs, boxes, _mask(2), TARGET, margin=MARGIN)
 
     assert loss.item() == 0.0
 
 
-def test_cross_class_term_measures_excess_over_the_margin_on_board_anchors() -> None:
+def test_cross_class_term_matches_the_person_peak_square_topk_shape() -> None:
     probs = _probs(1, 2).requires_grad_(True)
     with torch.no_grad():
         probs[0, 0, 2] = 0.25
         probs[0, 1, 1] = 0.45
     boxes = _boxes(INSIDE_CENTER, INSIDE_CENTER)
 
-    loss = compute_board_cross_class_loss(probs, boxes, _mask(), TARGET)
+    loss = compute_board_cross_class_loss(probs, boxes, _mask(), TARGET, margin=MARGIN)
 
-    assert loss.item() == pytest.approx((0.20 + 0.40) / 2, abs=1e-6)
+    peak, top_mean = 0.40, (0.20 + 0.40) / 2
+    assert loss.item() == pytest.approx(2.5 * peak + 6.0 * peak**2 + 1.5 * top_mean, abs=1e-6)
 
     loss.backward()
     assert probs.grad is not None
-    assert probs.grad[0, 0, 2] > 0.0
+    assert probs.grad[0, 1, 1] > probs.grad[0, 0, 2] > 0.0
 
 
-def test_cross_class_term_ignores_anchors_outside_the_board() -> None:
+def test_cross_class_term_is_driven_by_the_loudest_anchor_not_diluted_by_quiet_ones() -> None:
+    loud = _probs(1, 201)
+    loud[0, 0, 16] = 0.60
+    quiet_only_zeros = _probs(1, 201)
+    quiet_only_zeros[0, 0, 16] = 0.60
+    dense_quiet = quiet_only_zeros.clone()
+    dense_quiet[0, 1:, 16] = 0.06
+    boxes = _boxes(*([INSIDE_CENTER] * 201))
+
+    sparse = compute_board_cross_class_loss(quiet_only_zeros, boxes, _mask(), TARGET)
+    dense = compute_board_cross_class_loss(dense_quiet, boxes, _mask(), TARGET)
+    mean_hinge = (0.60 - MARGIN + 200 * (0.06 - MARGIN)) / 201
+
+    assert dense.item() == pytest.approx(sparse.item(), abs=0.02)
+    assert dense.item() > 20.0 * mean_hinge
+
+
+def test_cross_class_term_ignores_anchors_off_the_board() -> None:
     probs = _probs(1, 2)
     probs[0, 0, 3] = 0.90
     probs[0, 1, 2] = 0.80
@@ -75,6 +96,15 @@ def test_cross_class_term_ignores_anchors_outside_the_board() -> None:
     loss = compute_board_cross_class_loss(probs, boxes, _mask(), TARGET)
 
     assert loss.item() == 0.0
+
+
+def test_cross_class_term_counts_a_corner_box_whose_centre_misses_the_board() -> None:
+    probs = _probs(1, 1)
+    probs[0, 0, 16] = 0.40
+    boxes = torch.tensor([[CORNER_BOX]])
+
+    assert _board_anchor_mask(boxes, _mask())[0, 0].item() is True
+    assert compute_board_cross_class_loss(probs, boxes, _mask(), TARGET).item() > 0.0
 
 
 def test_cross_class_term_ignores_the_person_class() -> None:
@@ -87,20 +117,21 @@ def test_cross_class_term_ignores_the_person_class() -> None:
     assert loss.item() == 0.0
 
 
-def test_cross_class_term_averages_anchors_then_images() -> None:
+def test_cross_class_term_averages_over_images_and_skips_empty_ones() -> None:
     probs = _probs(2, 2)
-    probs[0, 0, 1] = 0.25
-    probs[1, 0, 1] = 0.35
+    probs[0, 0, 1] = 0.45
     probs[1, 1, 4] = 0.65
     boxes = _boxes(INSIDE_CENTER, OUTSIDE_CENTER, batch=2)
 
     loss = compute_board_cross_class_loss(probs, boxes, _mask(2), TARGET)
+    single = compute_board_cross_class_loss(probs[:1], boxes[:1], _mask(), TARGET)
 
-    assert loss.item() == pytest.approx((0.20 + 0.30) / 2, abs=1e-6)
+    assert loss.item() == pytest.approx(single.item() / 2, abs=1e-6)
 
 
-def test_lambda_xcls_defaults_off_and_leaves_the_fni_loss_unchanged() -> None:
+def test_lambda_xcls_and_its_margin_default_off_and_leave_the_fni_loss_unchanged() -> None:
     assert PhotorealTrainConfig(name="default").lambda_xcls == 0.0
+    assert PhotorealTrainConfig(name="default").xcls_margin == MARGIN
     probs = _probs(1, 2)
     probs[0, 0, TARGET] = 0.55
     boxes = _boxes(INSIDE_CENTER, OUTSIDE_CENTER)
@@ -112,7 +143,7 @@ def test_lambda_xcls_defaults_off_and_leaves_the_fni_loss_unchanged() -> None:
     assert loss.item() == pytest.approx(base.item(), rel=1e-6)
 
 
-def test_lambda_xcls_adds_the_weighted_cross_class_term_to_the_fni_loss() -> None:
+def test_lambda_xcls_adds_the_weighted_cross_class_term_with_its_margin() -> None:
     probs = _probs(1, 2)
     probs[0, 0, TARGET] = 0.55
     probs[0, 1, 16] = 0.35
@@ -122,5 +153,10 @@ def test_lambda_xcls_adds_the_weighted_cross_class_term_to_the_fni_loss() -> Non
     cfg = PhotorealTrainConfig(name="xcls", lambda_xcls=1.0)
 
     loss, _ = _objective_terms(probs, boxes, _mask(), target, cfg)
+    term = compute_board_cross_class_loss(probs, boxes, _mask(), TARGET, topk=cfg.fni_vanish_topk)
+    raised, _ = _objective_terms(
+        probs, boxes, _mask(), target, cfg.model_copy(update={"xcls_margin": 0.30})
+    )
 
-    assert loss.item() == pytest.approx(base.item() + (0.0 + 0.30) / 2, rel=1e-5)
+    assert loss.item() == pytest.approx(base.item() + term.item(), rel=1e-5)
+    assert raised.item() < loss.item()
