@@ -9,6 +9,7 @@ from yolo_patch_forge.photoreal.config import PhotorealTrainConfig
 from yolo_patch_forge.photoreal.objectives import (
     _board_anchor_mask,
     _objective_terms,
+    _person_term_matched_mask,
     compute_board_cross_class_loss,
     compute_pre_nms_vanishing_fni_loss,
 )
@@ -160,3 +161,102 @@ def test_lambda_xcls_adds_the_weighted_cross_class_term_with_its_margin() -> Non
 
     assert loss.item() == pytest.approx(base.item() + term.item(), rel=1e-5)
     assert raised.item() < loss.item()
+
+
+def test_cross_class_term_prices_a_novel_person_box_when_given_the_matched_set() -> None:
+    probs = _probs(1, 1)
+    probs[0, 0, TARGET] = 0.55
+    boxes = _boxes(INSIDE_CENTER)
+    matched = torch.zeros((1, 1), dtype=torch.bool)
+
+    loss = compute_board_cross_class_loss(
+        probs, boxes, _mask(), TARGET, margin=MARGIN, person_matched=matched
+    )
+    peak = 0.55 - MARGIN
+
+    assert loss.item() == pytest.approx(2.5 * peak + 6.0 * peak**2 + 1.5 * peak, abs=1e-6)
+
+
+def test_cross_class_term_leaves_a_gt_matched_person_anchor_to_the_person_term() -> None:
+    probs = _probs(1, 1)
+    probs[0, 0, TARGET] = 0.95
+    boxes = _boxes(INSIDE_CENTER)
+    matched = torch.ones((1, 1), dtype=torch.bool)
+
+    loss = compute_board_cross_class_loss(
+        probs, boxes, _mask(), TARGET, margin=MARGIN, person_matched=matched
+    )
+
+    assert loss.item() == 0.0
+
+
+def test_cross_class_term_keeps_non_person_scores_identical_with_no_novel_person() -> None:
+    probs = _probs(1, 2)
+    probs[0, 0, 16] = 0.25
+    probs[0, 1, 1] = 0.45
+    boxes = _boxes(INSIDE_CENTER, INSIDE_CENTER)
+    before = compute_board_cross_class_loss(probs, boxes, _mask(), TARGET, margin=MARGIN)
+    after = compute_board_cross_class_loss(
+        probs,
+        boxes,
+        _mask(),
+        TARGET,
+        margin=MARGIN,
+        person_matched=torch.zeros((1, 2), dtype=torch.bool),
+    )
+
+    assert after.item() == pytest.approx(before.item(), abs=1e-7)
+    assert after.item() == pytest.approx(2.5 * 0.40 + 6.0 * 0.40**2 + 1.5 * 0.30, abs=1e-6)
+
+
+def test_xcls_include_novel_person_defaults_off_and_leaves_the_loss_unchanged() -> None:
+    probs = _probs(1, 2)
+    probs[0, 0, TARGET] = 0.55
+    probs[0, 1, 16] = 0.35
+    boxes = _boxes(INSIDE_CENTER, INSIDE_CENTER)
+    target = [PERSON_BOX]
+    cfg = PhotorealTrainConfig(name="off", lambda_xcls=0.5)
+    before = compute_board_cross_class_loss(probs, boxes, _mask(), TARGET, topk=cfg.fni_vanish_topk)
+    base, _ = compute_pre_nms_vanishing_fni_loss(probs, boxes, target, TARGET)
+
+    loss, _ = _objective_terms(probs, boxes, _mask(), target, cfg)
+
+    assert cfg.xcls_include_novel_person is False
+    assert loss.item() == pytest.approx(base.item() + 0.5 * before.item(), rel=1e-6)
+
+
+def test_xcls_include_novel_person_adds_the_novel_person_box_to_the_board_term() -> None:
+    probs = _probs(1, 2)
+    probs[0, 0, TARGET] = 0.55
+    probs[0, 1, 16] = 0.35
+    boxes = _boxes(INSIDE_CENTER, INSIDE_CENTER)
+    target = [PERSON_BOX]
+    off = PhotorealTrainConfig(name="off", lambda_xcls=0.5)
+    on = off.model_copy(update={"xcls_include_novel_person": True})
+    term = compute_board_cross_class_loss(
+        probs,
+        boxes,
+        _mask(),
+        TARGET,
+        topk=off.fni_vanish_topk,
+        person_matched=torch.zeros((1, 2), dtype=torch.bool),
+    )
+
+    loss_off, _ = _objective_terms(probs, boxes, _mask(), target, off)
+    loss_on, _ = _objective_terms(probs, boxes, _mask(), target, on)
+    base, _ = compute_pre_nms_vanishing_fni_loss(probs, boxes, target, TARGET)
+
+    assert loss_on.item() == pytest.approx(base.item() + 0.5 * term.item(), rel=1e-5)
+    assert loss_on.item() > loss_off.item()
+
+
+def test_person_matched_mask_follows_the_pre_nms_iou_rule() -> None:
+    cfg = PhotorealTrainConfig(name="iou", fni_pre_nms_iou_thresh=0.10)
+    novel = _boxes(INSIDE_CENTER)
+    matched = torch.tensor([[(90.0, 140.0, 210.0, 260.0)]])
+
+    novel_ids = _person_term_matched_mask(novel, [PERSON_BOX], cfg)
+    matched_ids = _person_term_matched_mask(matched, [PERSON_BOX], cfg)
+
+    assert novel_ids.tolist() == [[False]]
+    assert matched_ids.tolist() == [[True]]

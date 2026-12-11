@@ -1,0 +1,93 @@
+{
+  "patch": "runs/photoreal/fni_hill/r5_size24_40/patch_raw.png",
+  "split": "fni_hill_val",
+  "board_side_cm": 101.6,
+  "image_ids": [
+    130599,
+    313588,
+    557916,
+    438862,
+    140556,
+    96427,
+    401862,
+    39914
+  ],
+  "margins": [
+    0.05,
+    0.1
+  ],
+  "models": [
+    {
+      "model": "yolo11n.pt",
+      "person_term": 3.11719,
+      "board_peak_prob": 0.2759,
+      "board_peak_prob_novel_person": 0.3355,
+      "board_peak_class": 18,
+      "board_anchor_share": 0.1681,
+      "novel_person_anchors_p025": 3.25,
+      "new_person_anchors_p025": 1.75,
+      "xcls_m0.05": 1.04847,
+      "ratio_m0.05": 0.3364,
+      "xcls_np_m0.05": 1.41644,
+      "ratio_np_m0.05": 0.4544,
+      "xcls_m0.1": 0.80216,
+      "ratio_m0.1": 0.2573,
+      "xcls_np_m0.1": 1.09713,
+      "ratio_np_m0.1": 0.352
+    },
+    {
+      "model": "yolov8n.pt",
+      "person_term": 2.89181,
+      "board_peak_prob": 0.1922,
+      "board_peak_prob_novel_person": 0.2434,
+      "board_peak_class": 16,
+      "board_anchor_share": 0.1635,
+      "novel_person_anchors_p025": 2.375,
+      "new_person_anchors_p025": 0.875,
+      "xcls_m0.05": 0.55331,
+      "ratio_m0.05": 0.1913,
+      "xcls_np_m0.05": 0.8022,
+      "ratio_np_m0.05": 0.2774,
+      "xcls_m0.1": 0.34908,
+      "ratio_m0.1": 0.1207,
+      "xcls_np_m0.1": 0.54567,
+      "ratio_np_m0.1": 0.1887
+    },
+    {
+      "model": "yolo11s.pt",
+      "person_term": 4.96009,
+      "board_peak_prob": 0.3219,
+      "board_peak_prob_novel_person": 0.3856,
+      "board_peak_class": 18,
+      "board_anchor_share": 0.1661,
+      "novel_person_anchors_p025": 2.625,
+      "new_person_anchors_p025": 2.375,
+      "xcls_m0.05": 1.29497,
+      "ratio_m0.05": 0.2611,
+      "xcls_np_m0.05": 1.78466,
+      "ratio_np_m0.05": 0.3598,
+      "xcls_m0.1": 1.00215,
+      "ratio_m0.1": 0.202,
+      "xcls_np_m0.1": 1.43953,
+      "ratio_np_m0.1": 0.2902
+    },
+    {
+      "model": "yolov8s.pt",
+      "person_term": 4.45509,
+      "board_peak_prob": 0.3557,
+      "board_peak_prob_novel_person": 0.3945,
+      "board_peak_class": 57,
+      "board_anchor_share": 0.1591,
+      "novel_person_anchors_p025": 2.25,
+      "new_person_anchors_p025": 1.25,
+      "xcls_m0.05": 1.41147,
+      "ratio_m0.05": 0.3168,
+      "xcls_np_m0.05": 1.71059,
+      "ratio_np_m0.05": 0.384,
+      "xcls_m0.1": 1.10133,
+      "ratio_m0.1": 0.2472,
+      "xcls_np_m0.1": 1.36609,
+      "ratio_np_m0.1": 0.3066
+    }
+  ]
+}

@@ -79,6 +79,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fni-vanish-hinge-thresh", type=float, default=0.10)
     parser.add_argument("--lambda-xcls", type=float, default=0.0)
     parser.add_argument("--xcls-margin", type=float, default=0.05)
+    parser.add_argument(
+        "--xcls-include-novel-person",
+        action="store_true",
+        help="also price person-class boxes on the board that miss the GT person",
+    )
     parser.add_argument("--pre-nms-iou-thresh", type=float, default=0.10)
     parser.add_argument("--no-vanish-loss", action="store_true")
     parser.add_argument("--no-pre-nms-vanish", action="store_true")
@@ -264,6 +269,7 @@ def main() -> int:
         fni_pre_nms_iou_thresh=args.pre_nms_iou_thresh,
         lambda_xcls=args.lambda_xcls,
         xcls_margin=args.xcls_margin,
+        xcls_include_novel_person=args.xcls_include_novel_person,
         fni_synthetic_arm_occlude_prob=args.fni_arm_occlude_prob,
         fpi_size_range_cm=fpi_size_range,
         decoy_class_id=args.decoy_class_id,

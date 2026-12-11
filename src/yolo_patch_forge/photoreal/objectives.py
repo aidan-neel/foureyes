@@ -78,6 +78,28 @@ def _fni_target_anchor_mask(boxes: torch.Tensor, target_boxes: list[Box]) -> tor
     return inside
 
 
+def _gt_box_iou(boxes: torch.Tensor, target_boxes: list[Box]) -> torch.Tensor:
+    """Per-anchor IoU with each image's GT person box."""
+    candidate = boxes.detach()
+    gt = boxes.new_tensor(target_boxes)
+    inter = (
+        torch.minimum(candidate[..., 2:], gt[:, None, 2:])
+        - torch.maximum(candidate[..., :2], gt[:, None, :2])
+    ).clamp_min(0.0)
+    inter_area = inter[..., 0] * inter[..., 1]
+    candidate_area = ((candidate[..., 2:] - candidate[..., :2]).clamp_min(0.0)).prod(dim=-1)
+    gt_area = ((gt[:, 2:] - gt[:, :2]).clamp_min(0.0)).prod(dim=-1)[:, None]
+
+    return inter_area / (candidate_area + gt_area - inter_area).clamp_min(1e-6)
+
+
+def _gt_matched_anchor_mask(
+    boxes: torch.Tensor, target_boxes: list[Box], iou_thresh: float
+) -> torch.Tensor:
+    """Anchors whose box matches the GT person at `iou_thresh`, the person term's matching rule."""
+    return _gt_box_iou(boxes, target_boxes) >= iou_thresh
+
+
 def compute_pre_nms_vanishing_fni_loss(
     class_probs: torch.Tensor,
     boxes: torch.Tensor,
@@ -89,17 +111,9 @@ def compute_pre_nms_vanishing_fni_loss(
     topk: int = 64,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Suppress every pre-NMS person candidate overlapping the target at all FPN scales."""
-    candidate = boxes.detach()
-    gt = boxes.new_tensor(target_boxes)
-    inter = (
-        torch.minimum(candidate[..., 2:], gt[:, None, 2:])
-        - torch.maximum(candidate[..., :2], gt[:, None, :2])
-    ).clamp_min(0.0)
-    inter_area = inter[..., 0] * inter[..., 1]
-    candidate_area = ((candidate[..., 2:] - candidate[..., :2]).clamp_min(0.0)).prod(dim=-1)
-    gt_area = ((gt[:, 2:] - gt[:, :2]).clamp_min(0.0)).prod(dim=-1)[:, None]
-    iou = inter_area / (candidate_area + gt_area - inter_area).clamp_min(1e-6)
-    overlap = (iou >= iou_thresh) | _fni_target_anchor_mask(boxes, target_boxes)
+    overlap = _gt_matched_anchor_mask(boxes, target_boxes, iou_thresh) | _fni_target_anchor_mask(
+        boxes, target_boxes
+    )
 
     p_cand = class_probs[:, :, target_class_id].masked_fill(~overlap, 0.0)
     p_max = p_cand.max(dim=1).values
@@ -181,11 +195,23 @@ def _board_class_score(
     target_class_id: int,
     *,
     overlap_thresh: float = 0.15,
+    person_matched: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Strongest non-person class per anchor, zeroed off the poster, and its class id."""
+    """Strongest class per anchor, zeroed off the poster, and its class id.
+
+    `person_matched` marks the anchors the person term has already matched to a GT person. Passing
+    it makes the target class count on every other anchor, so a novel person box on the board is
+    scored like any other class instead of being exempt. Without it the target class is ignored on
+    the board entirely, which is the behaviour of every arm before round 8.
+    """
     on_board = _board_anchor_mask(boxes.detach(), masks.detach(), overlap_thresh=overlap_thresh)
     others = class_probs.clone()
-    others[:, :, target_class_id] = 0.0
+    if person_matched is None:
+        others[:, :, target_class_id] = 0.0
+    else:
+        others[:, :, target_class_id] = others[:, :, target_class_id].masked_fill(
+            person_matched, 0.0
+        )
 
     return others.amax(dim=2).masked_fill(~on_board, 0.0), others.argmax(dim=2)
 
@@ -199,18 +225,29 @@ def compute_board_cross_class_loss(
     margin: float = 0.05,
     topk: int = 64,
     overlap_thresh: float = 0.15,
+    person_matched: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Suppress the strongest non-person class on the printed board, peak first.
+    """Suppress the strongest class on the printed board, peak first.
 
     The person term is blind to every class but its own, so the board texture is free to paint
     whatever object is cheapest under TV/NPS/ink (class 16, dog). Each anchor is scored by its
-    strongest non-person class; only anchors whose box overlaps the poster count, and the excess
-    over `margin` enters the same max/square/top-k shape as the person term, so the loss is driven
-    by the few anchors that would produce a real box instead of being averaged away over hundreds
-    of quiet anchors. An image with no on-board anchors contributes exactly 0.
+    strongest class; only anchors whose box overlaps the poster count, and the excess over `margin`
+    enters the same max/square/top-k shape as the person term, so the loss is driven by the few
+    anchors that would produce a real box instead of being averaged away over hundreds of quiet
+    anchors. An image with no on-board anchors contributes exactly 0.
+
+    By default the target class never counts, so board texture can move its evidence into class 0
+    for free. `person_matched` (the person term's GT-matched anchors) lifts that exemption on every
+    other anchor: a novel person box on the board is priced, while an anchor the person term
+    already suppresses is left to that term and is not penalised twice.
     """
     score, _ = _board_class_score(
-        class_probs, boxes, masks, target_class_id, overlap_thresh=overlap_thresh
+        class_probs,
+        boxes,
+        masks,
+        target_class_id,
+        overlap_thresh=overlap_thresh,
+        person_matched=person_matched,
     )
     peak = score.max(dim=1).values
     top = score.topk(min(topk, score.shape[1]), dim=1).values
@@ -269,6 +306,16 @@ def _fni_training_eot(
     )
 
     return _apply_train_lighting_jitter(frames, rng)
+
+
+def _person_term_matched_mask(
+    boxes: torch.Tensor, target_boxes: list[Box], cfg: PhotorealTrainConfig
+) -> torch.Tensor:
+    """Anchors the active person term matches to the GT person, in its own matching rule."""
+    if cfg.fni_use_pre_nms_vanish:
+        return _gt_matched_anchor_mask(boxes, target_boxes, cfg.fni_pre_nms_iou_thresh)
+
+    return _fni_target_anchor_mask(boxes, target_boxes)
 
 
 def _objective_terms(
@@ -332,6 +379,11 @@ def _objective_terms(
         failure = gobj.fni_failure_scores(focused, cfg.target_class_id)
 
     if cfg.lambda_xcls > 0.0:
+        person_matched = (
+            _person_term_matched_mask(boxes, target_boxes, cfg)
+            if cfg.xcls_include_novel_person
+            else None
+        )
         loss = loss + cfg.lambda_xcls * compute_board_cross_class_loss(
             probs,
             boxes,
@@ -339,6 +391,7 @@ def _objective_terms(
             cfg.target_class_id,
             margin=cfg.xcls_margin,
             topk=cfg.fni_vanish_topk,
+            person_matched=person_matched,
         )
 
     return loss, failure
