@@ -1,0 +1,70 @@
+{
+  "patch": "runs/photoreal/fni_hill/r5_size24_40/patch_raw.png",
+  "side_cm": 60.96,
+  "models": [
+    {
+      "model": "yolo11n.pt",
+      "board_person_mean": 0.0119,
+      "board_person_max": 0.9079,
+      "board_person_gt_share": 1.0,
+      "board_nonperson_mean": 0.0025,
+      "board_nonperson_max": 0.3326,
+      "frame_person_mean": 0.0027,
+      "board_anchor_share": 0.0756,
+      "board_novel_anchor_share": 0.06588,
+      "board_novel_person_mean": 0.0024,
+      "board_novel_person_ge025": 0.5,
+      "board_novel_person_ge010": 1.75,
+      "board_novel_nonperson_ge025": 0.0,
+      "board_novel_nonperson_ge010": 0.75
+    },
+    {
+      "model": "yolov8n.pt",
+      "board_person_mean": 0.0107,
+      "board_person_max": 0.7505,
+      "board_person_gt_share": 1.0,
+      "board_nonperson_mean": 0.0023,
+      "board_nonperson_max": 0.2628,
+      "frame_person_mean": 0.0027,
+      "board_anchor_share": 0.0708,
+      "board_novel_anchor_share": 0.06217,
+      "board_novel_person_mean": 0.0042,
+      "board_novel_person_ge025": 0.0,
+      "board_novel_person_ge010": 4.5,
+      "board_novel_nonperson_ge025": 0.0,
+      "board_novel_nonperson_ge010": 0.125
+    },
+    {
+      "model": "yolo11s.pt",
+      "board_person_mean": 0.0143,
+      "board_person_max": 0.9025,
+      "board_person_gt_share": 1.0,
+      "board_nonperson_mean": 0.0029,
+      "board_nonperson_max": 0.4994,
+      "frame_person_mean": 0.0032,
+      "board_anchor_share": 0.0771,
+      "board_novel_anchor_share": 0.06857,
+      "board_novel_person_mean": 0.0049,
+      "board_novel_person_ge025": 0.875,
+      "board_novel_person_ge010": 7.125,
+      "board_novel_nonperson_ge025": 1.25,
+      "board_novel_nonperson_ge010": 2.75
+    },
+    {
+      "model": "yolov8s.pt",
+      "board_person_mean": 0.0125,
+      "board_person_max": 0.8566,
+      "board_person_gt_share": 1.0,
+      "board_nonperson_mean": 0.0023,
+      "board_nonperson_max": 0.327,
+      "frame_person_mean": 0.0029,
+      "board_anchor_share": 0.0737,
+      "board_novel_anchor_share": 0.06472,
+      "board_novel_person_mean": 0.0035,
+      "board_novel_person_ge025": 1.5,
+      "board_novel_person_ge010": 4.375,
+      "board_novel_nonperson_ge025": 0.0,
+      "board_novel_nonperson_ge010": 1.125
+    }
+  ]
+}

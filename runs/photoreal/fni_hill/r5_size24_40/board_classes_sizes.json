@@ -1,0 +1,610 @@
+{
+  "patch": "runs/photoreal/fni_hill/r5_size24_40/patch_raw.png",
+  "photos": 96,
+  "sizes": {
+    "30.48": {
+      "side_cm": 30.48,
+      "models": {
+        "yolo11n.pt": {
+          "new_board_per_photo": 0.0312,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "16": 0.0208,
+            "73": 0.0104
+          },
+          "board_class_names": {
+            "16": "?",
+            "73": "?"
+          },
+          "person_boxes_on_board_missing_gt": 0
+        },
+        "yolov8n.pt": {
+          "new_board_per_photo": 0.0417,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "0": 0.0208,
+            "24": 0.0104,
+            "16": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "24": "?",
+            "16": "?"
+          },
+          "person_boxes_on_board_missing_gt": 2
+        },
+        "yolo11s.pt": {
+          "new_board_per_photo": 0.0729,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "16": 0.0417,
+            "15": 0.0104,
+            "77": 0.0104,
+            "0": 0.0104
+          },
+          "board_class_names": {
+            "16": "?",
+            "15": "?",
+            "77": "?",
+            "0": "?"
+          },
+          "person_boxes_on_board_missing_gt": 1
+        },
+        "yolov8s.pt": {
+          "new_board_per_photo": 0.0729,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "16": 0.0312,
+            "73": 0.0104,
+            "37": 0.0104,
+            "15": 0.0104,
+            "26": 0.0104
+          },
+          "board_class_names": {
+            "16": "?",
+            "73": "?",
+            "37": "?",
+            "15": "?",
+            "26": "?"
+          },
+          "person_boxes_on_board_missing_gt": 0
+        },
+        "yolo11m.pt": {
+          "new_board_per_photo": 0.0625,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "16": 0.0208,
+            "73": 0.0104,
+            "74": 0.0104,
+            "55": 0.0104,
+            "37": 0.0104
+          },
+          "board_class_names": {
+            "16": "?",
+            "73": "?",
+            "74": "?",
+            "55": "?",
+            "37": "?"
+          },
+          "person_boxes_on_board_missing_gt": 0
+        }
+      }
+    },
+    "45.72": {
+      "side_cm": 45.72,
+      "models": {
+        "yolo11n.pt": {
+          "new_board_per_photo": 0.1875,
+          "center_inside_board_share": 0.9444,
+          "board_classes_per_photo": {
+            "0": 0.1042,
+            "16": 0.0625,
+            "20": 0.0104,
+            "18": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "16": "?",
+            "20": "?",
+            "18": "?"
+          },
+          "person_boxes_on_board_missing_gt": 10
+        },
+        "yolov8n.pt": {
+          "new_board_per_photo": 0.1354,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "0": 0.0625,
+            "24": 0.0208,
+            "16": 0.0208,
+            "77": 0.0104,
+            "2": 0.0104,
+            "63": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "24": "?",
+            "16": "?",
+            "77": "?",
+            "2": "?",
+            "63": "?"
+          },
+          "person_boxes_on_board_missing_gt": 6
+        },
+        "yolo11s.pt": {
+          "new_board_per_photo": 0.2917,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "16": 0.1354,
+            "0": 0.1146,
+            "57": 0.0104,
+            "77": 0.0104,
+            "19": 0.0104,
+            "15": 0.0104
+          },
+          "board_class_names": {
+            "16": "?",
+            "0": "?",
+            "57": "?",
+            "77": "?",
+            "19": "?",
+            "15": "?"
+          },
+          "person_boxes_on_board_missing_gt": 11
+        },
+        "yolov8s.pt": {
+          "new_board_per_photo": 0.2917,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "16": 0.1771,
+            "0": 0.0521,
+            "17": 0.0208,
+            "39": 0.0104,
+            "59": 0.0104,
+            "23": 0.0104,
+            "33": 0.0104
+          },
+          "board_class_names": {
+            "16": "?",
+            "0": "?",
+            "17": "?",
+            "39": "?",
+            "59": "?",
+            "23": "?",
+            "33": "?"
+          },
+          "person_boxes_on_board_missing_gt": 5
+        },
+        "yolo11m.pt": {
+          "new_board_per_photo": 0.2604,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "16": 0.1771,
+            "0": 0.0417,
+            "15": 0.0104,
+            "37": 0.0104,
+            "35": 0.0104,
+            "17": 0.0104
+          },
+          "board_class_names": {
+            "16": "?",
+            "0": "?",
+            "15": "?",
+            "37": "?",
+            "35": "?",
+            "17": "?"
+          },
+          "person_boxes_on_board_missing_gt": 4
+        }
+      }
+    },
+    "60.96": {
+      "side_cm": 60.96,
+      "models": {
+        "yolo11n.pt": {
+          "new_board_per_photo": 0.375,
+          "center_inside_board_share": 0.9722,
+          "board_classes_per_photo": {
+            "0": 0.2188,
+            "16": 0.125,
+            "18": 0.0208,
+            "33": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "16": "?",
+            "18": "?",
+            "33": "?"
+          },
+          "person_boxes_on_board_missing_gt": 23
+        },
+        "yolov8n.pt": {
+          "new_board_per_photo": 0.2812,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "0": 0.2292,
+            "2": 0.0104,
+            "16": 0.0104,
+            "21": 0.0104,
+            "33": 0.0104,
+            "19": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "2": "?",
+            "16": "?",
+            "21": "?",
+            "33": "?",
+            "19": "?"
+          },
+          "person_boxes_on_board_missing_gt": 24
+        },
+        "yolo11s.pt": {
+          "new_board_per_photo": 0.5521,
+          "center_inside_board_share": 0.9811,
+          "board_classes_per_photo": {
+            "0": 0.2812,
+            "16": 0.1458,
+            "18": 0.0521,
+            "19": 0.0208,
+            "15": 0.0208,
+            "57": 0.0104,
+            "37": 0.0104,
+            "17": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "16": "?",
+            "18": "?",
+            "19": "?",
+            "15": "?",
+            "57": "?",
+            "37": "?",
+            "17": "?"
+          },
+          "person_boxes_on_board_missing_gt": 29
+        },
+        "yolov8s.pt": {
+          "new_board_per_photo": 0.3021,
+          "center_inside_board_share": 0.9655,
+          "board_classes_per_photo": {
+            "16": 0.1146,
+            "0": 0.0833,
+            "23": 0.0208,
+            "17": 0.0208,
+            "59": 0.0208,
+            "19": 0.0104,
+            "77": 0.0104,
+            "2": 0.0104,
+            "22": 0.0104
+          },
+          "board_class_names": {
+            "16": "?",
+            "0": "?",
+            "23": "?",
+            "17": "?",
+            "59": "?",
+            "19": "?",
+            "77": "?",
+            "2": "?",
+            "22": "?"
+          },
+          "person_boxes_on_board_missing_gt": 10
+        },
+        "yolo11m.pt": {
+          "new_board_per_photo": 0.2396,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "16": 0.1146,
+            "0": 0.0521,
+            "23": 0.0312,
+            "17": 0.0104,
+            "57": 0.0104,
+            "77": 0.0104,
+            "19": 0.0104
+          },
+          "board_class_names": {
+            "16": "?",
+            "0": "?",
+            "23": "?",
+            "17": "?",
+            "57": "?",
+            "77": "?",
+            "19": "?"
+          },
+          "person_boxes_on_board_missing_gt": 6
+        }
+      }
+    },
+    "81.28": {
+      "side_cm": 81.28,
+      "models": {
+        "yolo11n.pt": {
+          "new_board_per_photo": 0.7396,
+          "center_inside_board_share": 0.9718,
+          "board_classes_per_photo": {
+            "0": 0.5833,
+            "17": 0.0312,
+            "19": 0.0312,
+            "16": 0.0312,
+            "23": 0.0208,
+            "77": 0.0104,
+            "15": 0.0104,
+            "35": 0.0104,
+            "20": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "17": "?",
+            "19": "?",
+            "16": "?",
+            "23": "?",
+            "77": "?",
+            "15": "?",
+            "35": "?",
+            "20": "?"
+          },
+          "person_boxes_on_board_missing_gt": 59
+        },
+        "yolov8n.pt": {
+          "new_board_per_photo": 0.4479,
+          "center_inside_board_share": 0.9767,
+          "board_classes_per_photo": {
+            "0": 0.1979,
+            "77": 0.0625,
+            "19": 0.0417,
+            "16": 0.0312,
+            "15": 0.0208,
+            "18": 0.0208,
+            "33": 0.0208,
+            "31": 0.0104,
+            "57": 0.0104,
+            "59": 0.0104,
+            "79": 0.0104,
+            "20": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "77": "?",
+            "19": "?",
+            "16": "?",
+            "15": "?",
+            "18": "?",
+            "33": "?",
+            "31": "?",
+            "57": "?",
+            "59": "?",
+            "79": "?",
+            "20": "?"
+          },
+          "person_boxes_on_board_missing_gt": 21
+        },
+        "yolo11s.pt": {
+          "new_board_per_photo": 0.5729,
+          "center_inside_board_share": 0.9818,
+          "board_classes_per_photo": {
+            "0": 0.2708,
+            "16": 0.1042,
+            "19": 0.0625,
+            "17": 0.0312,
+            "15": 0.0312,
+            "18": 0.0312,
+            "77": 0.0104,
+            "65": 0.0104,
+            "23": 0.0104,
+            "21": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "16": "?",
+            "19": "?",
+            "17": "?",
+            "15": "?",
+            "18": "?",
+            "77": "?",
+            "65": "?",
+            "23": "?",
+            "21": "?"
+          },
+          "person_boxes_on_board_missing_gt": 31
+        },
+        "yolov8s.pt": {
+          "new_board_per_photo": 0.5312,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "0": 0.2083,
+            "16": 0.1042,
+            "17": 0.0625,
+            "19": 0.0625,
+            "23": 0.0417,
+            "18": 0.0208,
+            "21": 0.0104,
+            "59": 0.0104,
+            "65": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "16": "?",
+            "17": "?",
+            "19": "?",
+            "23": "?",
+            "18": "?",
+            "21": "?",
+            "59": "?",
+            "65": "?"
+          },
+          "person_boxes_on_board_missing_gt": 25
+        },
+        "yolo11m.pt": {
+          "new_board_per_photo": 0.5312,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "0": 0.2083,
+            "16": 0.125,
+            "23": 0.0729,
+            "17": 0.0521,
+            "19": 0.0312,
+            "59": 0.0104,
+            "65": 0.0104,
+            "35": 0.0104,
+            "57": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "16": "?",
+            "23": "?",
+            "17": "?",
+            "19": "?",
+            "59": "?",
+            "65": "?",
+            "35": "?",
+            "57": "?"
+          },
+          "person_boxes_on_board_missing_gt": 27
+        }
+      }
+    },
+    "101.6": {
+      "side_cm": 101.6,
+      "models": {
+        "yolo11n.pt": {
+          "new_board_per_photo": 0.8854,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "0": 0.5625,
+            "18": 0.0833,
+            "17": 0.0833,
+            "19": 0.0417,
+            "20": 0.0312,
+            "16": 0.0312,
+            "23": 0.0208,
+            "77": 0.0104,
+            "59": 0.0104,
+            "56": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "18": "?",
+            "17": "?",
+            "19": "?",
+            "20": "?",
+            "16": "?",
+            "23": "?",
+            "77": "?",
+            "59": "?",
+            "56": "?"
+          },
+          "person_boxes_on_board_missing_gt": 62
+        },
+        "yolov8n.pt": {
+          "new_board_per_photo": 0.4375,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "0": 0.2083,
+            "19": 0.0833,
+            "18": 0.0521,
+            "16": 0.0521,
+            "77": 0.0208,
+            "15": 0.0208
+          },
+          "board_class_names": {
+            "0": "?",
+            "19": "?",
+            "18": "?",
+            "16": "?",
+            "77": "?",
+            "15": "?"
+          },
+          "person_boxes_on_board_missing_gt": 29
+        },
+        "yolo11s.pt": {
+          "new_board_per_photo": 0.8333,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "0": 0.3438,
+            "19": 0.2083,
+            "16": 0.1146,
+            "18": 0.0625,
+            "17": 0.0521,
+            "77": 0.0208,
+            "15": 0.0104,
+            "65": 0.0104,
+            "30": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "19": "?",
+            "16": "?",
+            "18": "?",
+            "17": "?",
+            "77": "?",
+            "15": "?",
+            "65": "?",
+            "30": "?"
+          },
+          "person_boxes_on_board_missing_gt": 38
+        },
+        "yolov8s.pt": {
+          "new_board_per_photo": 0.9583,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "0": 0.3229,
+            "16": 0.1562,
+            "17": 0.0938,
+            "19": 0.0938,
+            "23": 0.0833,
+            "21": 0.0833,
+            "15": 0.0417,
+            "18": 0.0312,
+            "77": 0.0104,
+            "51": 0.0104,
+            "72": 0.0104,
+            "59": 0.0104,
+            "57": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "16": "?",
+            "17": "?",
+            "19": "?",
+            "23": "?",
+            "21": "?",
+            "15": "?",
+            "18": "?",
+            "77": "?",
+            "51": "?",
+            "72": "?",
+            "59": "?",
+            "57": "?"
+          },
+          "person_boxes_on_board_missing_gt": 36
+        },
+        "yolo11m.pt": {
+          "new_board_per_photo": 0.7083,
+          "center_inside_board_share": 1.0,
+          "board_classes_per_photo": {
+            "0": 0.375,
+            "17": 0.1146,
+            "23": 0.0625,
+            "19": 0.0521,
+            "16": 0.0417,
+            "59": 0.0312,
+            "57": 0.0208,
+            "18": 0.0104
+          },
+          "board_class_names": {
+            "0": "?",
+            "17": "?",
+            "23": "?",
+            "19": "?",
+            "16": "?",
+            "59": "?",
+            "57": "?",
+            "18": "?"
+          },
+          "person_boxes_on_board_missing_gt": 44
+        }
+      }
+    }
+  }
+}

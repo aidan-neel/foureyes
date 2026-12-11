@@ -1,0 +1,64 @@
+{
+  "patch": "runs/photoreal/fni_hill/r7_size24_40_l1.3/patch_raw.png",
+  "split": "fni_hill_val",
+  "image_ids": [
+    130599,
+    313588,
+    557916,
+    438862,
+    140556,
+    96427,
+    401862,
+    39914
+  ],
+  "margins": [
+    0.05,
+    0.1
+  ],
+  "models": [
+    {
+      "model": "yolo11n.pt",
+      "person_term": 4.9698,
+      "board_peak_prob": 0.1196,
+      "board_peak_class": 33,
+      "board_anchor_share": 0.0722,
+      "xcls_m0.05": 0.41364,
+      "ratio_m0.05": 0.0832,
+      "xcls_m0.1": 0.31487,
+      "ratio_m0.1": 0.0634
+    },
+    {
+      "model": "yolov8n.pt",
+      "person_term": 4.29985,
+      "board_peak_prob": 0.108,
+      "board_peak_class": 33,
+      "board_anchor_share": 0.0698,
+      "xcls_m0.05": 0.26355,
+      "ratio_m0.05": 0.0613,
+      "xcls_m0.1": 0.18313,
+      "ratio_m0.1": 0.0426
+    },
+    {
+      "model": "yolo11s.pt",
+      "person_term": 5.96551,
+      "board_peak_prob": 0.1011,
+      "board_peak_class": 33,
+      "board_anchor_share": 0.0767,
+      "xcls_m0.05": 0.27263,
+      "ratio_m0.05": 0.0457,
+      "xcls_m0.1": 0.20084,
+      "ratio_m0.1": 0.0337
+    },
+    {
+      "model": "yolov8s.pt",
+      "person_term": 6.13944,
+      "board_peak_prob": 0.0474,
+      "board_peak_class": 33,
+      "board_anchor_share": 0.0686,
+      "xcls_m0.05": 0.05002,
+      "ratio_m0.05": 0.0081,
+      "xcls_m0.1": 0.02637,
+      "ratio_m0.1": 0.0043
+    }
+  ]
+}
