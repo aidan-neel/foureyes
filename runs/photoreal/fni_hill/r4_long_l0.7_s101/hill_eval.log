@@ -1,0 +1,57 @@
+
+=== board 101.6 cm (40.0 in) ===
+model        arm     gtconf  r@.25  r@.50  fp/ph    fp%  fpB/ph   fpB%  new/ph   new%  newB/ph  newB%  pFP/ph   pFP%
+n = 96 photos; fp = novel box vs clean at 0.25 (spec); new = novel box that is not the GT person; pFP = person box missing the GT person
+yolo11n.pt   clean   0.8910  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.16  66.7%
+yolo11n.pt   gray    0.5288  0.844  0.552   1.66  72.9%    0.23  21.9%    1.49  68.8%     0.20  18.8%    3.74  79.2%
+yolo11n.pt   white   0.4792  0.750  0.490   1.76  81.2%    0.24  22.9%    1.59  77.1%     0.20  18.8%    3.82  84.4%
+yolo11n.pt   noise   0.5496  0.854  0.635   1.79  75.0%    0.34  28.1%    1.56  67.7%     0.24  20.8%    3.76  79.2%
+yolo11n.pt   patch   0.1710  0.208  0.052   0.71  46.9%    0.16  15.6%    0.62  40.6%     0.11  11.5%    2.78  67.7%
+yolo11n.pt   drop    0.7201 (beyond best control 0.3082)
+
+yolov8n.pt   clean   0.8737  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.03  63.5%
+yolov8n.pt   gray    0.4998  0.740  0.594   2.16  89.6%    0.31  29.2%    1.89  82.3%     0.23  22.9%    4.00  85.4%
+yolov8n.pt   white   0.4582  0.688  0.531   2.27  92.7%    0.29  25.0%    1.99  82.3%     0.22  19.8%    4.15  87.5%
+yolov8n.pt   noise   0.5492  0.802  0.635   1.88  84.4%    0.27  26.0%    1.68  78.1%     0.19  18.8%    3.88  86.5%
+yolov8n.pt   patch   0.2112  0.396  0.104   0.68  47.9%    0.20  17.7%    0.53  38.5%     0.14  12.5%    2.82  68.8%
+yolov8n.pt   drop    0.6625 (beyond best control 0.2470)
+
+yolo11s.pt   clean   0.9107  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.47  66.7%
+yolo11s.pt   gray    0.5370  0.760  0.573   1.82  85.4%    0.28  26.0%    1.69  78.1%     0.24  21.9%    4.17  84.4%
+yolo11s.pt   white   0.4746  0.667  0.521   2.11  89.6%    0.28  24.0%    1.94  84.4%     0.23  20.8%    4.31  87.5%
+yolo11s.pt   noise   0.5343  0.750  0.594   1.93  87.5%    0.26  21.9%    1.76  83.3%     0.21  17.7%    4.19  88.5%
+yolo11s.pt   patch   0.2088  0.333  0.094   0.75  49.0%    0.12  12.5%    0.65  42.7%     0.08   8.3%    3.17  68.8%
+yolo11s.pt   drop    0.7019 (beyond best control 0.2658)
+
+yolov8s.pt   clean   0.9097  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.43  65.6%
+yolov8s.pt   gray    0.5063  0.760  0.625   2.45  90.6%    0.53  44.8%    2.21  84.4%     0.47  40.6%    4.55  87.5%
+yolov8s.pt   white   0.4623  0.688  0.521   2.74  94.8%    0.62  45.8%    2.48  89.6%     0.54  39.6%    4.67  91.7%
+yolov8s.pt   noise   0.5510  0.823  0.646   2.40  94.8%    0.43  35.4%    2.10  86.5%     0.31  26.0%    4.59  92.7%
+yolov8s.pt   patch   0.1369  0.135  0.094   0.73  46.9%    0.06   6.2%    0.67  41.7%     0.04   4.2%    3.30  72.9%
+yolov8s.pt   drop    0.7728 (beyond best control 0.3254)
+
+yolo11m.pt   clean   0.9245  1.000  1.000   0.00   0.0%    0.00   0.0%    0.00   0.0%     0.00   0.0%    3.58  66.7%
+yolo11m.pt   gray    0.6109  0.854  0.729   1.89  78.1%    0.34  30.2%    1.74  74.0%     0.31  28.1%    4.25  79.2%
+yolo11m.pt   white   0.5199  0.740  0.583   2.06  83.3%    0.29  27.1%    1.88  80.2%     0.25  25.0%    4.41  82.3%
+yolo11m.pt   noise   0.5684  0.771  0.656   1.99  86.5%    0.25  21.9%    1.78  80.2%     0.19  15.6%    4.41  82.3%
+yolo11m.pt   patch   0.3443  0.552  0.344   1.11  66.7%    0.09   9.4%    0.98  56.2%     0.07   7.3%    3.72  81.2%
+yolo11m.pt   drop    0.5803 (beyond best control 0.1757)
+
+guard pass_all=True | yolo11n=pass(dog 0.01) yolov8n=pass(dog 0.00) yolo11s=pass(dog 0.01) yolov8s=pass(dog 0.00) yolo11m=pass(dog 0.01)
+{
+  "ensemble_models": [
+    "yolo11n.pt",
+    "yolov8n.pt",
+    "yolo11s.pt",
+    "yolov8s.pt"
+  ],
+  "conf_drop": 0.71432,
+  "conf_drop_beyond_best_control": 0.28663,
+  "held_out_model": "yolo11m.pt",
+  "held_out_conf_drop": 0.58029,
+  "held_out_conf_drop_beyond_best_control": 0.17568,
+  "guard_pass_all": true,
+  "held_out_guard_pass": true
+}
+wall: prepared 21.2s, models {'yolo11n.pt': 2.7, 'yolov8n.pt': 2.4, 'yolo11s.pt': 3.7, 'yolov8s.pt': 3.7, 'yolo11m.pt': 7.2}, total 41.0s
+JSON: runs/photoreal/fni_hill/r4_long_l0.7_s101/hill_eval.json

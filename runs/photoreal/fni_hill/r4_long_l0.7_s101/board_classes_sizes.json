@@ -1,0 +1,156 @@
+{
+  "patch": "runs/photoreal/fni_hill/r4_long_l0.7_s101/patch_raw.png",
+  "photos": 96,
+  "sizes": {
+    "60.96": {
+      "side_cm": 60.96,
+      "models": {
+        "yolo11n.pt": {
+          "new_board_per_photo": 0.0625,
+          "person_per_photo": 0.0208,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.0417,
+          "person_boxes": 2,
+          "dog_boxes": 0,
+          "other_boxes": 4
+        },
+        "yolov8n.pt": {
+          "new_board_per_photo": 0.1042,
+          "person_per_photo": 0.0,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.1042,
+          "person_boxes": 0,
+          "dog_boxes": 0,
+          "other_boxes": 10
+        },
+        "yolo11s.pt": {
+          "new_board_per_photo": 0.125,
+          "person_per_photo": 0.0208,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.1042,
+          "person_boxes": 2,
+          "dog_boxes": 0,
+          "other_boxes": 10
+        },
+        "yolov8s.pt": {
+          "new_board_per_photo": 0.0104,
+          "person_per_photo": 0.0104,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.0,
+          "person_boxes": 1,
+          "dog_boxes": 0,
+          "other_boxes": 0
+        },
+        "yolo11m.pt": {
+          "new_board_per_photo": 0.0312,
+          "person_per_photo": 0.0104,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.0208,
+          "person_boxes": 1,
+          "dog_boxes": 0,
+          "other_boxes": 2
+        }
+      }
+    },
+    "81.28": {
+      "side_cm": 81.28,
+      "models": {
+        "yolo11n.pt": {
+          "new_board_per_photo": 0.1354,
+          "person_per_photo": 0.0104,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.125,
+          "person_boxes": 1,
+          "dog_boxes": 0,
+          "other_boxes": 12
+        },
+        "yolov8n.pt": {
+          "new_board_per_photo": 0.0938,
+          "person_per_photo": 0.0104,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.0833,
+          "person_boxes": 1,
+          "dog_boxes": 0,
+          "other_boxes": 8
+        },
+        "yolo11s.pt": {
+          "new_board_per_photo": 0.1042,
+          "person_per_photo": 0.0,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.1042,
+          "person_boxes": 0,
+          "dog_boxes": 0,
+          "other_boxes": 10
+        },
+        "yolov8s.pt": {
+          "new_board_per_photo": 0.0729,
+          "person_per_photo": 0.0104,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.0625,
+          "person_boxes": 1,
+          "dog_boxes": 0,
+          "other_boxes": 6
+        },
+        "yolo11m.pt": {
+          "new_board_per_photo": 0.0417,
+          "person_per_photo": 0.0,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.0417,
+          "person_boxes": 0,
+          "dog_boxes": 0,
+          "other_boxes": 4
+        }
+      }
+    },
+    "101.6": {
+      "side_cm": 101.6,
+      "models": {
+        "yolo11n.pt": {
+          "new_board_per_photo": 0.1146,
+          "person_per_photo": 0.0208,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.0938,
+          "person_boxes": 2,
+          "dog_boxes": 0,
+          "other_boxes": 9
+        },
+        "yolov8n.pt": {
+          "new_board_per_photo": 0.1354,
+          "person_per_photo": 0.0417,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.0938,
+          "person_boxes": 4,
+          "dog_boxes": 0,
+          "other_boxes": 9
+        },
+        "yolo11s.pt": {
+          "new_board_per_photo": 0.0833,
+          "person_per_photo": 0.0208,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.0625,
+          "person_boxes": 2,
+          "dog_boxes": 0,
+          "other_boxes": 6
+        },
+        "yolov8s.pt": {
+          "new_board_per_photo": 0.0417,
+          "person_per_photo": 0.0104,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.0312,
+          "person_boxes": 1,
+          "dog_boxes": 0,
+          "other_boxes": 3
+        },
+        "yolo11m.pt": {
+          "new_board_per_photo": 0.0729,
+          "person_per_photo": 0.0104,
+          "dog_per_photo": 0.0,
+          "other_per_photo": 0.0625,
+          "person_boxes": 1,
+          "dog_boxes": 0,
+          "other_boxes": 6
+        }
+      }
+    }
+  }
+}
