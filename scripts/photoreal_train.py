@@ -117,6 +117,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="power p of the per-sample guard weight (board max / sampled side)^p, mean 1 over "
         "the batch, applied to the cross-class and novelty terms; 0 leaves the loss unchanged",
     )
+    parser.add_argument(
+        "--guard-size-knee-cm",
+        type=float,
+        default=None,
+        help="printed side in cm at or above which the guard weight is exactly 1; below it the "
+        "weight is (knee / side)^p with no batch-mean normalisation",
+    )
     parser.add_argument("--pre-nms-iou-thresh", type=float, default=0.10)
     parser.add_argument("--no-vanish-loss", action="store_true")
     parser.add_argument("--no-pre-nms-vanish", action="store_true")
@@ -309,6 +316,7 @@ def main() -> int:
         lambda_new=args.lambda_new,
         new_margin=args.new_margin,
         guard_size_power=args.guard_size_power,
+        guard_size_knee_cm=args.guard_size_knee_cm,
         fni_synthetic_arm_occlude_prob=args.fni_arm_occlude_prob,
         fpi_size_range_cm=fpi_size_range,
         decoy_class_id=args.decoy_class_id,

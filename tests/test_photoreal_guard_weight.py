@@ -70,6 +70,39 @@ def test_guard_size_weight_up_weights_smaller_boards_with_mean_one() -> None:
     assert (weight[0] / weight[1]).item() == pytest.approx(LARGE_SIDE_CM / SMALL_SIDE_CM)
 
 
+def test_guard_size_weight_without_a_knee_matches_the_normalised_weight() -> None:
+    sides = torch.tensor([SMALL_SIDE_CM, 76.2, LARGE_SIDE_CM])
+    expected = (101.6 / sides).pow(2.0)
+    expected = expected / expected.mean()
+
+    weight = guard_size_weight(sides, 101.6, 2.0, knee_cm=None)
+
+    assert weight is not None
+    assert torch.allclose(weight, expected, atol=1e-6)
+    assert float(weight.mean()) == pytest.approx(1.0)
+
+
+def test_guard_size_weight_knee_keeps_boards_at_or_above_the_knee_at_one() -> None:
+    sides = torch.tensor([76.2, 81.28, LARGE_SIDE_CM])
+
+    weight = guard_size_weight(sides, 101.6, 2.0, knee_cm=76.2)
+
+    assert weight is not None
+    assert torch.allclose(weight, torch.ones(3), atol=1e-6)
+
+
+def test_guard_size_weight_knee_pays_the_premium_only_below_the_knee() -> None:
+    sides = torch.tensor([SMALL_SIDE_CM, 68.58, LARGE_SIDE_CM])
+
+    weight = guard_size_weight(sides, 101.6, 2.0, knee_cm=76.2)
+
+    assert weight is not None
+    assert weight[0].item() == pytest.approx((76.2 / SMALL_SIDE_CM) ** 2.0)
+    assert weight[1].item() == pytest.approx((76.2 / 68.58) ** 2.0)
+    assert weight[2].item() == pytest.approx(1.0)
+    assert float(weight.mean()) > 1.0
+
+
 def test_weighted_mean_reduces_to_the_plain_mean_for_uniform_weights() -> None:
     loss = torch.tensor([0.4, 0.1, 0.2])
 

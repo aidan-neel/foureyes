@@ -171,7 +171,9 @@ def _forward_ensemble_step(
     peaks: dict[str, float] = {}
     image_peak_sum = np.zeros((batch.frames.shape[0],), dtype=np.float64)
     side_cm_ref = cfg.board_side_cm_range[1] if cfg.board_side_cm_range is not None else None
-    guard_weight = guard_size_weight(batch.board_side_cm, side_cm_ref, cfg.guard_size_power)
+    guard_weight = guard_size_weight(
+        batch.board_side_cm, side_cm_ref, cfg.guard_size_power, cfg.guard_size_knee_cm
+    )
     for idx, weight in zip(active, weights.tolist(), strict=True):
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
             boxes, probs = ensemble.models[idx].forward_raw(frames_det)
