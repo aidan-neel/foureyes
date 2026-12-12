@@ -1,0 +1,78 @@
+[pyramid fni_hill_r12_new_fixed24_s101] step    0/3000 | atk=9.945 yolo11n=0.860 yolov8n=0.846 yolo11s=0.849 yolov8s=0.861 | tv=0.049 nps=0.113 gamut=0.040 inkc=0.130 inkl=0.118 budget=0.4 init=white_noise t=3s
+[pyramid fni_hill_r12_new_fixed24_s101] step  100/3000 | atk=9.356 yolo11n=0.888 yolov8n=0.876 yolo11s=0.912 yolov8s=0.897 | tv=0.123 nps=0.157 gamut=0.076 inkc=0.236 inkl=0.200 budget=0.4 init=white_noise t=133s
+[pyramid fni_hill_r12_new_fixed24_s101] step  200/3000 | atk=10.339 yolo11n=0.794 yolov8n=0.793 yolo11s=0.850 yolov8s=0.868 | tv=0.157 nps=0.176 gamut=0.100 inkc=0.302 inkl=0.251 budget=0.4 init=white_noise t=256s
+[pyramid fni_hill_r12_new_fixed24_s101] step  300/3000 | atk=10.587 yolo11n=0.854 yolov8n=0.852 yolo11s=0.887 yolov8s=0.837 | tv=0.172 nps=0.188 gamut=0.115 inkc=0.358 inkl=0.299 budget=0.4 init=white_noise t=380s
+  [ema-val pyramid  300] mean_peak=0.864 (best=0.864)
+[pyramid fni_hill_r12_new_fixed24_s101] step  400/3000 | atk=8.749 yolo11n=0.736 yolov8n=0.728 yolo11s=0.767 yolov8s=0.801 | tv=0.168 nps=0.196 gamut=0.125 inkc=0.399 inkl=0.338 budget=0.4 init=white_noise t=507s
+  [ema-val pyramid  400] mean_peak=0.849 (best=0.849)
+[pyramid fni_hill_r12_new_fixed24_s101] step  500/3000 | atk=8.888 yolo11n=0.769 yolov8n=0.722 yolo11s=0.840 yolov8s=0.791 | tv=0.151 nps=0.195 gamut=0.123 inkc=0.400 inkl=0.340 budget=0.4 init=white_noise t=634s
+  [ema-val pyramid  500] mean_peak=0.813 (best=0.813)
+[pyramid fni_hill_r12_new_fixed24_s101] step  600/3000 | atk=8.616 yolo11n=0.816 yolov8n=0.721 yolo11s=0.833 yolov8s=0.840 | tv=0.140 nps=0.195 gamut=0.122 inkc=0.399 inkl=0.342 budget=0.4 init=white_noise t=758s
+  [ema-val pyramid  600] mean_peak=0.788 (best=0.788)
+[pyramid fni_hill_r12_new_fixed24_s101] step  700/3000 | atk=7.540 yolo11n=0.759 yolov8n=0.724 yolo11s=0.778 yolov8s=0.762 | tv=0.132 nps=0.194 gamut=0.120 inkc=0.399 inkl=0.346 budget=0.4 init=white_noise t=883s
+  [ema-val pyramid  700] mean_peak=0.779 (best=0.779)
+[pyramid fni_hill_r12_new_fixed24_s101] step  800/3000 | atk=8.655 yolo11n=0.746 yolov8n=0.657 yolo11s=0.802 yolov8s=0.722 | tv=0.125 nps=0.192 gamut=0.119 inkc=0.400 inkl=0.346 budget=0.4 init=white_noise t=1008s
+  [ema-val pyramid  800] mean_peak=0.761 (best=0.761)
+[pyramid fni_hill_r12_new_fixed24_s101] step  900/3000 | atk=8.963 yolo11n=0.758 yolov8n=0.746 yolo11s=0.827 yolov8s=0.780 | tv=0.118 nps=0.193 gamut=0.119 inkc=0.399 inkl=0.345 budget=0.4 init=white_noise t=1134s
+  [ema-val pyramid  900] mean_peak=0.757 (best=0.757)
+[pyramid fni_hill_r12_new_fixed24_s101] step 1000/3000 | atk=8.193 yolo11n=0.751 yolov8n=0.686 yolo11s=0.807 yolov8s=0.721 | tv=0.113 nps=0.190 gamut=0.117 inkc=0.400 inkl=0.346 budget=0.4 init=white_noise t=1261s
+  [ema-val pyramid 1000] mean_peak=0.752 (best=0.752)
+[pyramid fni_hill_r12_new_fixed24_s101] step 1100/3000 | atk=8.583 yolo11n=0.780 yolov8n=0.749 yolo11s=0.849 yolov8s=0.767 | tv=0.107 nps=0.190 gamut=0.116 inkc=0.399 inkl=0.346 budget=0.4 init=white_noise t=1389s
+  [ema-val pyramid 1100] mean_peak=0.744 (best=0.744)
+[pyramid fni_hill_r12_new_fixed24_s101] step 1200/3000 | atk=8.081 yolo11n=0.710 yolov8n=0.687 yolo11s=0.774 yolov8s=0.695 | tv=0.104 nps=0.188 gamut=0.115 inkc=0.400 inkl=0.348 budget=0.4 init=white_noise t=1534s
+  [ema-val pyramid 1200] mean_peak=0.742 (best=0.742)
+[pyramid fni_hill_r12_new_fixed24_s101] step 1300/3000 | atk=8.512 yolo11n=0.803 yolov8n=0.708 yolo11s=0.832 yolov8s=0.823 | tv=0.102 nps=0.187 gamut=0.114 inkc=0.399 inkl=0.349 budget=0.4 init=white_noise t=1695s
+  [ema-val pyramid 1300] mean_peak=0.735 (best=0.735)
+[pyramid fni_hill_r12_new_fixed24_s101] step 1400/3000 | atk=9.251 yolo11n=0.738 yolov8n=0.693 yolo11s=0.832 yolov8s=0.808 | tv=0.100 nps=0.187 gamut=0.113 inkc=0.400 inkl=0.350 budget=0.4 init=white_noise t=1858s
+  [ema-val pyramid 1400] mean_peak=0.737 (best=0.735)
+[pyramid fni_hill_r12_new_fixed24_s101] step 1500/3000 | atk=7.444 yolo11n=0.750 yolov8n=0.687 yolo11s=0.774 yolov8s=0.759 | tv=0.097 nps=0.188 gamut=0.113 inkc=0.400 inkl=0.350 budget=0.4 init=white_noise t=2014s
+  [ema-val pyramid 1500] mean_peak=0.739 (best=0.735)
+[pyramid fni_hill_r12_new_fixed24_s101] step 1600/3000 | atk=8.456 yolo11n=0.722 yolov8n=0.650 yolo11s=0.801 yolov8s=0.719 | tv=0.097 nps=0.186 gamut=0.112 inkc=0.400 inkl=0.351 budget=0.4 init=white_noise t=2175s
+  [ema-val pyramid 1600] mean_peak=0.736 (best=0.735)
+[pyramid fni_hill_r12_new_fixed24_s101] step 1700/3000 | atk=8.031 yolo11n=0.765 yolov8n=0.726 yolo11s=0.838 yolov8s=0.779 | tv=0.095 nps=0.182 gamut=0.110 inkc=0.399 inkl=0.350 budget=0.4 init=white_noise t=2313s
+  [ema-val pyramid 1700] mean_peak=0.734 (best=0.734)
+[pyramid fni_hill_r12_new_fixed24_s101] step 1800/3000 | atk=8.620 yolo11n=0.675 yolov8n=0.660 yolo11s=0.750 yolov8s=0.728 | tv=0.094 nps=0.180 gamut=0.109 inkc=0.400 inkl=0.351 budget=0.4 init=white_noise t=2442s
+  [ema-val pyramid 1800] mean_peak=0.731 (best=0.731)
+[pyramid fni_hill_r12_new_fixed24_s101] step 1900/3000 | atk=9.290 yolo11n=0.774 yolov8n=0.748 yolo11s=0.840 yolov8s=0.813 | tv=0.093 nps=0.181 gamut=0.109 inkc=0.399 inkl=0.352 budget=0.4 init=white_noise t=2569s
+  [ema-val pyramid 1900] mean_peak=0.727 (best=0.727)
+[pyramid fni_hill_r12_new_fixed24_s101] step 2000/3000 | atk=6.691 yolo11n=0.664 yolov8n=0.669 yolo11s=0.752 yolov8s=0.685 | tv=0.093 nps=0.178 gamut=0.108 inkc=0.400 inkl=0.353 budget=0.4 init=white_noise t=2696s
+  [ema-val pyramid 2000] mean_peak=0.732 (best=0.727)
+[pyramid fni_hill_r12_new_fixed24_s101] step 2100/3000 | atk=7.450 yolo11n=0.718 yolov8n=0.676 yolo11s=0.770 yolov8s=0.738 | tv=0.093 nps=0.177 gamut=0.107 inkc=0.400 inkl=0.353 budget=0.4 init=white_noise t=2824s
+  [ema-val pyramid 2100] mean_peak=0.734 (best=0.727)
+[pyramid fni_hill_r12_new_fixed24_s101] step 2200/3000 | atk=8.409 yolo11n=0.684 yolov8n=0.643 yolo11s=0.803 yolov8s=0.731 | tv=0.092 nps=0.176 gamut=0.106 inkc=0.400 inkl=0.353 budget=0.4 init=white_noise t=2951s
+  [ema-val pyramid 2200] mean_peak=0.733 (best=0.727)
+[pyramid fni_hill_r12_new_fixed24_s101] step 2300/3000 | atk=7.161 yolo11n=0.699 yolov8n=0.625 yolo11s=0.735 yolov8s=0.715 | tv=0.092 nps=0.175 gamut=0.105 inkc=0.400 inkl=0.353 budget=0.4 init=white_noise t=3080s
+  [ema-val pyramid 2300] mean_peak=0.729 (best=0.727)
+[pyramid fni_hill_r12_new_fixed24_s101] step 2400/3000 | atk=8.152 yolo11n=0.735 yolov8n=0.720 yolo11s=0.844 yolov8s=0.832 | tv=0.091 nps=0.175 gamut=0.105 inkc=0.400 inkl=0.353 budget=0.4 init=white_noise t=3208s
+  [ema-val pyramid 2400] mean_peak=0.728 (best=0.727)
+[pyramid fni_hill_r12_new_fixed24_s101] step 2500/3000 | atk=9.262 yolo11n=0.762 yolov8n=0.745 yolo11s=0.808 yolov8s=0.806 | tv=0.091 nps=0.174 gamut=0.104 inkc=0.400 inkl=0.353 budget=0.4 init=white_noise t=3336s
+  [ema-val pyramid 2500] mean_peak=0.726 (best=0.726)
+[pyramid fni_hill_r12_new_fixed24_s101] step 2600/3000 | atk=7.973 yolo11n=0.728 yolov8n=0.722 yolo11s=0.808 yolov8s=0.768 | tv=0.091 nps=0.173 gamut=0.104 inkc=0.400 inkl=0.354 budget=0.4 init=white_noise t=3464s
+  [ema-val pyramid 2600] mean_peak=0.726 (best=0.726)
+[pyramid fni_hill_r12_new_fixed24_s101] step 2700/3000 | atk=7.637 yolo11n=0.709 yolov8n=0.702 yolo11s=0.728 yolov8s=0.742 | tv=0.091 nps=0.172 gamut=0.103 inkc=0.400 inkl=0.354 budget=0.4 init=white_noise t=3588s
+  [ema-val pyramid 2700] mean_peak=0.727 (best=0.726)
+[pyramid fni_hill_r12_new_fixed24_s101] step 2800/3000 | atk=8.489 yolo11n=0.771 yolov8n=0.680 yolo11s=0.790 yolov8s=0.694 | tv=0.091 nps=0.172 gamut=0.103 inkc=0.400 inkl=0.354 budget=0.4 init=white_noise t=3714s
+  [ema-val pyramid 2800] mean_peak=0.728 (best=0.726)
+[pyramid fni_hill_r12_new_fixed24_s101] step 2900/3000 | atk=6.904 yolo11n=0.647 yolov8n=0.618 yolo11s=0.665 yolov8s=0.619 | tv=0.091 nps=0.172 gamut=0.103 inkc=0.400 inkl=0.354 budget=0.4 init=white_noise t=3842s
+  [ema-val pyramid 2900] mean_peak=0.729 (best=0.726)
+[pyramid fni_hill_r12_new_fixed24_s101] step 2999/3000 | atk=7.878 yolo11n=0.638 yolov8n=0.639 yolo11s=0.765 yolov8s=0.667 | tv=0.091 nps=0.171 gamut=0.102 inkc=0.400 inkl=0.354 budget=0.4 init=white_noise t=3966s
+  [ema-val pyramid 2999] mean_peak=0.729 (best=0.726)
+  [stage-select] stage1 mean_peak=0.726
+[raw_refine fni_hill_r12_new_fixed24_s101] step    0/750 | atk=7.993 yolo11n=0.685 yolov8n=0.681 yolo11s=0.766 yolov8s=0.748 | tv=0.091 nps=0.174 gamut=0.104 inkc=0.400 inkl=0.353 budget=0.4 init=white_noise t=3969s
+[raw_refine fni_hill_r12_new_fixed24_s101] step  100/750 | atk=9.377 yolo11n=0.794 yolov8n=0.778 yolo11s=0.837 yolov8s=0.780 | tv=0.128 nps=0.165 gamut=0.094 inkc=0.401 inkl=0.359 budget=0.4 init=white_noise t=4094s
+  [ema-val raw_refine  100] mean_peak=0.741 (best=0.741)
+[raw_refine fni_hill_r12_new_fixed24_s101] step  200/750 | atk=9.287 yolo11n=0.781 yolov8n=0.774 yolo11s=0.868 yolov8s=0.842 | tv=0.138 nps=0.161 gamut=0.090 inkc=0.400 inkl=0.361 budget=0.4 init=white_noise t=4218s
+  [ema-val raw_refine  200] mean_peak=0.736 (best=0.736)
+[raw_refine fni_hill_r12_new_fixed24_s101] step  300/750 | atk=7.951 yolo11n=0.703 yolov8n=0.723 yolo11s=0.778 yolov8s=0.728 | tv=0.139 nps=0.158 gamut=0.088 inkc=0.400 inkl=0.361 budget=0.4 init=white_noise t=4344s
+  [ema-val raw_refine  300] mean_peak=0.734 (best=0.734)
+[raw_refine fni_hill_r12_new_fixed24_s101] step  400/750 | atk=8.015 yolo11n=0.787 yolov8n=0.736 yolo11s=0.788 yolov8s=0.762 | tv=0.140 nps=0.155 gamut=0.088 inkc=0.400 inkl=0.362 budget=0.4 init=white_noise t=4468s
+  [ema-val raw_refine  400] mean_peak=0.732 (best=0.732)
+[raw_refine fni_hill_r12_new_fixed24_s101] step  500/750 | atk=7.937 yolo11n=0.695 yolov8n=0.705 yolo11s=0.797 yolov8s=0.728 | tv=0.138 nps=0.153 gamut=0.087 inkc=0.400 inkl=0.363 budget=0.4 init=white_noise t=4592s
+  [ema-val raw_refine  500] mean_peak=0.729 (best=0.729)
+[raw_refine fni_hill_r12_new_fixed24_s101] step  600/750 | atk=8.520 yolo11n=0.798 yolov8n=0.758 yolo11s=0.834 yolov8s=0.824 | tv=0.135 nps=0.151 gamut=0.087 inkc=0.400 inkl=0.363 budget=0.4 init=white_noise t=4716s
+  [ema-val raw_refine  600] mean_peak=0.732 (best=0.729)
+[raw_refine fni_hill_r12_new_fixed24_s101] step  700/750 | atk=10.131 yolo11n=0.807 yolov8n=0.769 yolo11s=0.810 yolov8s=0.771 | tv=0.134 nps=0.150 gamut=0.087 inkc=0.400 inkl=0.364 budget=0.4 init=white_noise t=4840s
+  [ema-val raw_refine  700] mean_peak=0.729 (best=0.729)
+[raw_refine fni_hill_r12_new_fixed24_s101] step  749/750 | atk=7.605 yolo11n=0.706 yolov8n=0.661 yolo11s=0.776 yolov8s=0.706 | tv=0.133 nps=0.150 gamut=0.087 inkc=0.400 inkl=0.364 budget=0.4 init=white_noise t=4901s
+  [ema-val raw_refine  749] mean_peak=0.730 (best=0.729)
+  [stage-select] raw_refine mean_peak=0.729 keep=False
