@@ -39,7 +39,16 @@ from yolo_patch_forge.photoreal.objectives import (
     compute_pre_nms_vanishing_fni_loss,
 )
 
-SEALED_SPLITS = frozenset(("fni_test", "fni_test_v4", "fni_test_v1_burned", "fni_test_v2_burned"))
+SEALED_SPLITS = frozenset(
+    (
+        "fni_test",
+        "fni_test_v4",
+        "fni_test_v5",
+        "fni_test_v1_burned",
+        "fni_test_v2_burned",
+        "fni_test_v4_burned",
+    )
+)
 DEFAULT_FROZEN = Path("runs/photoreal/fni_v6/final/frozen.json")
 _BATCH = 4
 TOP_K = PhotorealTrainConfig(name="probe").fni_vanish_topk

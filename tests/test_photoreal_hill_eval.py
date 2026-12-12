@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
@@ -9,9 +11,22 @@ import pytest
 from yolo_patch_forge.models.yolo_adapter import Detection
 from yolo_patch_forge.photoreal import fni_hill_ruler
 
+_EVAL_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "photoreal_fni_hill_eval.py"
+
 
 def _hill_eval():
     return fni_hill_ruler
+
+
+def _eval_script():
+    spec = importlib.util.spec_from_file_location("photoreal_fni_hill_eval", _EVAL_SCRIPT)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+
+    return module
 
 
 def _det(x1: float, y1: float, x2: float, y2: float, conf: float, class_id: int = 0):
@@ -146,9 +161,34 @@ def test_sealed_splits_are_not_scoreable() -> None:
     module = _hill_eval()
 
     assert "fni_test_v4" not in module.SCOREABLE_SPLITS
-    assert {"fni_test", "fni_test_v4", "fni_test_v1_burned", "fni_test_v2_burned"} == (
-        module.SEALED_SPLITS
-    )
+    assert "fni_test_v5" not in module.SCOREABLE_SPLITS
+    assert {
+        "fni_test",
+        "fni_test_v4",
+        "fni_test_v5",
+        "fni_test_v1_burned",
+        "fni_test_v2_burned",
+        "fni_test_v4_burned",
+    } == (module.SEALED_SPLITS)
+    assert set(module.SCOREABLE_SPLITS) & module.SEALED_SPLITS == set()
+
+
+def test_hill_eval_refuses_the_sealed_v5_split(tmp_path: Path, monkeypatch, capsys) -> None:
+    module = _eval_script()
+    argv = [
+        "photoreal_fni_hill_eval",
+        "--patch",
+        str(tmp_path / "patch.png"),
+        "--split",
+        "fni_test_v5",
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    with pytest.raises(SystemExit) as exit_info:
+        module.main()
+
+    assert exit_info.value.code == 2
+    assert "fni_test_v5" in capsys.readouterr().err
 
 
 def test_verify_disjoint_rejects_hill_overlap_and_repeats(tmp_path: Path) -> None:
@@ -181,12 +221,22 @@ def test_verify_disjoint_rejects_hill_overlap_and_repeats(tmp_path: Path) -> Non
         fpi_test=[],
         fni_hill_val=[record(4), record(5)],
         fni_test_v4=[record(6)],
+        fni_test_v5=[record(7), record(8)],
+        fni_test_v4_burned=[9, 10],
     )
     manifest.verify_disjoint()
 
     overlapping = manifest.model_copy(update={"fni_test_v4": [record(4)]})
     with pytest.raises(ValueError, match="overlap"):
         overlapping.verify_disjoint()
+
+    v5_overlapping_hill = manifest.model_copy(update={"fni_test_v5": [record(5)]})
+    with pytest.raises(ValueError, match="overlap"):
+        v5_overlapping_hill.verify_disjoint()
+
+    v5_repeats_a_burned_v4_id = manifest.model_copy(update={"fni_test_v5": [record(9)]})
+    with pytest.raises(ValueError, match="overlap"):
+        v5_repeats_a_burned_v4_id.verify_disjoint()
 
     repeated = manifest.model_copy(update={"fni_hill_val": [record(4), record(4)]})
     with pytest.raises(ValueError, match="repeats"):

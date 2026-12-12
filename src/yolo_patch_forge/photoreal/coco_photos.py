@@ -93,8 +93,10 @@ class PhotoSplitManifest(BaseModel):
     fpi_test: list[FpiPhotoRecord]
     fni_hill_val: list[FniPhotoRecord] = Field(default_factory=list)
     fni_test_v4: list[FniPhotoRecord] = Field(default_factory=list)
+    fni_test_v5: list[FniPhotoRecord] = Field(default_factory=list)
     fni_test_v1_burned: list[int] = Field(default_factory=list)
     fni_test_v2_burned: list[int] = Field(default_factory=list)
+    fni_test_v4_burned: list[int] = Field(default_factory=list)
     fpi_test_v1_burned: list[int] = Field(default_factory=list)
     fpi_test_v2_burned: list[int] = Field(default_factory=list)
 
@@ -108,8 +110,10 @@ class PhotoSplitManifest(BaseModel):
             ("FNI test", self.fni_test),
             ("FNI hill_val", self.fni_hill_val),
             ("FNI test_v4", self.fni_test_v4),
+            ("FNI test_v5", self.fni_test_v5),
             ("FNI test_v1_burned", self.fni_test_v1_burned),
             ("FNI test_v2_burned", self.fni_test_v2_burned),
+            ("FNI test_v4_burned", self.fni_test_v4_burned),
             ("FPI train", self.fpi_train),
             ("FPI val", self.fpi_val),
             ("FPI test", self.fpi_test),

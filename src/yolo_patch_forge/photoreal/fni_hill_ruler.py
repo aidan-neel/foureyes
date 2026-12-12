@@ -45,7 +45,16 @@ from yolo_patch_forge.photoreal.paper_geometry import compute_handheld_poster_qu
 
 EVAL_MODELS: tuple[str, ...] = (*DEFAULT_TRAIN_MODELS, HELD_OUT_MODEL)
 SCOREABLE_SPLITS: tuple[str, ...] = ("fni_hill_val", "fni_val", "fni_train")
-SEALED_SPLITS = frozenset(("fni_test", "fni_test_v4", "fni_test_v1_burned", "fni_test_v2_burned"))
+SEALED_SPLITS = frozenset(
+    (
+        "fni_test",
+        "fni_test_v4",
+        "fni_test_v5",
+        "fni_test_v1_burned",
+        "fni_test_v2_burned",
+        "fni_test_v4_burned",
+    )
+)
 _BATCH = 4
 
 
