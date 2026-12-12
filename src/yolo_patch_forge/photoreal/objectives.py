@@ -17,6 +17,7 @@ from yolo_patch_forge.photoreal.config import (
     PhotorealBenchConfig,
     PhotorealTrainConfig,
 )
+from yolo_patch_forge.photoreal.frame_loss import compute_clean_relative_new_loss
 from yolo_patch_forge.photoreal.photo_analysis import bbox_iou_xyxy
 from yolo_patch_forge.sim3d.isp import apply_printer_model
 
@@ -233,7 +234,14 @@ def _objective_terms(
     masks: torch.Tensor,
     target_boxes: list[Box] | None,
     cfg: PhotorealTrainConfig,
+    clean_probs: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    """Weighted FNI/FPI objective and its per-image failure score.
+
+    `clean_probs` is the detector's class-probability pass over the unpatched frame. It is only
+    consumed by the clean-relative novelty term (`lambda_new > 0`); validation passes it as None
+    because it reads the failure score, not the loss.
+    """
     if cfg.objective == "fpi":
         loss = gobj.compute_region_fpi_loss(
             probs,
@@ -303,6 +311,17 @@ def _objective_terms(
             person_matched=person_matched,
             cov_weight=cfg.xcls_cov_weight,
             cov_margin=cfg.xcls_cov_margin,
+        )
+
+    if cfg.lambda_new > 0.0 and clean_probs is not None:
+        person_matched = _person_term_matched_mask(boxes, target_boxes, cfg)
+        loss = loss + cfg.lambda_new * compute_clean_relative_new_loss(
+            probs,
+            clean_probs,
+            cfg.target_class_id,
+            margin=cfg.new_margin,
+            topk=cfg.fni_vanish_topk,
+            person_matched=person_matched,
         )
 
     return loss, failure

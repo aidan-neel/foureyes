@@ -28,15 +28,13 @@ from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto, PreparedFpi
 from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite_fpi_batch
 from yolo_patch_forge.photoreal.config import CompositeConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
+from yolo_patch_forge.photoreal.frame_loss import forward_clean_probs
 from yolo_patch_forge.photoreal.objectives import (
     _fni_training_eot,
     _objective_terms,
     compute_ink_budget_loss,
     compute_ink_coverage,
     epson_paper_white_ref,
-)
-from yolo_patch_forge.photoreal.objectives import (
-    compute_vanishing_fni_loss as compute_vanishing_fni_loss,
 )
 from yolo_patch_forge.sim3d.epson_matte import compute_epson_gamut_loss, epson_soft_proof_srgb
 from yolo_patch_forge.sim3d.isp import apply_printer_model
@@ -49,6 +47,7 @@ class _PhotoBatch:
     frames: torch.Tensor
     masks: torch.Tensor
     target_boxes: list[Box] | None
+    clean: torch.Tensor | None = None
 
 
 @dataclass(frozen=True)
@@ -137,7 +136,7 @@ def _composite_batch(
             for (x1, y1, x2, y2), flip in zip(target_boxes, flips.tolist(), strict=True)
         ]
     frames = _fni_training_eot(frames, masks, clean, cfg, rng)
-    return _PhotoBatch(frames, masks, target_boxes)
+    return _PhotoBatch(frames, masks, target_boxes, clean)
 
 
 def _forward_ensemble_step(
@@ -168,8 +167,15 @@ def _forward_ensemble_step(
     for idx, weight in zip(active, weights.tolist(), strict=True):
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
             boxes, probs = ensemble.models[idx].forward_raw(frames_det)
+        clean_probs = forward_clean_probs(
+            ensemble.models[idx],
+            batch.clean,
+            probs,
+            use_amp=use_amp,
+            enabled=cfg.lambda_new > 0.0,
+        )
         loss, failure = _objective_terms(
-            probs.float(), boxes.float(), batch.masks, batch.target_boxes, cfg
+            probs.float(), boxes.float(), batch.masks, batch.target_boxes, cfg, clean_probs
         )
         (loss * (weight * cfg.attack_weight)).backward()
         losses.append(float(loss.detach().item()))
@@ -189,11 +195,8 @@ def _regularization_loss(
     printer: PrinterConfig,
     paper_white: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float, float]:
-    tv, nps, gamut = (
-        compute_tv_loss(patch),
-        compute_nps_loss(patch),
-        compute_epson_gamut_loss(patch),
-    )
+    tv, nps = compute_tv_loss(patch), compute_nps_loss(patch)
+    gamut = compute_epson_gamut_loss(patch)
     printed = apply_printer_model(patch, printer, None, deterministic=True)
     ink_loss, ink_cmyk, ink_luma = compute_ink_budget_loss(
         printed,
@@ -261,11 +264,7 @@ def _run_stage(
         for group in optimizer.param_groups:
             group["lr"] = lr
         indices = _sample_photo_indices(
-            len(ctx.train_photos),
-            cfg.batch_size,
-            ctx.np_rng,
-            photo_ema,
-            cfg.hard_photo_mining_frac,
+            len(ctx.train_photos), cfg.batch_size, ctx.np_rng, photo_ema, cfg.hard_photo_mining_frac
         )
         photos = [ctx.train_photos[i] for i in indices]
         drapes = [ctx.drapes[int(ctx.np_rng.integers(len(ctx.drapes)))] for _ in indices]

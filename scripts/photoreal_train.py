@@ -98,6 +98,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "unset follows the person term's own matching rule",
     )
     parser.add_argument("--xcls-cov-margin", type=float, default=0.10)
+    parser.add_argument(
+        "--lambda-new",
+        type=float,
+        default=0.0,
+        help="weight of the clean-relative whole-frame novelty term; 0 leaves the loss unchanged",
+    )
+    parser.add_argument(
+        "--new-margin",
+        type=float,
+        default=0.15,
+        help="clean-frame class score the novelty term requires the patch to beat",
+    )
     parser.add_argument("--pre-nms-iou-thresh", type=float, default=0.10)
     parser.add_argument("--no-vanish-loss", action="store_true")
     parser.add_argument("--no-pre-nms-vanish", action="store_true")
@@ -287,6 +299,8 @@ def main() -> int:
         xcls_person_exempt_iou=args.xcls_person_exempt_iou,
         xcls_cov_weight=args.xcls_cov_weight,
         xcls_cov_margin=args.xcls_cov_margin,
+        lambda_new=args.lambda_new,
+        new_margin=args.new_margin,
         fni_synthetic_arm_occlude_prob=args.fni_arm_occlude_prob,
         fpi_size_range_cm=fpi_size_range,
         decoy_class_id=args.decoy_class_id,
