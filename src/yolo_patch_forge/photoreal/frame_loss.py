@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 
 from yolo_patch_forge.models.yolo_adapter import DifferentiableYOLO
+from yolo_patch_forge.photoreal.guard_weight import weighted_mean
 
 _CLEAN_CHUNK = 4
 
@@ -62,6 +63,7 @@ def compute_clean_relative_new_loss(
     margin: float = 0.15,
     topk: int = 64,
     person_matched: torch.Tensor | None = None,
+    sample_weight: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Suppress anchors where the patch adds a box the clean photo did not already show.
 
@@ -71,6 +73,7 @@ def compute_clean_relative_new_loss(
     and costs nothing, which keeps bystanders out of the objective: only evidence the patch itself
     adds is priced. `person_matched` (the GT-person-matched anchors) exempts the person class on
     those anchors, leaving the GT person to the person term while other classes still count.
+    `sample_weight` prices each image's loss by its printed board size; unset is a plain mean.
     """
     rise = clean_relative_rise(patched_probs, clean_probs, margin)
     if person_matched is not None:
@@ -86,4 +89,4 @@ def compute_clean_relative_new_loss(
     top = score.topk(min(topk, score.shape[1]), dim=1).values
     loss = 2.5 * peak + 6.0 * peak.pow(2) + 1.5 * top.mean(dim=1)
 
-    return loss.mean()
+    return weighted_mean(loss, sample_weight)

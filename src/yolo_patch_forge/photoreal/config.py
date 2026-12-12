@@ -206,6 +206,7 @@ class PhotorealTrainConfig(BaseModel):
     xcls_cov_margin: float = Field(default=0.10, ge=0.0, lt=0.9)
     lambda_new: float = Field(default=0.0, ge=0.0)
     new_margin: float = Field(default=0.15, ge=0.0, lt=0.9)
+    guard_size_power: float = Field(default=0.0, ge=0.0, le=4.0)
     fni_synthetic_arm_occlude_prob: float = Field(default=0.35, ge=0.0, le=0.8)
     fpi_size_range_cm: tuple[float, float] | None = None
     decoy_class_id: int | None = None

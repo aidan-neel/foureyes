@@ -5,6 +5,8 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
+from yolo_patch_forge.photoreal.guard_weight import weighted_mean
+
 _BOARD_GRID = 3
 
 
@@ -85,7 +87,9 @@ def _board_class_score(
     return score, classes
 
 
-def _board_coverage(score: torch.Tensor, on_board: torch.Tensor, margin_low: float) -> torch.Tensor:
+def _board_coverage_per_image(
+    score: torch.Tensor, on_board: torch.Tensor, margin_low: float
+) -> torch.Tensor:
     """Mean excess over `margin_low` across the on-board anchors of each image.
 
     The peak/top-k hinge is satisfied by holding the loudest anchor below its margin, so board
@@ -97,7 +101,12 @@ def _board_coverage(score: torch.Tensor, on_board: torch.Tensor, margin_low: flo
     excess = F.relu(score - margin_low) * mask
     count = mask.sum(dim=1).clamp_min(1.0)
 
-    return (excess.sum(dim=1) / count).mean()
+    return excess.sum(dim=1) / count
+
+
+def _board_coverage(score: torch.Tensor, on_board: torch.Tensor, margin_low: float) -> torch.Tensor:
+    """`_board_coverage_per_image` averaged over the batch."""
+    return _board_coverage_per_image(score, on_board, margin_low).mean()
 
 
 def compute_board_coverage_loss(
@@ -135,6 +144,7 @@ def compute_board_cross_class_loss(
     person_matched: torch.Tensor | None = None,
     cov_weight: float = 0.0,
     cov_margin: float = 0.10,
+    sample_weight: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Suppress the strongest class on the printed board, peak first.
 
@@ -152,7 +162,8 @@ def compute_board_cross_class_loss(
 
     `cov_weight` adds the mean excess over `cov_margin` across the on-board anchors, so board
     evidence in the low band that seeds NMS boxes is priced too, not just the peak and top-k.
-    The default 0 leaves the peak-only loss bit for bit as it was.
+    The default 0 leaves the peak-only loss bit for bit as it was. `sample_weight` prices each
+    image's loss by its printed board size; unset is a plain mean.
     """
     score, _, on_board = _board_scores(
         class_probs,
@@ -168,6 +179,7 @@ def compute_board_cross_class_loss(
     excess_top = F.relu(top - margin)
     loss = 2.5 * excess_peak + 6.0 * excess_peak.pow(2) + 1.5 * excess_top.mean(dim=1)
     if cov_weight > 0.0:
-        loss = loss + cov_weight * _board_coverage(score, on_board, cov_margin)
+        coverage = _board_coverage_per_image(score, on_board, cov_margin)
+        loss = loss + cov_weight * (coverage if sample_weight is not None else coverage.mean())
 
-    return loss.mean()
+    return weighted_mean(loss, sample_weight)

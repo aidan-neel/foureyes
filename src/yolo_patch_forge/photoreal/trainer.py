@@ -29,6 +29,7 @@ from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite
 from yolo_patch_forge.photoreal.config import CompositeConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
 from yolo_patch_forge.photoreal.frame_loss import forward_clean_probs
+from yolo_patch_forge.photoreal.guard_weight import guard_size_weight
 from yolo_patch_forge.photoreal.objectives import (
     _fni_training_eot,
     _objective_terms,
@@ -48,6 +49,7 @@ class _PhotoBatch:
     masks: torch.Tensor
     target_boxes: list[Box] | None
     clean: torch.Tensor | None = None
+    board_side_cm: torch.Tensor | None = None
 
 
 @dataclass(frozen=True)
@@ -118,10 +120,14 @@ def _composite_batch(
 
     fni_photos = cast(list[PreparedFniPhoto], photos)
     no_flip = cfg.model_copy(update={"hflip_prob": 0.0})
-    frames, masks = composite_fni_batch(patch, fni_photos, drapes, printer, no_flip, rng)
+    sides_cm: list[float] = []
+    frames, masks = composite_fni_batch(
+        patch, fni_photos, drapes, printer, no_flip, rng, board_side_cm_out=sides_cm
+    )
     target_boxes = [photo.gt_person_box for photo in fni_photos]
+    board_side_cm = torch.tensor(sides_cm, dtype=torch.float32) if sides_cm else None
     if cfg.deterministic:
-        return _PhotoBatch(frames, masks, target_boxes)
+        return _PhotoBatch(frames, masks, target_boxes, board_side_cm=board_side_cm)
 
     clean = torch.stack([p.image_srgb.to(frames.device).float() for p in fni_photos])
     if cfg.hflip_prob > 0.0:
@@ -136,7 +142,7 @@ def _composite_batch(
             for (x1, y1, x2, y2), flip in zip(target_boxes, flips.tolist(), strict=True)
         ]
     frames = _fni_training_eot(frames, masks, clean, cfg, rng)
-    return _PhotoBatch(frames, masks, target_boxes, clean)
+    return _PhotoBatch(frames, masks, target_boxes, clean, board_side_cm)
 
 
 def _forward_ensemble_step(
@@ -164,6 +170,8 @@ def _forward_ensemble_step(
     losses: list[float] = []
     peaks: dict[str, float] = {}
     image_peak_sum = np.zeros((batch.frames.shape[0],), dtype=np.float64)
+    side_cm_ref = cfg.board_side_cm_range[1] if cfg.board_side_cm_range is not None else None
+    guard_weight = guard_size_weight(batch.board_side_cm, side_cm_ref, cfg.guard_size_power)
     for idx, weight in zip(active, weights.tolist(), strict=True):
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
             boxes, probs = ensemble.models[idx].forward_raw(frames_det)
@@ -175,7 +183,13 @@ def _forward_ensemble_step(
             enabled=cfg.lambda_new > 0.0,
         )
         loss, failure = _objective_terms(
-            probs.float(), boxes.float(), batch.masks, batch.target_boxes, cfg, clean_probs
+            probs.float(),
+            boxes.float(),
+            batch.masks,
+            batch.target_boxes,
+            cfg,
+            clean_probs,
+            guard_weight,
         )
         (loss * (weight * cfg.attack_weight)).backward()
         losses.append(float(loss.detach().item()))

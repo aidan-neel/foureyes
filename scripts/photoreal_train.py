@@ -110,6 +110,13 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.15,
         help="clean-frame class score the novelty term requires the patch to beat",
     )
+    parser.add_argument(
+        "--guard-size-power",
+        type=float,
+        default=0.0,
+        help="power p of the per-sample guard weight (board max / sampled side)^p, mean 1 over "
+        "the batch, applied to the cross-class and novelty terms; 0 leaves the loss unchanged",
+    )
     parser.add_argument("--pre-nms-iou-thresh", type=float, default=0.10)
     parser.add_argument("--no-vanish-loss", action="store_true")
     parser.add_argument("--no-pre-nms-vanish", action="store_true")
@@ -301,6 +308,7 @@ def main() -> int:
         xcls_cov_margin=args.xcls_cov_margin,
         lambda_new=args.lambda_new,
         new_margin=args.new_margin,
+        guard_size_power=args.guard_size_power,
         fni_synthetic_arm_occlude_prob=args.fni_arm_occlude_prob,
         fpi_size_range_cm=fpi_size_range,
         decoy_class_id=args.decoy_class_id,

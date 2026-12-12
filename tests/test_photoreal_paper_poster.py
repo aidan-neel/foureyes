@@ -135,6 +135,29 @@ def test_fni_poster_is_finite_differentiable_and_preserves_head() -> None:
     assert float(head_delta.detach()) < 0.025
 
 
+def test_fni_poster_records_one_drawn_side_per_photo() -> None:
+    photos = [_fni_photo(), _fni_photo()]
+    patch = torch.full((1, 3, 32, 32), 0.95)
+    cfg = _paper_cfg("fni").model_copy(
+        update={"deterministic": False, "fni_board_side_cm_range": (60.96, 101.6)}
+    )
+    sides: list[float] = []
+
+    composite_fni_batch(
+        patch,
+        photos,
+        [],
+        PrinterConfig(),
+        cfg,
+        torch.Generator().manual_seed(7),
+        board_side_cm_out=sides,
+    )
+
+    assert len(sides) == 2
+    assert all(60.96 <= side <= 101.6 for side in sides)
+    assert sides[0] != sides[1]
+
+
 def test_fpi_poster_is_finite_and_differentiable() -> None:
     photo = PreparedFpiPhoto(
         image_id=8,

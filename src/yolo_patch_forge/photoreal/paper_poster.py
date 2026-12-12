@@ -44,8 +44,14 @@ def composite_fni_poster_batch(
     printer: PrinterConfig,
     cfg: CompositeConfig,
     rng: torch.Generator | None = None,
+    *,
+    board_side_cm_out: list[float] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Composite a person-held 40x40 inch matte board while preserving arms and head."""
+    """Composite a person-held 40x40 inch matte board while preserving arms and head.
+
+    `board_side_cm_out`, when given, receives the printed side drawn for each photo, in order, so
+    the trainer can price the guard terms by sample size.
+    """
     batch = len(photos)
     if batch == 0 or (drapes is not None and len(drapes) > 0 and len(drapes) != batch):
         raise ValueError("photos must be non-empty; optional drapes must match their length")
@@ -68,6 +74,8 @@ def composite_fni_poster_batch(
             cfg=cfg,
             rng=rng,
         )
+        if board_side_cm_out is not None:
+            board_side_cm_out.append(float(meta["side_cm"]))
         _, rot = _project_poster_quad(
             0.0,
             0.0,

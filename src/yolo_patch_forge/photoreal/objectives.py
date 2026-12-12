@@ -235,12 +235,15 @@ def _objective_terms(
     target_boxes: list[Box] | None,
     cfg: PhotorealTrainConfig,
     clean_probs: torch.Tensor | None = None,
+    guard_weight: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Weighted FNI/FPI objective and its per-image failure score.
 
     `clean_probs` is the detector's class-probability pass over the unpatched frame. It is only
     consumed by the clean-relative novelty term (`lambda_new > 0`); validation passes it as None
-    because it reads the failure score, not the loss.
+    because it reads the failure score, not the loss. `guard_weight` prices the two guard terms
+    (board cross-class and whole-frame novelty) per sample by printed board size; unset leaves both
+    terms and the attack term exactly as they were.
     """
     if cfg.objective == "fpi":
         loss = gobj.compute_region_fpi_loss(
@@ -311,6 +314,7 @@ def _objective_terms(
             person_matched=person_matched,
             cov_weight=cfg.xcls_cov_weight,
             cov_margin=cfg.xcls_cov_margin,
+            sample_weight=guard_weight,
         )
 
     if cfg.lambda_new > 0.0 and clean_probs is not None:
@@ -322,6 +326,7 @@ def _objective_terms(
             margin=cfg.new_margin,
             topk=cfg.fni_vanish_topk,
             person_matched=person_matched,
+            sample_weight=guard_weight,
         )
 
     return loss, failure

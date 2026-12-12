@@ -217,10 +217,18 @@ def composite_fni_batch(
     printer: PrinterConfig,
     cfg: CompositeConfig,
     rng: torch.Generator | None = None,
+    *,
+    board_side_cm_out: list[float] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Differentiably composite `(1, 3, R, R)` patch onto real people's shirts or held posters."""
+    """Differentiably composite `(1, 3, R, R)` patch onto real people's shirts or held posters.
+
+    `board_side_cm_out`, when given, receives the printed side drawn per photo on the handheld
+    poster path; the other FNI modes print a fixed side and leave it empty.
+    """
     if cfg.fni_mode == "poster_handheld" and cfg.media == "paper":
-        return composite_fni_poster_batch(patch_srgb, photos, drapes, printer, cfg, rng)
+        return composite_fni_poster_batch(
+            patch_srgb, photos, drapes, printer, cfg, rng, board_side_cm_out=board_side_cm_out
+        )
 
     batch = len(photos)
     if batch == 0 or len(drapes) != batch:
