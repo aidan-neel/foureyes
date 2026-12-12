@@ -1,0 +1,32 @@
+[board-size] train range 60.96-101.60 cm (24.0-40.0 in); placement clamps per sampled size:
+[board-size]   60.96 cm (24.0 in): side_px median 138.4 [115.2-358.1] | clamp up 54/180 down 0/180 | lifted 172/180
+[board-size]   69.26 cm (27.3 in): side_px median 157.3 [130.9-406.9] | clamp up 54/180 down 0/180 | lifted 172/180
+[board-size]   78.70 cm (31.0 in): side_px median 178.7 [148.7-462.3] | clamp up 54/180 down 0/180 | lifted 172/180
+[board-size]   89.42 cm (35.2 in): side_px median 203.1 [169.0-525.3] | clamp up 54/180 down 0/180 | lifted 172/180
+[board-size]   101.60 cm (40.0 in): side_px median 230.7 [192.0-596.8] | clamp up 54/180 down 0/180 | lifted 172/180
+[pyramid fni_hill_r19_ft_r12a_p3_s202] step    0/750 | atk=8.110 yolo11n=0.638 yolov8n=0.585 yolo11s=0.731 yolov8s=0.634 | tv=0.152 nps=0.145 gamut=0.086 inkc=0.400 inkl=0.361 budget=0.4 init=white_noise t=3s
+[pyramid fni_hill_r19_ft_r12a_p3_s202] step  100/750 | atk=8.990 yolo11n=0.602 yolov8n=0.618 yolo11s=0.693 yolov8s=0.633 | tv=0.147 nps=0.147 gamut=0.087 inkc=0.400 inkl=0.359 budget=0.4 init=white_noise t=164s
+  [ema-val pyramid  100] mean_peak=0.425 (best=0.425)
+[pyramid fni_hill_r19_ft_r12a_p3_s202] step  200/750 | atk=6.759 yolo11n=0.556 yolov8n=0.540 yolo11s=0.631 yolov8s=0.610 | tv=0.144 nps=0.147 gamut=0.088 inkc=0.400 inkl=0.358 budget=0.4 init=white_noise t=328s
+  [ema-val pyramid  200] mean_peak=0.419 (best=0.419)
+[pyramid fni_hill_r19_ft_r12a_p3_s202] step  300/750 | atk=7.297 yolo11n=0.669 yolov8n=0.605 yolo11s=0.709 yolov8s=0.684 | tv=0.141 nps=0.148 gamut=0.088 inkc=0.400 inkl=0.358 budget=0.4 init=white_noise t=494s
+  [ema-val pyramid  300] mean_peak=0.416 (best=0.416)
+[pyramid fni_hill_r19_ft_r12a_p3_s202] step  400/750 | atk=8.222 yolo11n=0.535 yolov8n=0.559 yolo11s=0.687 yolov8s=0.561 | tv=0.139 nps=0.148 gamut=0.088 inkc=0.400 inkl=0.358 budget=0.4 init=white_noise t=660s
+  [ema-val pyramid  400] mean_peak=0.415 (best=0.415)
+[pyramid fni_hill_r19_ft_r12a_p3_s202] step  500/750 | atk=9.567 yolo11n=0.656 yolov8n=0.653 yolo11s=0.692 yolov8s=0.701 | tv=0.138 nps=0.147 gamut=0.088 inkc=0.400 inkl=0.358 budget=0.4 init=white_noise t=845s
+  [ema-val pyramid  500] mean_peak=0.411 (best=0.411)
+[pyramid fni_hill_r19_ft_r12a_p3_s202] step  600/750 | atk=6.955 yolo11n=0.597 yolov8n=0.601 yolo11s=0.631 yolov8s=0.606 | tv=0.138 nps=0.147 gamut=0.087 inkc=0.400 inkl=0.358 budget=0.4 init=white_noise t=1010s
+  [ema-val pyramid  600] mean_peak=0.411 (best=0.411)
+[pyramid fni_hill_r19_ft_r12a_p3_s202] step  700/750 | atk=10.629 yolo11n=0.700 yolov8n=0.659 yolo11s=0.733 yolov8s=0.748 | tv=0.138 nps=0.147 gamut=0.087 inkc=0.400 inkl=0.358 budget=0.4 init=white_noise t=1173s
+  [ema-val pyramid  700] mean_peak=0.414 (best=0.411)
+[pyramid fni_hill_r19_ft_r12a_p3_s202] step  749/750 | atk=7.413 yolo11n=0.566 yolov8n=0.531 yolo11s=0.665 yolov8s=0.532 | tv=0.138 nps=0.147 gamut=0.087 inkc=0.400 inkl=0.358 budget=0.4 init=white_noise t=1254s
+  [ema-val pyramid  749] mean_peak=0.414 (best=0.411)
+  [stage-select] stage1 mean_peak=0.411
+[raw_refine fni_hill_r19_ft_r12a_p3_s202] step    0/300 | atk=5.193 yolo11n=0.490 yolov8n=0.516 yolo11s=0.541 yolov8s=0.563 | tv=0.138 nps=0.147 gamut=0.087 inkc=0.400 inkl=0.358 budget=0.4 init=white_noise t=1259s
+[raw_refine fni_hill_r19_ft_r12a_p3_s202] step  100/300 | atk=7.854 yolo11n=0.706 yolov8n=0.661 yolo11s=0.764 yolov8s=0.668 | tv=0.159 nps=0.155 gamut=0.089 inkc=0.401 inkl=0.359 budget=0.4 init=white_noise t=1421s
+  [ema-val raw_refine  100] mean_peak=0.437 (best=0.437)
+[raw_refine fni_hill_r19_ft_r12a_p3_s202] step  200/300 | atk=10.070 yolo11n=0.710 yolov8n=0.742 yolo11s=0.786 yolov8s=0.776 | tv=0.159 nps=0.150 gamut=0.088 inkc=0.400 inkl=0.360 budget=0.4 init=white_noise t=1582s
+  [ema-val raw_refine  200] mean_peak=0.429 (best=0.429)
+[raw_refine fni_hill_r19_ft_r12a_p3_s202] step  299/300 | atk=6.542 yolo11n=0.553 yolov8n=0.506 yolo11s=0.627 yolov8s=0.553 | tv=0.156 nps=0.148 gamut=0.088 inkc=0.400 inkl=0.360 budget=0.4 init=white_noise t=1742s
+  [ema-val raw_refine  299] mean_peak=0.437 (best=0.429)
+  [stage-select] raw_refine mean_peak=0.429 keep=False
