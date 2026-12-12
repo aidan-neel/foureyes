@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import sys
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from yolo_patch_forge.photoreal.config import PhotorealTrainConfig
-from yolo_patch_forge.photoreal.trainer import _keep_refined
+from yolo_patch_forge.photoreal.trainer import _init_patch_provenance, _keep_refined
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "photoreal_train.py"
 
@@ -61,3 +62,41 @@ def test_zero_pyramid_steps_with_a_refine_budget_is_valid(steps: int) -> None:
     cfg = PhotorealTrainConfig(steps=steps, raw_refine_steps=250)
 
     assert cfg.steps == steps
+
+
+def test_init_patch_provenance_records_the_repo_relative_path_and_hash(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    patch = root / "runs" / "photoreal" / "fni_hill" / "r12_new_s101" / "patch_raw.png"
+    patch.parent.mkdir(parents=True)
+    patch.write_bytes(b"init-patch-bytes")
+
+    provenance = _init_patch_provenance(patch, root)
+
+    assert provenance == {
+        "path": "runs/photoreal/fni_hill/r12_new_s101/patch_raw.png",
+        "sha256": hashlib.sha256(b"init-patch-bytes").hexdigest(),
+    }
+
+
+def test_init_patch_provenance_keeps_an_outside_path_absolute(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    patch = tmp_path / "elsewhere" / "patch_raw.png"
+    patch.parent.mkdir()
+    patch.write_bytes(b"init-patch-bytes")
+
+    provenance = _init_patch_provenance(patch, root)
+
+    assert provenance is not None
+    assert provenance["path"] == patch.resolve().as_posix()
+
+
+def test_init_patch_provenance_is_none_without_an_init_patch(tmp_path: Path) -> None:
+    assert _init_patch_provenance(None, tmp_path) is None
+
+
+def test_init_patch_provenance_names_a_missing_init_patch(tmp_path: Path) -> None:
+    missing = tmp_path / "absent.png"
+
+    with pytest.raises(FileNotFoundError, match="absent.png is not a file"):
+        _init_patch_provenance(missing, tmp_path)

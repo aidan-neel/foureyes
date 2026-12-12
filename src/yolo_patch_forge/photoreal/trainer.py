@@ -29,6 +29,7 @@ from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite
 from yolo_patch_forge.photoreal.config import CompositeConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
 from yolo_patch_forge.photoreal.frame_loss import forward_clean_probs
+from yolo_patch_forge.photoreal.frozen import sha256_file
 from yolo_patch_forge.photoreal.guard_weight import guard_size_weight
 from yolo_patch_forge.photoreal.objectives import (
     _fni_training_eot,
@@ -358,6 +359,23 @@ def _keep_refined(keep: bool, stage1_val: float, stage2_val: float) -> bool:
     return keep or stage2_val < stage1_val
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _init_patch_provenance(init_patch_path: Path | None, root: Path) -> dict[str, str] | None:
+    """Path and sha256 of the image a run starts from, so a freeze can name its parent."""
+    if init_patch_path is None:
+        return None
+    resolved = init_patch_path.resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError(f"--init-patch {init_patch_path} is not a file")
+    repo = root.resolve()
+    inside = resolved.is_relative_to(repo)
+    path = resolved.relative_to(repo).as_posix() if inside else resolved.as_posix()
+
+    return {"path": path, "sha256": sha256_file(resolved)}
+
+
 def _initial_patch(
     cfg: PhotorealTrainConfig, device: torch.device, init_patch_path: Path | None
 ) -> torch.Tensor:
@@ -417,6 +435,7 @@ def train_photoreal_patch(
     )
     paper_white = epson_paper_white_ref(printer, device)
     ensemble = YOLOEnsemble(list(cfg.models), weights_dir=settings.weights_dir, device=str(device))
+    init_provenance = _init_patch_provenance(init_patch_path, _REPO_ROOT)
     init = _initial_patch(cfg, device, init_patch_path)
     ctx = _TrainContext(
         cfg,
@@ -507,6 +526,7 @@ def train_photoreal_patch(
         "ink_coverage_luma": round(float(final_ink_luma.item()), 5),
         "ink_budget": cfg.ink_budget,
         "init_mode": cfg.init_mode,
+        "provenance": {"init_patch": init_provenance},
         "history": ctx.history,
     }
     (output_dir / "train_metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
