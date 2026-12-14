@@ -31,6 +31,7 @@ from yolo_patch_forge.photoreal.paper_mounts import find_best_poster_wall_mount
 from yolo_patch_forge.photoreal.photo_analysis import compute_torso_patch_quad
 from yolo_patch_forge.web.gpu import UnavailableError
 from yolo_patch_forge.web.photoreal_catalog import CocoPhoto
+from yolo_patch_forge.web.photoreal_occluders import other_people_occluder_mask
 from yolo_patch_forge.web.photoreal_tester import (
     Deadline,
     PatchSpec,
@@ -255,6 +256,7 @@ class PhotorealBackend:
         drapes = self._drape_bank("fni")
         notes: list[str] = []
         depth_dir = DEFAULT_DEPTH_CACHE_DIR
+        extra_fg_mask: np.ndarray | None = None
         if isinstance(photo, CocoPhoto):
             record = photo.record
             if not isinstance(record, FniPhotoRecord):
@@ -263,7 +265,7 @@ class PhotorealBackend:
             drape = drapes[photo.index % len(drapes)]
         else:
             deadline.check("finding the person")
-            record = self._annotate_person(photo, device, estimate_depth=poster)
+            record, extra_fg_mask = self._annotate_person(photo, device, estimate_depth=poster)
             if poster and not fni_handheld_poster_eligible(record):
                 raise PhotoUnsuitableError(
                     f"this photo does not show a person who can hold a "
@@ -286,6 +288,7 @@ class PhotorealBackend:
             img_size,
             remove_shirt_logo=comp.remove_shirt_logo,
             depth_cache_dir=depth_dir,
+            extra_fg_mask=extra_fg_mask,
         )
         deadline.check("compositing")
         with torch.no_grad():
@@ -350,8 +353,8 @@ class PhotorealBackend:
 
     def _annotate_person(
         self, photo: UploadedPhoto, device: str, *, estimate_depth: bool = False
-    ) -> FniPhotoRecord:
-        """Person box, COCO keypoints, and polygon mask from the pose and segmentation models."""
+    ) -> tuple[FniPhotoRecord, np.ndarray | None]:
+        """Person box, COCO keypoints, polygon mask, and nearer-people occluders from the models."""
         upload = photo.upload
         with Image.open(photo.root / "images" / upload.file_name) as source:
             image = source.convert("RGB")
@@ -395,18 +398,29 @@ class PhotorealBackend:
 
         width, height = upload.width, upload.height
         quad = compute_torso_patch_quad(kp, width, height)
+        extra_fg_mask = other_people_occluder_mask(
+            seg.masks.data.cpu().numpy(),
+            seg_boxes,
+            match,
+            boxes[best],
+            depth if estimate_depth else None,
+            (height, width),
+        )
 
-        return FniPhotoRecord(
-            image_id=upload.image_id,
-            file_name=upload.file_name,
-            width=width,
-            height=height,
-            bbox_xyxy=tuple(float(v) for v in boxes[best]),
-            keypoints=[float(v) for v in kp.reshape(-1)],
-            segmentation=[[float(v) for v in polygon.reshape(-1)]],
-            torso_quad=quad.tolist(),
-            plainness_score=0.0,
-            person_count=int(len(boxes)),
+        return (
+            FniPhotoRecord(
+                image_id=upload.image_id,
+                file_name=upload.file_name,
+                width=width,
+                height=height,
+                bbox_xyxy=tuple(float(v) for v in boxes[best]),
+                keypoints=[float(v) for v in kp.reshape(-1)],
+                segmentation=[[float(v) for v in polygon.reshape(-1)]],
+                torso_quad=quad.tolist(),
+                plainness_score=0.0,
+                person_count=int(len(boxes)),
+            ),
+            extra_fg_mask,
         )
 
     def _find_mount(

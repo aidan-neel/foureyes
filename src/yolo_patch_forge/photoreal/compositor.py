@@ -43,6 +43,23 @@ def _u4(tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
     return tensor.to(device=device, dtype=torch.float32).unsqueeze(0)
 
 
+def _occluder_mask(
+    photo: PreparedFniPhoto, limb_m: torch.Tensor, device: torch.device
+) -> torch.Tensor:
+    """Everything that must hide the print: limbs plus anything nearer than the board."""
+    if photo.fg_occluder_mask is None:
+        return limb_m
+
+    return torch.maximum(limb_m, _u4(photo.fg_occluder_mask, device).clamp(0.0, 1.0))
+
+
+def _occluder_contact_shadow(occluder: torch.Tensor, sigma: float = 2.0) -> torch.Tensor:
+    """Thin shadow cast onto the print by an occluder that touches it."""
+    band = tensor_gaussian_blur(occluder, sigma) * (1.0 - occluder)
+
+    return band.clamp(0.0, 1.0)
+
+
 def _jitter_uv_and_quad(
     uv_grid: torch.Tensor,
     orig_quad_m: torch.Tensor,
@@ -103,12 +120,14 @@ def _composite_fni_v4_item(
     bf = photo.lighting.black_floor
     patch_lin = (sampled_rho * comb_sh * light_rgb * exp_scale * (1.0 - bf) + bf).clamp(0.0, 1.0)
 
+    occluder = _occluder_mask(photo, limb_m, device)
+    patch_lin = (patch_lin * (1.0 - 0.16 * _occluder_contact_shadow(occluder))).clamp(0.0, 1.0)
     feather = cfg.edge_feather_px * (0.65 + 0.35 * float(h) / 1024.0)
     soft_quad = tensor_gaussian_blur(w_alpha, feather) if feather >= 0.25 else w_alpha
     person_soft = (
         tensor_gaussian_blur(person_m, max(1.3 * float(h) / 640.0, 0.7)) * person_m
     ).clamp(0.0, 1.0)
-    eff_alpha = (soft_quad * person_soft * (1.0 - limb_m)).clamp(0.0, 1.0)
+    eff_alpha = (soft_quad * person_soft * (1.0 - occluder)).clamp(0.0, 1.0)
 
     comp_lin = blend_fg_bg(img_lin, patch_lin, eff_alpha, photo.lighting, cfg, 0.85)
     comp_srgb = apply_camera_matching(
@@ -129,6 +148,7 @@ def _composite_fni_v5_item(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     img_lin = srgb_to_linear(_u4(photo.image_srgb, device))
     person_m, limb_m = _u4(photo.person_mask, device), _u4(photo.limb_mask, device)
+    occluder = _occluder_mask(photo, limb_m, device)
     h_grid = _u4(photo.homography_grid, device)
     has_surf = photo.surface_uv_grid is not None
     base_uv = _u4(photo.surface_uv_grid, device) if photo.surface_uv_grid is not None else h_grid
@@ -202,7 +222,8 @@ def _composite_fni_v5_item(
         shading_rgb=sh_rgb,
         paper_white=pw_arg,
     )
-    eff_alpha = erode_and_feather_v5_alpha(quad_m, g_mask, limb_m, cfg, has_gm)
+    eff_alpha = erode_and_feather_v5_alpha(quad_m, g_mask, occluder, cfg, has_gm)
+    output_lin = (output_lin * (1.0 - 0.16 * _occluder_contact_shadow(occluder))).clamp(0.0, 1.0)
     comp_lin = (img_lin * (1.0 - eff_alpha) + output_lin * eff_alpha).clamp(0.0, 1.0)
     match_a = eff_alpha if isinstance(ink_a, float) else eff_alpha * ink_a
     return apply_camera_matching(
