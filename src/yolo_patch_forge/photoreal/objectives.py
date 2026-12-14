@@ -288,7 +288,7 @@ def _combined_attack_weight(
     focal = focal / focal.mean().clamp_min(1e-6)
     if size_weight is None:
         return focal
-    combined = focal * size_weight
+    combined = focal * size_weight.to(device=focal.device, dtype=focal.dtype)
 
     return combined / combined.mean().clamp_min(1e-6)
 
