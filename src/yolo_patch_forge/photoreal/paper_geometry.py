@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from yolo_patch_forge.photoreal import compositor_fx as fx
 from yolo_patch_forge.photoreal import photo_analysis as pa
@@ -329,10 +330,18 @@ def luma_spatial_modulation(
 
     Real shadows, sunbeams and lamp falloff cross the scene at a scale far larger than the
     poster, so dividing the smoothed luma by its regional median transfers that field onto
-    the print instead of lighting the poster with one flat exposure.
+    the print instead of lighting the poster with one flat exposure. The blur runs on a
+    decimated copy because the field is low frequency by construction.
     """
     luma = luminance(image_lin)
-    smooth = pa.tensor_gaussian_blur(luma, max(float(sigma_px), 1.0))
+    stride = max(1, min(luma.shape[2], luma.shape[3]) // 64)
+    small = F.avg_pool2d(luma, stride) if stride > 1 else luma
+    smooth_small = pa.tensor_gaussian_blur(small, max(float(sigma_px) / stride, 0.8))
+    smooth = (
+        F.interpolate(smooth_small, size=luma.shape[2:], mode="bilinear", align_corners=False)
+        if stride > 1
+        else smooth_small
+    )
     weight = region.clamp(0.0, 1.0)
     mean = (smooth * weight).sum() / weight.sum().clamp_min(1.0)
     field = (smooth / mean.clamp_min(1e-4)).clamp(lo, hi)
@@ -345,6 +354,17 @@ def contact_ao_band(alpha: torch.Tensor, sigma_px: float) -> torch.Tensor:
     outside = pa.tensor_gaussian_blur(alpha, max(float(sigma_px), 0.5)) * (1.0 - alpha)
 
     return outside.clamp(0.0, 1.0)
+
+
+def paper_edge_rim(alpha: torch.Tensor, light_xy: tuple[float, float]) -> torch.Tensor:
+    """Sub-pixel paper thickness catching light on the edge that faces the key light."""
+    lx, ly = light_xy
+    dx, dy = int(round(lx)), int(round(ly))
+    if dx == 0 and dy == 0:
+        dx = 1
+    lit_neighbour = fx.shift_2d(alpha, dx, dy)
+
+    return (alpha * (1.0 - lit_neighbour)).clamp(0.0, 1.0)
 
 
 def _render_poster(

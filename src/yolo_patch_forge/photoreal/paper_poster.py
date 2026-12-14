@@ -20,6 +20,7 @@ from yolo_patch_forge.photoreal.paper_geometry import (
     compute_handheld_poster_quad,
     contact_ao_band,
     luma_spatial_modulation,
+    paper_edge_rim,
     wall_plane_yaw_pitch_deg,
 )
 from yolo_patch_forge.photoreal.paper_mounts import (
@@ -126,6 +127,8 @@ def composite_fni_poster_batch(
             arms = torch.maximum(arms, occluder)
         paper_alpha = (alpha * (1.0 - arms)).clamp(0.0, 1.0)
         lx, ly = photo.lighting.light_dir_xy
+        rim = paper_edge_rim(alpha, (lx, ly)) * 0.05 * exposure
+        paper = (paper + rim * light_rgb).clamp(0.0, 1.0)
         shadow_shift = (
             int(round(-lx * meta["side_px"] * 0.055)),
             int(round(max(-ly, 0.20) * meta["side_px"] * 0.055)),
@@ -263,6 +266,8 @@ def composite_fpi_poster_batch(
             else None
         )
         lx, ly = photo.lighting.light_dir_xy
+        rim = paper_edge_rim(alpha, (lx, ly)) * 0.05 * exposure
+        paper = (paper + rim * light_rgb).clamp(0.0, 1.0)
         lift_weight = (0.35 + 0.65 * (lift / max(curl_cm + bow_cm, 0.4)).clamp(0.0, 1.0)) * alpha
         shifted = fx.shift_2d(
             lift_weight,
