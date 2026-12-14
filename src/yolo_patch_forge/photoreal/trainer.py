@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,12 +14,11 @@ import torch.nn.functional as F
 
 from yolo_patch_forge.attacks.losses import Box, compute_nps_loss, compute_tv_loss
 from yolo_patch_forge.attacks.patch_io import (
-    load_patch_tensor,
     patch_to_image,
     save_patch_pngs,
     save_tiled_letter_pdf,
 )
-from yolo_patch_forge.attacks.pyramid import PatchParameterization, init_patch
+from yolo_patch_forge.attacks.pyramid import PatchParameterization
 from yolo_patch_forge.config import ForgeSettings, ParamStyle, PrinterConfig
 from yolo_patch_forge.models.yolo_adapter import YOLOEnsemble
 from yolo_patch_forge.photoreal.board_size import board_size_metadata
@@ -29,7 +27,6 @@ from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite
 from yolo_patch_forge.photoreal.config import CompositeConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
 from yolo_patch_forge.photoreal.frame_loss import forward_clean_probs
-from yolo_patch_forge.photoreal.frozen import sha256_file
 from yolo_patch_forge.photoreal.guard_weight import guard_size_weight
 from yolo_patch_forge.photoreal.objectives import (
     _fni_training_eot,
@@ -37,6 +34,13 @@ from yolo_patch_forge.photoreal.objectives import (
     compute_ink_budget_loss,
     compute_ink_coverage,
     epson_paper_white_ref,
+)
+from yolo_patch_forge.photoreal.train_init import REPO_ROOT, init_patch_provenance, initial_patch
+from yolo_patch_forge.photoreal.train_schedule import (
+    active_model_indices,
+    cosine_lr,
+    keep_refined,
+    sample_photo_indices,
 )
 from yolo_patch_forge.sim3d.epson_matte import compute_epson_gamut_loss, epson_soft_proof_srgb
 from yolo_patch_forge.sim3d.isp import apply_printer_model
@@ -68,40 +72,6 @@ class _TrainContext:
     use_amp: bool
     started: float
     history: list[dict[str, object]]
-
-
-def _cosine_lr(step: int, total: int, peak: float, warmup: int, min_ratio: float) -> float:
-    if step < warmup:
-        return peak * float(step + 1) / float(max(warmup, 1))
-    frac = float(step - warmup) / float(max(total - warmup, 1))
-    return peak * (min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * frac)))
-
-
-def _sample_photo_indices(
-    count: int,
-    batch_size: int,
-    rng: np.random.Generator,
-    photo_peak_ema: np.ndarray,
-    hard_frac: float,
-) -> list[int]:
-    n_hard = int(round(batch_size * max(min(hard_frac, 0.75), 0.0)))
-    picked = [int(i) for i in rng.integers(count, size=batch_size - n_hard)]
-    if n_hard <= 0:
-        return picked
-    weights = np.power(np.clip(photo_peak_ema, 0.0, 1.0) + 0.04, 2.5)
-    draws = rng.choice(count, size=n_hard, replace=n_hard > count, p=weights / weights.sum())
-    return picked + [int(i) for i in draws]
-
-
-def _active_model_indices(
-    step: int, n_models: int, core_count: int, aux_per_step: int
-) -> list[int]:
-    core = list(range(min(core_count, n_models)))
-    aux_pool = list(range(len(core), n_models))
-    if not aux_pool or aux_per_step <= 0 or aux_per_step >= len(aux_pool):
-        return list(range(n_models))
-    start = (step * aux_per_step) % len(aux_pool)
-    return core + [aux_pool[(start + i) % len(aux_pool)] for i in range(aux_per_step)]
 
 
 def _composite_batch(
@@ -155,7 +125,7 @@ def _forward_ensemble_step(
     model_peak_ema: np.ndarray,
 ) -> tuple[torch.Tensor, float, dict[str, float], np.ndarray]:
     frames_det = batch.frames.detach().requires_grad_(True)
-    active = _active_model_indices(
+    active = active_model_indices(
         step, len(ensemble.models), cfg.core_models_count, cfg.aux_models_per_step
     )
     weights = np.array(
@@ -277,10 +247,10 @@ def _run_stage(
     cfg = ctx.cfg
 
     for step in range(steps):
-        lr = _cosine_lr(step, steps, peak_lr, min(cfg.warmup_steps, ema_start), cfg.min_lr_ratio)
+        lr = cosine_lr(step, steps, peak_lr, min(cfg.warmup_steps, ema_start), cfg.min_lr_ratio)
         for group in optimizer.param_groups:
             group["lr"] = lr
-        indices = _sample_photo_indices(
+        indices = sample_photo_indices(
             len(ctx.train_photos), cfg.batch_size, ctx.np_rng, photo_ema, cfg.hard_photo_mining_frac
         )
         photos = [ctx.train_photos[i] for i in indices]
@@ -354,42 +324,6 @@ def _run_stage(
     return best_patch.detach().clamp(0.0, 1.0)
 
 
-def _keep_refined(keep: bool, stage1_val: float, stage2_val: float) -> bool:
-    """Whether the raw-refine patch replaces the first stage, judged on the val split."""
-    return keep or stage2_val < stage1_val
-
-
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-
-
-def _init_patch_provenance(init_patch_path: Path | None, root: Path) -> dict[str, str] | None:
-    """Path and sha256 of the image a run starts from, so a freeze can name its parent."""
-    if init_patch_path is None:
-        return None
-    resolved = init_patch_path.resolve()
-    if not resolved.is_file():
-        raise FileNotFoundError(f"--init-patch {init_patch_path} is not a file")
-    repo = root.resolve()
-    inside = resolved.is_relative_to(repo)
-    path = resolved.relative_to(repo).as_posix() if inside else resolved.as_posix()
-
-    return {"path": path, "sha256": sha256_file(resolved)}
-
-
-def _initial_patch(
-    cfg: PhotorealTrainConfig, device: torch.device, init_patch_path: Path | None
-) -> torch.Tensor:
-    if init_patch_path is not None:
-        return load_patch_tensor(init_patch_path, cfg.patch_resolution, device)
-    if cfg.init_mode == "pyramid_random":
-        return init_patch(cfg.patch_resolution, "spectral_noise", cfg.seed, device)
-
-    rng = torch.Generator().manual_seed(cfg.seed)
-    size = (1, 3, cfg.patch_resolution, cfg.patch_resolution)
-    noise = torch.randn(size, generator=rng)
-    return (cfg.init_white_level + cfg.init_noise_std * noise).clamp(0.80, 0.995).to(device)
-
-
 def train_photoreal_patch(
     cfg: PhotorealTrainConfig,
     train_photos: list[PreparedPhoto],
@@ -435,8 +369,8 @@ def train_photoreal_patch(
     )
     paper_white = epson_paper_white_ref(printer, device)
     ensemble = YOLOEnsemble(list(cfg.models), weights_dir=settings.weights_dir, device=str(device))
-    init_provenance = _init_patch_provenance(init_patch_path, _REPO_ROOT)
-    init = _initial_patch(cfg, device, init_patch_path)
+    init_provenance = init_patch_provenance(init_patch_path, REPO_ROOT)
+    init = initial_patch(cfg, device, init_patch_path)
     ctx = _TrainContext(
         cfg,
         train_photos,
@@ -472,7 +406,7 @@ def train_photoreal_patch(
             log_every,
         )
         stage2_val = _validation_score(ctx, stage2)
-        keep_stage2 = _keep_refined(cfg.keep_raw_refine, stage1_val, stage2_val)
+        keep_stage2 = keep_refined(cfg.keep_raw_refine, stage1_val, stage2_val)
         print(
             f"  [stage-select] raw_refine mean_peak={stage2_val:.3f} keep={keep_stage2}",
             flush=True,

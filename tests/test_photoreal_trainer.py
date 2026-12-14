@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from yolo_patch_forge.photoreal.config import PhotorealTrainConfig
-from yolo_patch_forge.photoreal.trainer import _init_patch_provenance, _keep_refined
+from yolo_patch_forge.photoreal.train_init import init_patch_provenance
+from yolo_patch_forge.photoreal.train_schedule import keep_refined
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "photoreal_train.py"
 
@@ -27,14 +28,14 @@ def _train_script():
 
 
 def test_refined_stage_replaces_the_first_only_when_it_scores_better() -> None:
-    assert _keep_refined(False, 0.40, 0.39)
-    assert not _keep_refined(False, 0.40, 0.40)
-    assert not _keep_refined(False, 0.40, 0.55)
+    assert keep_refined(False, 0.40, 0.39)
+    assert not keep_refined(False, 0.40, 0.40)
+    assert not keep_refined(False, 0.40, 0.55)
 
 
 def test_keep_raw_refine_flag_always_keeps_the_refined_stage() -> None:
-    assert _keep_refined(True, 0.40, 0.55)
-    assert _keep_refined(True, 0.40, 0.41)
+    assert keep_refined(True, 0.40, 0.55)
+    assert keep_refined(True, 0.40, 0.41)
 
 
 def test_keep_raw_refine_defaults_off() -> None:
@@ -70,7 +71,7 @@ def test_init_patch_provenance_records_the_repo_relative_path_and_hash(tmp_path:
     patch.parent.mkdir(parents=True)
     patch.write_bytes(b"init-patch-bytes")
 
-    provenance = _init_patch_provenance(patch, root)
+    provenance = init_patch_provenance(patch, root)
 
     assert provenance == {
         "path": "runs/photoreal/fni_hill/r12_new_s101/patch_raw.png",
@@ -85,18 +86,18 @@ def test_init_patch_provenance_keeps_an_outside_path_absolute(tmp_path: Path) ->
     patch.parent.mkdir()
     patch.write_bytes(b"init-patch-bytes")
 
-    provenance = _init_patch_provenance(patch, root)
+    provenance = init_patch_provenance(patch, root)
 
     assert provenance is not None
     assert provenance["path"] == patch.resolve().as_posix()
 
 
 def test_init_patch_provenance_is_none_without_an_init_patch(tmp_path: Path) -> None:
-    assert _init_patch_provenance(None, tmp_path) is None
+    assert init_patch_provenance(None, tmp_path) is None
 
 
 def test_init_patch_provenance_names_a_missing_init_patch(tmp_path: Path) -> None:
     missing = tmp_path / "absent.png"
 
     with pytest.raises(FileNotFoundError, match="absent.png is not a file"):
-        _init_patch_provenance(missing, tmp_path)
+        init_patch_provenance(missing, tmp_path)

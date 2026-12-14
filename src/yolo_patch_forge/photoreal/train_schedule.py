@@ -1,0 +1,50 @@
+"""Pure scheduling and sampling helpers for the photoreal trainer loop."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+
+def cosine_lr(step: int, total: int, peak: float, warmup: int, min_ratio: float) -> float:
+    """Warm up linearly, then decay the learning rate on a cosine to `min_ratio * peak`."""
+    if step < warmup:
+        return peak * float(step + 1) / float(max(warmup, 1))
+    frac = float(step - warmup) / float(max(total - warmup, 1))
+
+    return peak * (min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * frac)))
+
+
+def sample_photo_indices(
+    count: int,
+    batch_size: int,
+    rng: np.random.Generator,
+    photo_peak_ema: np.ndarray,
+    hard_frac: float,
+) -> list[int]:
+    """Draw a batch of photo indices, weighting the tail toward previously hard photos."""
+    n_hard = int(round(batch_size * max(min(hard_frac, 0.75), 0.0)))
+    picked = [int(i) for i in rng.integers(count, size=batch_size - n_hard)]
+    if n_hard <= 0:
+        return picked
+    weights = np.power(np.clip(photo_peak_ema, 0.0, 1.0) + 0.04, 2.5)
+    draws = rng.choice(count, size=n_hard, replace=n_hard > count, p=weights / weights.sum())
+
+    return picked + [int(i) for i in draws]
+
+
+def active_model_indices(step: int, n_models: int, core_count: int, aux_per_step: int) -> list[int]:
+    """Rotate the auxiliary detectors through each step while the core models stay active."""
+    core = list(range(min(core_count, n_models)))
+    aux_pool = list(range(len(core), n_models))
+    if not aux_pool or aux_per_step <= 0 or aux_per_step >= len(aux_pool):
+        return list(range(n_models))
+    start = (step * aux_per_step) % len(aux_pool)
+
+    return core + [aux_pool[(start + i) % len(aux_pool)] for i in range(aux_per_step)]
+
+
+def keep_refined(keep: bool, stage1_val: float, stage2_val: float) -> bool:
+    """Whether the raw-refine patch replaces the first stage, judged on the val split."""
+    return keep or stage2_val < stage1_val
