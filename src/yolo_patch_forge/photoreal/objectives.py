@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
 import torch
@@ -18,7 +19,9 @@ from yolo_patch_forge.photoreal.config import (
     PhotorealTrainConfig,
 )
 from yolo_patch_forge.photoreal.frame_loss import compute_clean_relative_new_loss
+from yolo_patch_forge.photoreal.guard_weight import weighted_mean
 from yolo_patch_forge.photoreal.photo_analysis import bbox_iou_xyxy
+from yolo_patch_forge.photoreal.train_transforms import inverse_size_weights
 from yolo_patch_forge.sim3d.isp import apply_printer_model
 
 
@@ -111,6 +114,7 @@ def compute_pre_nms_vanishing_fni_loss(
     iou_thresh: float = 0.10,
     hinge_thresh: float = 0.10,
     topk: int = 64,
+    sample_weight: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Suppress every pre-NMS person candidate overlapping the target at all FPN scales."""
     overlap = _gt_matched_anchor_mask(boxes, target_boxes, iou_thresh) | _fni_target_anchor_mask(
@@ -131,9 +135,9 @@ def compute_pre_nms_vanishing_fni_loss(
         + 1.5 * excess_topk.mean(dim=1)
         + 0.45 * bce
         + 2.0 * excess_all.pow(2).sum(dim=1) / active_count
-    ).mean()
+    )
 
-    return loss, p_max.detach()
+    return weighted_mean(loss, sample_weight), p_max.detach()
 
 
 def compute_vanishing_fni_loss(
@@ -144,6 +148,7 @@ def compute_vanishing_fni_loss(
     *,
     hinge_thresh: float = 0.20,
     topk: int = 8,
+    sample_weight: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Suppress the strongest target-person detections with a confidence hinge."""
     inside = _fni_target_anchor_mask(boxes, target_boxes)
@@ -153,9 +158,47 @@ def compute_vanishing_fni_loss(
     excess_max = F.relu(p_max - hinge_thresh)
     excess_topk = F.relu(top_p - hinge_thresh)
     bce = -torch.log((1.0 - p_max.clamp_max(0.999)).clamp_min(1e-4))
-    loss = (
-        2.0 * excess_max + 4.0 * excess_max.pow(2) + excess_topk.mean(dim=1) + 0.35 * bce
-    ).mean()
+    loss = 2.0 * excess_max + 4.0 * excess_max.pow(2) + excess_topk.mean(dim=1) + 0.35 * bce
+
+    return weighted_mean(loss, sample_weight), p_max.detach()
+
+
+def logit_softplus_margin(probs: torch.Tensor, hinge_thresh: float) -> torch.Tensor:
+    """Softplus hinge on the detector logit, with a bounded linear gradient at high `p`.
+
+    The plain `relu(p - hinge)` has derivative one in probability, which through the sigmoid is
+    `p * (1 - p) ~ 0.06` at `p = 0.92`: hard or small-patch examples barely move while easy ones
+    dominate. Differentiating in logit space keeps the gradient near one up to `p = 0.95` and
+    still smooth (never flat) below the threshold.
+    """
+    if not 0.0 < hinge_thresh < 1.0:
+        raise ValueError(f"hinge_thresh must lie in (0, 1), got {hinge_thresh}")
+    logits = torch.logit(probs.clamp(1e-5, 1.0 - 1e-5))
+    logit_thresh = math.log(hinge_thresh / (1.0 - hinge_thresh))
+
+    return F.softplus(logits - logit_thresh)
+
+
+def compute_logit_margin_fni_loss(
+    class_probs: torch.Tensor,
+    boxes: torch.Tensor,
+    target_boxes: list[Box],
+    target_class_id: int = 0,
+    *,
+    iou_thresh: float = 0.10,
+    hinge_thresh: float = 0.10,
+    topk: int = 64,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Logit-space vanishing loss: softplus margin on the max and top-k target-person anchors."""
+    overlap = _gt_matched_anchor_mask(boxes, target_boxes, iou_thresh) | _fni_target_anchor_mask(
+        boxes, target_boxes
+    )
+    p_cand = class_probs[:, :, target_class_id].masked_fill(~overlap, 0.0)
+    p_max = p_cand.max(dim=1).values
+    top_p = p_cand.topk(min(topk, p_cand.shape[1]), dim=1).values
+    excess_max = logit_softplus_margin(p_max, hinge_thresh)
+    excess_topk = logit_softplus_margin(top_p, hinge_thresh)
+    loss = (2.5 * excess_max + 1.5 * excess_topk.mean(dim=1)).mean()
 
     return loss, p_max.detach()
 
@@ -228,6 +271,31 @@ def _person_term_matched_mask(
     return _fni_target_anchor_mask(boxes, target_boxes)
 
 
+def _attack_size_weight(
+    cfg: PhotorealTrainConfig,
+    masks: torch.Tensor,
+    board_side_cm: torch.Tensor | None,
+) -> torch.Tensor | None:
+    """Per-sample inverse-size attack weight, or None when the knob is off.
+
+    FNI prices each printed poster by `board_side_cm`, referenced to the largest sampled board
+    side. FPI has no printed side in the composite, so it uses the poster mask's square root
+    area as a pixel-size proxy, which also tracks the far-distance zoom-out: a shrunk poster
+    carries less mask area and earns more gradient. Only armed once `fpi_size_range_cm` is set,
+    matching the size EoT that makes the proxy meaningful.
+    """
+    if cfg.attack_size_power <= 0.0:
+        return None
+    if cfg.objective == "fpi":
+        if cfg.fpi_size_range_cm is None:
+            return None
+        area = masks.detach().sum(dim=(1, 2, 3)).clamp_min(1.0)
+        return inverse_size_weights(area.sqrt(), cfg.attack_size_power)
+    reference = cfg.board_side_cm_range[1] if cfg.board_side_cm_range is not None else None
+
+    return inverse_size_weights(board_side_cm, cfg.attack_size_power, reference)
+
+
 def _objective_terms(
     probs: torch.Tensor,
     boxes: torch.Tensor,
@@ -236,6 +304,7 @@ def _objective_terms(
     cfg: PhotorealTrainConfig,
     clean_probs: torch.Tensor | None = None,
     guard_weight: torch.Tensor | None = None,
+    board_side_cm: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Weighted FNI/FPI objective and its per-image failure score.
 
@@ -243,8 +312,10 @@ def _objective_terms(
     consumed by the clean-relative novelty term (`lambda_new > 0`); validation passes it as None
     because it reads the failure score, not the loss. `guard_weight` prices the two guard terms
     (board cross-class and whole-frame novelty) per sample by printed board size; unset leaves both
-    terms and the attack term exactly as they were.
+    terms and the attack term exactly as they were. `board_side_cm` feeds only the inverse-size
+    attack weight (`attack_size_power > 0`); unset leaves the attack term unweighted.
     """
+    attack_weight = _attack_size_weight(cfg, masks, board_side_cm)
     if cfg.objective == "fpi":
         loss = gobj.compute_region_fpi_loss(
             probs,
@@ -253,6 +324,8 @@ def _objective_terms(
             cfg.target_class_id,
             topk=cfg.fpi_topk,
             class_margin=cfg.fpi_class_margin,
+            spatial_seed_bias=cfg.fpi_spatial_seed_bias,
+            sample_weight=attack_weight,
         )
         return loss, gobj.fpi_failure_scores(probs, boxes, masks, cfg.target_class_id)
 
@@ -267,6 +340,7 @@ def _objective_terms(
             iou_thresh=cfg.fni_pre_nms_iou_thresh,
             hinge_thresh=cfg.fni_vanish_hinge_thresh,
             topk=cfg.fni_vanish_topk,
+            sample_weight=attack_weight,
         )
     elif cfg.fni_use_vanish_loss:
         loss, failure = compute_vanishing_fni_loss(
@@ -276,6 +350,7 @@ def _objective_terms(
             cfg.target_class_id,
             hinge_thresh=cfg.fni_vanish_hinge_thresh,
             topk=cfg.fni_vanish_topk,
+            sample_weight=attack_weight,
         )
     else:
         inside = _fni_target_anchor_mask(boxes, target_boxes)
@@ -295,8 +370,21 @@ def _objective_terms(
             fni_margin=cfg.fni_margin,
             decoy_class_id=cfg.decoy_class_id,
             decoy_weight=cfg.decoy_weight,
+            sample_weight=attack_weight,
         )
         failure = gobj.fni_failure_scores(focused, cfg.target_class_id)
+
+    if cfg.fni_logit_loss_weight > 0.0:
+        logit_loss, _ = compute_logit_margin_fni_loss(
+            probs,
+            boxes,
+            target_boxes,
+            cfg.target_class_id,
+            iou_thresh=cfg.fni_pre_nms_iou_thresh,
+            hinge_thresh=cfg.fni_vanish_hinge_thresh,
+            topk=cfg.fni_vanish_topk,
+        )
+        loss = loss + cfg.fni_logit_loss_weight * logit_loss
 
     if cfg.lambda_xcls > 0.0:
         person_matched = (

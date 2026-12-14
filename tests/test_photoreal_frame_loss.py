@@ -7,8 +7,10 @@ import torch
 
 from yolo_patch_forge.photoreal.config import PhotorealTrainConfig
 from yolo_patch_forge.photoreal.frame_loss import (
+    CleanProbsCache,
     clean_relative_rise,
     compute_clean_relative_new_loss,
+    forward_clean_probs,
 )
 from yolo_patch_forge.photoreal.objectives import (
     _objective_terms,
@@ -21,6 +23,24 @@ MARGIN = 0.15
 PERSON_BOX = (90.0, 90.0, 210.0, 310.0)
 INSIDE_CENTER = (150.0, 200.0)
 OUTSIDE_CENTER = (450.0, 500.0)
+ANCHORS = 5
+CLASSES = 80
+
+
+class _CountingDetector:
+    """Deterministic stand-in for `DifferentiableYOLO` that counts forward passes."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def forward_raw(self, images: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        self.calls += 1
+        batch = images.shape[0]
+        base = images.mean(dim=(1, 2, 3)).view(batch, 1, 1)
+        ramp = torch.linspace(0.05, 0.95, ANCHORS).view(1, ANCHORS, 1)
+        probs = (base * ramp).expand(batch, ANCHORS, CLASSES).contiguous()
+
+        return torch.zeros((batch, ANCHORS, 4)), probs
 
 
 def _mask() -> torch.Tensor:
@@ -136,3 +156,87 @@ def test_lambda_new_and_new_margin_are_recorded_in_the_train_config() -> None:
 
     assert recorded["lambda_new"] == 1.0
     assert recorded["new_margin"] == 0.15
+
+
+def _clean_frames(batch: int = 3) -> torch.Tensor:
+    return torch.rand((batch, 3, 64, 64), generator=torch.Generator().manual_seed(0))
+
+
+def test_clean_probs_cache_matches_the_uncached_pass_and_reuses_rows() -> None:
+    frames = _clean_frames()
+    patched = torch.zeros((frames.shape[0], ANCHORS, CLASSES))
+    detector = _CountingDetector()
+    expected = forward_clean_probs(detector, frames, patched, use_amp=False, enabled=True)
+    calls = detector.calls
+    cache = CleanProbsCache(store_dtype=torch.float32)
+
+    cached = cache.probs(detector, 0, frames, (7, 8, 9), (False, True, False), use_amp=False)
+    reused = cache.probs(detector, 0, frames, (7, 8, 9), (False, True, False), use_amp=False)
+
+    assert expected is not None
+    assert torch.equal(cached, expected)
+    assert torch.equal(reused, expected)
+    assert detector.calls == calls + 1
+    assert (cache.hits, cache.misses) == (3, 3)
+
+
+def test_clean_probs_cache_only_forwards_the_missing_rows() -> None:
+    frames = _clean_frames()
+    detector = _CountingDetector()
+    cache = CleanProbsCache(store_dtype=torch.float32)
+    cache.probs(detector, 0, frames, (7, 8, 9), (False, False, False), use_amp=False)
+    calls = detector.calls
+
+    extended = cache.probs(detector, 0, frames, (8, 9, 10), (False, False, False), use_amp=False)
+
+    assert detector.calls == calls + 1
+    assert extended.shape == (frames.shape[0], ANCHORS, CLASSES)
+    assert (cache.hits, cache.misses) == (2, 4)
+
+
+def test_clean_probs_cache_keys_on_model_and_flip() -> None:
+    frames = _clean_frames(1)
+    detector = _CountingDetector()
+    cache = CleanProbsCache(store_dtype=torch.float32)
+
+    cache.probs(detector, 0, frames, (11,), (False,), use_amp=False)
+    cache.probs(detector, 1, frames, (11,), (False,), use_amp=False)
+    cache.probs(detector, 0, frames, (11,), (True,), use_amp=False)
+
+    assert detector.calls == 3
+    assert len(cache) == 3
+
+
+def test_clean_probs_cache_default_half_precision_stays_close() -> None:
+    frames = _clean_frames()
+    patched = torch.zeros((frames.shape[0], ANCHORS, CLASSES))
+    detector = _CountingDetector()
+    expected = forward_clean_probs(detector, frames, patched, use_amp=False, enabled=True)
+    cache = CleanProbsCache()
+
+    cached = cache.probs(detector, 0, frames, (1, 2, 3), (False, False, False), use_amp=False)
+
+    assert expected is not None
+    assert torch.allclose(cached, expected, atol=1e-3)
+    assert torch.equal(
+        cache.probs(detector, 0, frames, (1, 2, 3), (False, False, False), use_amp=False), cached
+    )
+
+
+def test_clean_probs_cache_evicts_oldest_rows_past_its_cap() -> None:
+    frames = _clean_frames(2)
+    detector = _CountingDetector()
+    cache = CleanProbsCache(max_entries=1)
+
+    cache.probs(detector, 0, frames[:1], (1,), (False,), use_amp=False)
+    cache.probs(detector, 0, frames[1:2], (2,), (False,), use_amp=False)
+
+    assert len(cache) == 1
+
+
+def test_clean_probs_cache_rejects_misaligned_ids() -> None:
+    cache = CleanProbsCache()
+    detector = _CountingDetector()
+
+    with pytest.raises(ValueError, match="align 1:1"):
+        cache.probs(detector, 0, _clean_frames(2), (1,), (False, False), use_amp=False)

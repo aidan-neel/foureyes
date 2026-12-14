@@ -35,6 +35,13 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rebuild-splits", action="store_true")
     parser.add_argument("--name", type=str, default=None)
     parser.add_argument("--models", nargs="+", default=list(DEFAULT_TRAIN_MODELS))
+    parser.add_argument(
+        "--aux-models",
+        nargs="+",
+        default=None,
+        help="extra transfer detectors appended after --models; set --core-models to the core "
+        "count so the rest rotate in as auxiliaries",
+    )
     parser.add_argument("--weights-dir", type=Path, default=None)
     parser.add_argument("--device", type=str, default=None)
 
@@ -148,6 +155,56 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--worst-model-weight", type=float, default=0.35)
     parser.add_argument("--core-models", type=int, default=2)
     parser.add_argument("--aux-models-per-step", type=int, default=2)
+    parser.add_argument(
+        "--normalize-model-grads",
+        action="store_true",
+        help="normalise each active detector's frame gradient to unit norm before combining, so "
+        "no single model's gradient magnitude drowns the others",
+    )
+    parser.add_argument(
+        "--fni-logit-loss-weight",
+        type=float,
+        default=0.0,
+        help="weight of the logit-space softplus margin term; keeps a strong gradient on hard "
+        "small-patch person anchors; 0 leaves the loss unchanged",
+    )
+    parser.add_argument(
+        "--attack-size-power",
+        type=float,
+        default=0.0,
+        help="power p of the per-sample inverse-size attack weight (ref / size)^p, mean 1 over "
+        "the batch; 0 leaves the attack loss unchanged",
+    )
+    parser.add_argument(
+        "--distance-zoom-min",
+        type=float,
+        default=1.0,
+        help="smallest far-distance zoom-out scale; 1.0 disables the zoom EoT",
+    )
+    parser.add_argument(
+        "--distance-zoom-prob",
+        type=float,
+        default=0.5,
+        help="probability that a training batch is zoomed out into the far-distance regime",
+    )
+    parser.add_argument(
+        "--pyramid-include-8px",
+        action="store_true",
+        help="add an 8x8 ultra-low-frequency octave to the pyramid for small/far runs",
+    )
+    parser.add_argument(
+        "--fpi-spatial-seed-bias",
+        type=float,
+        default=0.0,
+        help="adds a bias to the detached target probability when ranking on-patch FPI anchors "
+        "plus a bounded logit cold-start term, so small or far posters lift from the first step",
+    )
+    parser.add_argument(
+        "--clean-cache",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="reuse the per-(model, image, flip) clean detector pass across steps",
+    )
 
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--split-seed", type=int, default=202612)
@@ -167,6 +224,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-bf16", action="store_true")
     parser.add_argument("--log-every", type=int, default=100)
     return parser
+
+
+def _training_models(args: argparse.Namespace) -> tuple[str, ...]:
+    """Core `--models` plus optional `--aux-models`, validated against the held-out detector."""
+    return tuple([*args.models, *(args.aux_models or ())])
 
 
 def _prepare_photos(args: argparse.Namespace) -> tuple[list[PreparedPhoto], list[PreparedPhoto]]:
@@ -274,7 +336,7 @@ def main() -> int:
         physical_width_cm=width_cm,
         physical_height_cm=height_cm,
         board_side_cm_range=board_side_range,
-        models=tuple(args.models),
+        models=_training_models(args),
         core_models_count=args.core_models,
         aux_models_per_step=args.aux_models_per_step,
         target_class_id=args.target_class_id,
@@ -326,6 +388,14 @@ def main() -> int:
         hard_photo_mining_frac=args.hard_photo_mining_frac,
         aux_loss_boost=args.aux_loss_boost,
         worst_model_weight=args.worst_model_weight,
+        normalize_model_grads=args.normalize_model_grads,
+        fni_logit_loss_weight=args.fni_logit_loss_weight,
+        attack_size_power=args.attack_size_power,
+        distance_zoom_min=args.distance_zoom_min,
+        distance_zoom_prob=args.distance_zoom_prob,
+        pyramid_include_8px=args.pyramid_include_8px,
+        fpi_spatial_seed_bias=args.fpi_spatial_seed_bias,
+        clean_cache_enabled=args.clean_cache,
         use_bf16=not args.no_bf16,
         seed=args.seed,
         composite=composite,

@@ -2,13 +2,32 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+
 import torch
 import torch.nn.functional as F
 
 from yolo_patch_forge.models.yolo_adapter import DifferentiableYOLO
 from yolo_patch_forge.photoreal.guard_weight import weighted_mean
 
-_CLEAN_CHUNK = 4
+_CLEAN_CHUNK = 16
+
+
+def _clean_forward_chunks(
+    model: DifferentiableYOLO,
+    frames: torch.Tensor,
+    *,
+    use_amp: bool,
+    chunk: int,
+) -> torch.Tensor:
+    """Class probabilities over `frames` in inference-only bf16, batched by `chunk`."""
+    chunks: list[torch.Tensor] = []
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+        for start in range(0, frames.shape[0], max(chunk, 1)):
+            _, part = model.forward_raw(frames[start : start + chunk])
+            chunks.append(part)
+
+    return torch.cat(chunks, dim=0)
 
 
 def forward_clean_probs(
@@ -18,16 +37,12 @@ def forward_clean_probs(
     *,
     use_amp: bool,
     enabled: bool,
+    chunk: int = _CLEAN_CHUNK,
 ) -> torch.Tensor | None:
     """Detector class probabilities on the unpatched frame, with no graph and aligned anchors."""
     if not enabled or clean_frames is None:
         return None
-    chunks: list[torch.Tensor] = []
-    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
-        for start in range(0, clean_frames.shape[0], _CLEAN_CHUNK):
-            _, chunk = model.forward_raw(clean_frames[start : start + _CLEAN_CHUNK])
-            chunks.append(chunk)
-    probs = torch.cat(chunks, dim=0)
+    probs = _clean_forward_chunks(model, clean_frames, use_amp=use_amp, chunk=chunk)
     if probs.shape != patched_probs.shape:
         raise ValueError(
             "clean and patched detector passes must share anchors 1:1, got "
@@ -35,6 +50,93 @@ def forward_clean_probs(
         )
 
     return probs.float()
+
+
+class CleanProbsCache:
+    """Per-`(model, image, flip)` clean detector probabilities kept in CPU half precision.
+
+    Clean frames never change during a run, so the detector pass over them is constant. Each
+    pass is stored once and copied back per step; a hit costs a small device transfer instead
+    of a full YOLO forward. The key carries the horizontal flip because a mirrored clean frame
+    is a different detector input. A spatial zoom-out changes the clean frame's geometry, so
+    the caller falls back to `forward_clean_probs` on the zoomed frames (see `zoomed`).
+    """
+
+    def __init__(
+        self,
+        max_entries: int | None = None,
+        store_dtype: torch.dtype = torch.float16,
+    ) -> None:
+        if max_entries is not None and max_entries < 1:
+            raise ValueError(f"max_entries must be at least 1, got {max_entries}")
+        self.max_entries = max_entries
+        self.store_dtype = store_dtype
+        self._store: OrderedDict[tuple[int, int, bool], torch.Tensor] = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+
+    def __len__(self) -> int:
+        return len(self._store)
+
+    def clear(self) -> None:
+        """Drop every stored pass, e.g. when the clean photo set changes."""
+        self._store.clear()
+
+    def _remember(self, key: tuple[int, int, bool], probs: torch.Tensor) -> torch.Tensor:
+        stored = probs.detach().to(device="cpu", dtype=self.store_dtype)
+        self._store[key] = stored
+        if self.max_entries is not None:
+            while len(self._store) > self.max_entries:
+                self._store.popitem(last=False)
+
+        return stored
+
+    def probs(
+        self,
+        model: DifferentiableYOLO,
+        model_idx: int,
+        clean_frames: torch.Tensor,
+        image_ids: tuple[int, ...],
+        flips: tuple[bool, ...],
+        *,
+        use_amp: bool,
+        chunk: int = _CLEAN_CHUNK,
+    ) -> torch.Tensor:
+        """Clean probabilities for `clean_frames`, computing only the rows not yet cached."""
+        if len(image_ids) != clean_frames.shape[0] or len(flips) != len(image_ids):
+            raise ValueError(
+                "clean frames, image ids, and flips must align 1:1, got "
+                f"{clean_frames.shape[0]}, {len(image_ids)}, {len(flips)}"
+            )
+        device = clean_frames.device
+        rows: list[torch.Tensor | None] = [None] * len(image_ids)
+        missing: list[int] = []
+        for position, (image_id, flip) in enumerate(zip(image_ids, flips, strict=True)):
+            cached = self._store.get((model_idx, int(image_id), bool(flip)))
+            if cached is None:
+                missing.append(position)
+            else:
+                rows[position] = cached
+                self.hits += 1
+        if missing:
+            computed = _clean_forward_chunks(
+                model, clean_frames[missing], use_amp=use_amp, chunk=chunk
+            ).float()
+            for offset, position in enumerate(missing):
+                key = (model_idx, int(image_ids[position]), bool(flips[position]))
+                rows[position] = self._remember(key, computed[offset])
+                self.misses += 1
+
+        if any(row is None for row in rows):
+            raise RuntimeError("clean probability cache left a row uncomputed")
+
+        return torch.stack(
+            [
+                row.to(device=device, dtype=torch.float32, non_blocking=True)
+                for row in rows
+                if row is not None
+            ]
+        )
 
 
 def clean_relative_rise(

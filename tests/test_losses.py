@@ -23,7 +23,15 @@ from yolo_patch_forge.attacks import (
     load_patch_tensor,
     save_patch_pngs,
 )
+from yolo_patch_forge.attacks.gbuffer_objectives import (
+    compute_region_fpi_loss,
+    rank_on_patch_anchors,
+)
 from yolo_patch_forge.config import InitMode, PrinterConfig, SimBackend
+from yolo_patch_forge.photoreal.config import PhotorealTrainConfig
+from yolo_patch_forge.photoreal.guard_weight import weighted_mean
+from yolo_patch_forge.photoreal.objectives import _objective_terms
+from yolo_patch_forge.photoreal.train_transforms import inverse_size_weights
 
 TARGET_BOX = (100.0, 100.0, 300.0, 300.0)
 
@@ -275,3 +283,95 @@ def test_build_preset_config_applies_overrides_and_rejects_unknown_name() -> Non
     assert cfg.sim3d.material.curvature_radius_m == 1.6
     with pytest.raises(ValueError, match="person_fni"):
         build_preset_config("dog_fni")
+
+
+FPI_TARGET = 0
+FPI_INSIDE = (150.0, 200.0)
+FPI_OUTSIDE = (450.0, 500.0)
+
+
+def _fpi_probs(batch: int, anchors: int, classes: int = 80) -> torch.Tensor:
+    return torch.zeros((batch, anchors, classes))
+
+
+def _fpi_boxes(*centers: tuple[float, float], batch: int = 1, half: float = 20.0) -> torch.Tensor:
+    row = torch.tensor([(cx - half, cy - half, cx + half, cy + half) for cx, cy in centers])
+
+    return row.unsqueeze(0).repeat(batch, 1, 1)
+
+
+def _fpi_mask(batch: int = 1, size: int = 640) -> torch.Tensor:
+    mask = torch.zeros((batch, 1, size, size))
+    mask[..., 100:300, 100:200] = 1.0
+
+    return mask
+
+
+def test_spatial_seed_bias_ranks_the_squarely_on_patch_anchor_first() -> None:
+    target = torch.tensor([[0.90, 1e-4]])
+    weights = torch.tensor([[0.05, 1.0]])
+
+    assert rank_on_patch_anchors(target, weights, 1, 0.0).item() == 0
+    assert rank_on_patch_anchors(target, weights, 1, 0.5).item() == 1
+
+
+def test_spatial_seed_bias_lifts_a_tiny_far_poster_from_the_first_step() -> None:
+    probs = _fpi_probs(1, 2).requires_grad_(True)
+    with torch.no_grad():
+        probs[0, :, FPI_TARGET] = 1e-4
+    boxes = _fpi_boxes(FPI_INSIDE, FPI_OUTSIDE)
+
+    loss = compute_region_fpi_loss(
+        probs, boxes, _fpi_mask(), FPI_TARGET, topk=1, spatial_seed_bias=0.5
+    )
+    loss.backward()
+
+    assert probs.grad is not None
+    assert probs.grad[0, 0, FPI_TARGET].item() < 0.0
+    assert probs.grad[0, 1, FPI_TARGET].item() == 0.0
+
+
+def test_spatial_seed_bias_defaults_off_and_leaves_the_fpi_loss_unchanged() -> None:
+    probs = _fpi_probs(1, 2)
+    probs[0, 0, FPI_TARGET] = 0.05
+    probs[0, 1, FPI_TARGET] = 0.01
+    boxes = _fpi_boxes(FPI_INSIDE, FPI_OUTSIDE)
+    before = compute_region_fpi_loss(probs, boxes, _fpi_mask(), FPI_TARGET)
+
+    after = compute_region_fpi_loss(probs, boxes, _fpi_mask(), FPI_TARGET, spatial_seed_bias=0.0)
+
+    assert PhotorealTrainConfig(name="default").fpi_spatial_seed_bias == 0.0
+    assert after.item() == before.item()
+
+
+def test_attack_size_power_weights_fpi_by_its_mask_area() -> None:
+    masks = torch.zeros((2, 1, 640, 640))
+    masks[0, :, 100:140, 100:140] = 1.0
+    masks[1, :, 100:180, 100:180] = 1.0
+    boxes = _fpi_boxes((120.0, 120.0), (140.0, 140.0), batch=2)
+    probs = _fpi_probs(2, 2)
+    probs[0, 0, FPI_TARGET] = 0.05
+    probs[1, 0, FPI_TARGET] = 0.05
+    cfg = PhotorealTrainConfig(
+        name="fpi-size", objective="fpi", fpi_size_range_cm=(30.0, 100.0), attack_size_power=1.0
+    )
+    per_image = torch.tensor(
+        [
+            compute_region_fpi_loss(
+                probs[i : i + 1],
+                boxes[i : i + 1],
+                masks[i : i + 1],
+                FPI_TARGET,
+                topk=cfg.fpi_topk,
+                class_margin=cfg.fpi_class_margin,
+            ).item()
+            for i in range(2)
+        ]
+    )
+    weight = inverse_size_weights(masks.sum(dim=(1, 2, 3)).sqrt(), 1.0)
+
+    loss, _ = _objective_terms(probs, boxes, masks, None, cfg)
+
+    assert weight is not None
+    assert weight[0].item() > weight[1].item()
+    assert loss.item() == pytest.approx(weighted_mean(per_image, weight).item(), rel=1e-5)

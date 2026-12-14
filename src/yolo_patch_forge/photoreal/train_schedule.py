@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import torch
 
 
 def cosine_lr(step: int, total: int, peak: float, warmup: int, min_ratio: float) -> float:
@@ -43,6 +44,27 @@ def active_model_indices(step: int, n_models: int, core_count: int, aux_per_step
     start = (step * aux_per_step) % len(aux_pool)
 
     return core + [aux_pool[(start + i) % len(aux_pool)] for i in range(aux_per_step)]
+
+
+def combine_model_grads(grads: list[torch.Tensor], weights: list[float]) -> torch.Tensor:
+    """Sum model gradients after normalising each to unit norm, then to the mean norm.
+
+    A detector with a large raw gradient (e.g. `yolov8s` on textured frames) otherwise drowns the
+    smaller model's direction in the shared frame gradient. Dividing each by its L2 norm and
+    rescaling by the batch's mean norm keeps every active model's direction weighted by its model
+    weight instead of by its gradient magnitude.
+    """
+    if not grads:
+        raise ValueError("combine_model_grads needs at least one gradient")
+    if len(grads) != len(weights):
+        raise ValueError(f"expected one weight per gradient, got {len(grads)} and {len(weights)}")
+    norms = torch.stack([grad.norm() for grad in grads]).clamp_min(1e-8)
+    scale = norms.mean()
+    total = torch.zeros_like(grads[0])
+    for grad, weight, norm in zip(grads, weights, norms, strict=True):
+        total = total + (grad / norm) * scale * weight
+
+    return total
 
 
 def keep_refined(keep: bool, stage1_val: float, stage2_val: float) -> bool:

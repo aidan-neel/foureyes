@@ -12,14 +12,24 @@ from yolo_patch_forge.eval.conditions import apparent_scale, shrink_scene
 
 TRAIN_RANGE = (0.02, 0.98)
 PYRAMID_COARSE_SIZES = (16, 32, 64, 128)
+PYRAMID_COARSE_SIZES_WITH_8PX = (8, *PYRAMID_COARSE_SIZES)
 
 _INIT_RANGE = (0.05, 0.95)
 _SPECTRAL_OCTAVES = ((4, 1.0), (8, 0.7), (16, 0.45), (32, 0.25))
 _COLOR_BLOCK_CELLS = 8
-_COARSE_WEIGHTS = (1.0, 0.8, 0.6, 0.45)
+_COARSE_WEIGHT_BY_SIZE = {8: 1.2, 16: 1.0, 32: 0.8, 64: 0.6, 128: 0.45}
 _FINE_WEIGHT = 0.3
 _LOGIT_EPS = 1e-4
 _CURRICULUM_RAMP_FRAC = 0.45
+
+
+def patch_coarse_sizes(include_8px: bool) -> tuple[int, ...] | None:
+    """Pyramid octave sizes for a run: the default four, or those plus an 8x8 octave.
+
+    The 8x8 octave carries ultra-low-frequency structure that survives downsampling to the
+    16-32 px a poster occupies at far distances. `None` keeps `PatchParameterization`'s default.
+    """
+    return PYRAMID_COARSE_SIZES_WITH_8PX if include_8px else None
 
 
 def init_patch(
@@ -73,10 +83,17 @@ class PatchParameterization(nn.Module):
 
     `raw` optimizes pixels directly. `pyramid` optimizes logits at sizes 16, 32, 64, 128 and R,
     summed with octave weights after bicubic upsampling, so coarse structure moves faster than
-    pixel noise. The pyramid is initialized so `render()` reproduces `init` exactly.
+    pixel noise. `coarse_sizes` narrows or extends that octave ladder (for example
+    `(8, 16, 32, 64, 128)` for far-distance runs); `None` keeps the default. The pyramid is
+    initialized so `render()` reproduces `init` exactly.
     """
 
-    def __init__(self, init: torch.Tensor, param_style: ParamStyle = "raw") -> None:
+    def __init__(
+        self,
+        init: torch.Tensor,
+        param_style: ParamStyle = "raw",
+        coarse_sizes: tuple[int, ...] | None = None,
+    ) -> None:
         super().__init__()
         self.param_style: ParamStyle = param_style
         self.resolution = init.shape[-1]
@@ -88,8 +105,12 @@ class PatchParameterization(nn.Module):
             self.raw = nn.Parameter(init.detach().clone().clamp(*TRAIN_RANGE))
             return
 
-        coarse = [size for size in PYRAMID_COARSE_SIZES if size < self.resolution]
-        self.weights = (*_COARSE_WEIGHTS[: len(coarse)], _FINE_WEIGHT)
+        candidates = PYRAMID_COARSE_SIZES if coarse_sizes is None else coarse_sizes
+        coarse = sorted({size for size in candidates if size < self.resolution})
+        self.weights = (
+            *[_COARSE_WEIGHT_BY_SIZE.get(size, _FINE_WEIGHT) for size in coarse],
+            _FINE_WEIGHT,
+        )
         residual = _to_logit(init.detach())
         for size, weight in zip(coarse, self.weights, strict=False):
             level = F.interpolate(residual, size=(size, size), mode="area") / weight

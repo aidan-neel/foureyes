@@ -11,11 +11,15 @@ from yolo_patch_forge.photoreal.board_loss import (
     compute_board_cross_class_loss,
 )
 from yolo_patch_forge.photoreal.config import PhotorealTrainConfig
+from yolo_patch_forge.photoreal.guard_weight import weighted_mean
 from yolo_patch_forge.photoreal.objectives import (
     _objective_terms,
     _person_term_matched_mask,
+    compute_logit_margin_fni_loss,
     compute_pre_nms_vanishing_fni_loss,
+    logit_softplus_margin,
 )
+from yolo_patch_forge.photoreal.train_transforms import inverse_size_weights
 
 TARGET = 0
 MARGIN = 0.05
@@ -399,3 +403,68 @@ def test_xcls_person_exempt_iou_is_recorded_in_the_train_config() -> None:
 
     assert recorded["xcls_person_exempt_iou"] == 0.30
     assert default["xcls_person_exempt_iou"] is None
+
+
+SMALL_SIDE_CM, LARGE_SIDE_CM = 60.96, 101.6
+
+
+def test_logit_softplus_margin_keeps_a_strong_gradient_at_high_confidence() -> None:
+    logit_p = torch.tensor([0.92], requires_grad=True)
+    hinge_p = torch.tensor([0.92], requires_grad=True)
+
+    logit_softplus_margin(logit_p, 0.10).sum().backward()
+    torch.nn.functional.relu(hinge_p - 0.10).sum().backward()
+
+    assert logit_p.grad is not None
+    assert hinge_p.grad is not None
+    assert logit_p.grad.item() > 8.0 * hinge_p.grad.item()
+
+
+def test_fni_logit_loss_weight_defaults_off_and_adds_the_logit_term() -> None:
+    probs = _probs(1, 2)
+    probs[0, 0, TARGET] = 0.92
+    boxes = _boxes(INSIDE_CENTER, OUTSIDE_CENTER)
+    target = [PERSON_BOX]
+    base, _ = compute_pre_nms_vanishing_fni_loss(probs, boxes, target, TARGET)
+    term, _ = compute_logit_margin_fni_loss(probs, boxes, target, TARGET)
+    off, _ = _objective_terms(probs, boxes, _mask(), target, PhotorealTrainConfig(name="off"))
+    on, _ = _objective_terms(
+        probs,
+        boxes,
+        _mask(),
+        target,
+        PhotorealTrainConfig(name="logit", fni_logit_loss_weight=0.5),
+    )
+
+    assert PhotorealTrainConfig(name="default").fni_logit_loss_weight == 0.0
+    assert off.item() == pytest.approx(base.item(), rel=1e-6)
+    assert on.item() == pytest.approx(base.item() + 0.5 * term.item(), rel=1e-5)
+
+
+def test_attack_size_power_prices_the_small_board_by_its_weight() -> None:
+    probs = _probs(2, 2)
+    probs[0, 0, TARGET] = 0.55
+    probs[0, 1, TARGET] = 0.45
+    probs[1, 0, TARGET] = 0.55
+    probs[1, 1, TARGET] = 0.10
+    boxes = _boxes(INSIDE_CENTER, INSIDE_CENTER, batch=2)
+    target = [PERSON_BOX, PERSON_BOX]
+    sides = torch.tensor([SMALL_SIDE_CM, LARGE_SIDE_CM])
+    cfg = PhotorealTrainConfig(name="size", attack_size_power=1.0)
+    per_image = torch.tensor(
+        [
+            compute_pre_nms_vanishing_fni_loss(
+                probs[i : i + 1], boxes[i : i + 1], target[i : i + 1], TARGET
+            )[0].item()
+            for i in range(2)
+        ]
+    )
+    weight = inverse_size_weights(sides, 1.0)
+
+    base, _ = _objective_terms(probs, boxes, _mask(2), target, cfg)
+    weighted, _ = _objective_terms(probs, boxes, _mask(2), target, cfg, board_side_cm=sides)
+
+    assert PhotorealTrainConfig(name="default").attack_size_power == 0.0
+    assert weight is not None
+    assert weighted.item() > base.item()
+    assert weighted.item() == pytest.approx(weighted_mean(per_image, weight).item(), rel=1e-5)
