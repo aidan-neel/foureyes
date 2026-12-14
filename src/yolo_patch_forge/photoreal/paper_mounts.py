@@ -12,6 +12,8 @@ from yolo_patch_forge.photoreal import depth_surface as ds
 from yolo_patch_forge.photoreal.config import DEFAULT_POSTER_SIDE_CM
 
 BoxXYXY = tuple[float, float, float, float]
+_TAPE_OPACITY = 0.24
+_TAPE_ADHESIVE = 0.06
 
 
 def _candidate_poster_box(
@@ -48,6 +50,20 @@ def _poster_covered_frac(box: BoxXYXY, targets: list[BoxXYXY]) -> float:
         height = max(0.0, min(y2, ty2) - max(y1, ty1))
         covered += width * height / area
     return min(covered, 1.0)
+
+
+def _interior_structure(gradient_box: np.ndarray, lap_box: np.ndarray) -> float:
+    """Hard structured detail in a candidate box: cabinet grids, mullions, shower frames, tiles.
+
+    A flat painted wall has a low 75th-percentile gradient and almost no Laplacian edges; a
+    fixture grid or a tiled shower has both, and a poster hung over it reads as pasted-on.
+    """
+    if gradient_box.size == 0:
+        return 0.0
+    p75_grad = float(np.percentile(gradient_box, 75))
+    edge_frac = float((np.abs(lap_box) > 0.05).mean())
+
+    return 2.0 * p75_grad + 3.5 * edge_frac
 
 
 def _poster_mount_score(
@@ -138,6 +154,7 @@ def find_best_poster_wall_mount(
         if gray is not None
         else None
     )
+    laplacian = np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=3)) if gray is not None else None
     x_norm, y_norm = ds._norm_grid(img_h, img_w)
     furniture, avoid, _ = ds._parse_coco_boxes(anns, img_w, img_h)
     centers = [
@@ -200,8 +217,13 @@ def find_best_poster_wall_mount(
         mean_luma = float(gray[iy1:iy2, ix1:ix2].mean()) if gray is not None else 0.5
         if mean_luma < 0.06 or (mount_box[1] < 0.30 and mean_gradient < 0.030 and mean_luma > 0.78):
             continue
+        structure = (
+            _interior_structure(gradient[iy1:iy2, ix1:ix2], laplacian[iy1:iy2, ix1:ix2])
+            if gradient is not None and laplacian is not None
+            else 0.0
+        )
         overlap = _poster_covered_frac(mount_box, [*furniture, *avoid])
-        score = 1.60 * base_score - 0.45 * mean_gradient - 1.20 * overlap
+        score = 1.60 * base_score - 0.45 * mean_gradient - 1.20 * overlap - structure
         if score >= 0.62 and (best is None or score > best.score):
             best = ds.SurfaceMount(
                 ds._round_box(mount_box),
@@ -242,6 +264,92 @@ def _corner_frames(
     return frames
 
 
+def _axis_grids(img_h: int, img_w: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    xs = torch.arange(img_w, device=device, dtype=torch.float32).view(1, 1, 1, img_w) + 0.5
+    ys = torch.arange(img_h, device=device, dtype=torch.float32).view(1, 1, img_h, 1) + 0.5
+
+    return xs, ys
+
+
+def _render_tape_mounts(
+    composite: torch.Tensor,
+    corners: list[tuple[float, float, float, float]],
+    side: float,
+    light_rgb: torch.Tensor,
+    light_xy: tuple[float, float],
+    exposure: float,
+    visibility: torch.Tensor | None,
+) -> torch.Tensor:
+    """Translucent matte tape strips: the ink and wall grain stay visible through them."""
+    _, _, img_h, img_w = composite.shape
+    xs, ys = _axis_grids(img_h, img_w, composite.device)
+    tape_len = max(0.085 * side, 4.0)
+    tape_w = max(0.022 * side, 1.5)
+    half_w = 0.5 * tape_w
+    tint = (light_rgb.new_tensor((0.90, 0.88, 0.84)).view(1, 3, 1, 1) * light_rgb * exposure).clamp(
+        0.06, 1.0
+    )
+    sheen = (light_rgb * exposure).clamp(0.02, 0.85)
+    lx, ly = light_xy
+    out = composite
+    for cx, cy, out_x, out_y in corners:
+        ux, uy = -out_y, out_x
+        vx, vy = -uy, ux
+        up = (xs - cx) * ux + (ys - cy) * uy
+        vp = (xs - cx) * vx + (ys - cy) * vy
+        tape_a = (1.0 - (up.abs() - 0.5 * tape_len) / 0.9).clamp(0.0, 1.0)
+        tape_a = tape_a * (1.0 - (vp.abs() - half_w) / 0.9).clamp(0.0, 1.0)
+        lit_side = (vp * (lx * vx + ly * vy) / max(half_w, 0.5)).clamp(0.0, 1.0)
+        spec = 0.26 * tape_a * lit_side.square()
+        if visibility is not None:
+            tape_a, spec = tape_a * visibility, spec * visibility
+        frosting = _TAPE_OPACITY * tape_a
+        out = out * (1.0 - _TAPE_ADHESIVE * tape_a) * (1.0 - frosting) + tint * frosting
+        out = out + spec * sheen
+
+    return out.clamp(0.0, 1.0)
+
+
+def _render_pin_mounts(
+    composite: torch.Tensor,
+    corners: list[tuple[float, float, float, float]],
+    side: float,
+    light_rgb: torch.Tensor,
+    light_xy: tuple[float, float],
+    exposure: float,
+    visibility: torch.Tensor | None,
+) -> torch.Tensor:
+    """Small metallic pushpin heads with a crisp directional drop shadow."""
+    _, _, img_h, img_w = composite.shape
+    xs, ys = _axis_grids(img_h, img_w, composite.device)
+    radius, inset = min(max(0.010 * side, 1.3), 3.6), 0.022 * side
+    metal = (
+        light_rgb.new_tensor((0.30, 0.29, 0.28)).view(1, 3, 1, 1) * light_rgb * exposure
+    ).clamp(0.05, 0.92)
+    lx, ly = light_xy
+    out = composite
+    for cx, cy, out_x, out_y in corners:
+        px, py = cx - out_x * 1.4142 * inset, cy - out_y * 1.4142 * inset
+        dist = torch.sqrt((xs - px).pow(2) + (ys - py).pow(2) + 1e-6)
+        pin_a = (1.0 - (dist - 0.72 * radius) / 0.55).clamp(0.0, 1.0)
+        spec = torch.exp(
+            -((xs - px - 0.30 * lx * radius).pow(2) + (ys - py - 0.30 * ly * radius).pow(2))
+            / max(0.30 * radius * radius, 0.45)
+        )
+        shadow_dist = torch.sqrt(
+            (xs - px + 0.55 * lx * radius).pow(2)
+            + (ys - py - max(-ly, 0.3) * 0.55 * radius).pow(2)
+            + 1e-6
+        )
+        shadow_a = (1.0 - shadow_dist / (1.45 * radius)).clamp(0.0, 1.0) * 0.42
+        if visibility is not None:
+            pin_a, shadow_a = pin_a * visibility, shadow_a * visibility
+        pin_rgb = (metal * 0.82 + spec * 0.50 * light_rgb * exposure).clamp(0.0, 1.0)
+        out = out * (1.0 - shadow_a) * (1.0 - pin_a) + pin_rgb * pin_a
+
+    return out.clamp(0.0, 1.0)
+
+
 def _render_mount_hardware(
     composite: torch.Tensor,
     box: BoxXYXY,
@@ -252,55 +360,12 @@ def _render_mount_hardware(
     visibility: torch.Tensor | None,
     quad: np.ndarray | None = None,
 ) -> torch.Tensor:
-    out = composite.clone()
-    _, _, img_h, img_w = composite.shape
     x1, y1, x2, y2 = box
     side = max(x2 - x1, y2 - y1, 4.0)
-    xs = torch.arange(img_w, device=out.device, dtype=torch.float32).view(1, 1, 1, img_w) + 0.5
-    ys = torch.arange(img_h, device=out.device, dtype=torch.float32).view(1, 1, img_h, 1) + 0.5
     corners = _corner_frames(box, quad)
     if style == "tape":
-        tape_len, tape_w = max(0.11 * side, 5.0), max(0.038 * side, 2.0)
-        tape_rgb = (
-            light_rgb.new_tensor((0.84, 0.79, 0.67)).view(1, 3, 1, 1) * light_rgb * exposure
-        ).clamp(0.08, 0.96)
-        for cx, cy, out_x, out_y in corners:
-            ux, uy = -out_y, out_x
-            up = (xs - cx) * ux + (ys - cy) * uy
-            vp = (xs - cx) * (-uy) + (ys - cy) * ux
-            tape_a = (1.0 - (up.abs() - 0.5 * tape_len) / 0.9).clamp(0.0, 1.0)
-            tape_a *= (1.0 - (vp.abs() - 0.5 * tape_w) / 0.8).clamp(0.0, 1.0)
-            tape_shadow = (1.0 - (vp - 0.65 * tape_w).abs() / (0.6 * tape_w)).clamp(0.0, 1.0)
-            tape_shadow *= (1.0 - (up.abs() - 0.5 * tape_len) / 1.2).clamp(0.0, 1.0) * 0.14
-            if visibility is not None:
-                tape_a, tape_shadow = tape_a * visibility, tape_shadow * visibility
-            out = (
-                out * (1.0 - tape_shadow) * (1.0 - 0.72 * tape_a) + tape_rgb * (0.72 * tape_a)
-            ).clamp(0.0, 1.0)
-        return out
-
-    radius, inset = min(max(0.015 * side, 1.8), 5.0), 0.035 * side
-    metal = (
-        light_rgb.new_tensor((0.28, 0.27, 0.26)).view(1, 3, 1, 1) * light_rgb * exposure
-    ).clamp(0.05, 0.92)
-    lx, ly = light_xy
-    for cx, cy, out_x, out_y in corners:
-        px, py = cx - out_x * 1.4142 * inset, cy - out_y * 1.4142 * inset
-        dist = torch.sqrt((xs - px).pow(2) + (ys - py).pow(2) + 1e-6)
-        pin_a = (1.0 - (dist - 0.72 * radius) / 0.6).clamp(0.0, 1.0)
-        spec = torch.exp(
-            -((xs - px - 0.30 * lx * radius).pow(2) + (ys - py - 0.30 * ly * radius).pow(2))
-            / max(0.35 * radius * radius, 0.5)
+        return _render_tape_mounts(
+            composite, corners, side, light_rgb, light_xy, exposure, visibility
         )
-        shadow_dist = torch.sqrt(
-            (xs - px + 0.7 * lx * radius).pow(2)
-            + (ys - py - max(-ly, 0.3) * 0.7 * radius).pow(2)
-            + 1e-6
-        )
-        shadow_a = (1.0 - shadow_dist / (1.8 * radius)).clamp(0.0, 1.0) * 0.45
-        if visibility is not None:
-            pin_a, shadow_a = pin_a * visibility, shadow_a * visibility
-        pin_rgb = (metal * 0.85 + spec * 0.45 * light_rgb * exposure).clamp(0.0, 1.0)
-        out = (out * (1.0 - shadow_a) * (1.0 - pin_a) + pin_rgb * pin_a).clamp(0.0, 1.0)
 
-    return out
+    return _render_pin_mounts(composite, corners, side, light_rgb, light_xy, exposure, visibility)

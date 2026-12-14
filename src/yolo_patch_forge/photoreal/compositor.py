@@ -26,6 +26,11 @@ from yolo_patch_forge.photoreal.compositor_fx import (
 )
 from yolo_patch_forge.photoreal.config import CompositeConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
+from yolo_patch_forge.photoreal.garment_print import (
+    anchor_underbase_irradiance,
+    print_scale_for_side,
+    scale_print_area,
+)
 from yolo_patch_forge.photoreal.paper_poster import (
     composite_fni_poster_batch,
     composite_fpi_poster_batch,
@@ -170,6 +175,8 @@ def _composite_fni_v5_item(
 
     has_gm = photo.garment_mask is not None
     g_mask = _u4(photo.garment_mask, device) if photo.garment_mask is not None else person_m
+    print_scale = print_scale_for_side(cfg.fni_physical_side_cm)
+    uv_sample, quad_m = scale_print_area(uv_sample, quad_m, print_scale)
     sampled_rho = sample_reflectance_sharp(
         reflectance_1, uv_sample, quad_m * g_mask * (1.0 - limb_m)
     )
@@ -202,11 +209,18 @@ def _composite_fni_v5_item(
             norm_c = (albedo_rgb / luminance(albedo_rgb).clamp_min(1e-4)).clamp(0.80, 1.20)
             print_albedo = (sampled_rho * (0.85 + 0.15 * norm_c)).clamp(0.0, 1.0)
         else:
-            print_albedo = (0.90 * sampled_rho + 0.10 * albedo_rgb).clamp(0.0, 1.0)
+            # Opaque DTG/heat-transfer ink: the underbase hides the dark dye, so the print keeps
+            # the ink's own reflectance instead of being tinted down toward the garment colour.
+            print_albedo = sampled_rho.clamp(0.0, 1.0)
 
     weave = _u4(photo.shirt_weave_hp, device) if photo.shirt_weave_hp is not None else None
     crease = _u4(photo.crease_visibility, device) if photo.crease_visibility is not None else None
     spec = _u4(photo.shirt_specular, device) if photo.shirt_specular is not None else None
+    print_shading = sh_rgb
+    if not is_light:
+        print_shading = anchor_underbase_irradiance(
+            sh_rgb, g_mask, float(photo.lighting.exposure_scale)
+        )
     output_lin = v5_retexture_and_match(
         img_lin,
         print_albedo,
@@ -219,7 +233,7 @@ def _composite_fni_v5_item(
         photo.shirt_mtf_sigma,
         cfg,
         rng,
-        shading_rgb=sh_rgb,
+        shading_rgb=print_shading,
         paper_white=pw_arg,
     )
     eff_alpha = erode_and_feather_v5_alpha(quad_m, g_mask, occluder, cfg, has_gm)

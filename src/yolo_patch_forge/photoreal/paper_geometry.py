@@ -372,7 +372,7 @@ def _analytic_poster_alpha(grid: torch.Tensor) -> torch.Tensor:
     return coverage.unsqueeze(1) * (~clipped).to(coverage.dtype)
 
 
-def luma_spatial_modulation(
+def rgb_spatial_modulation(
     image_lin: torch.Tensor,
     region: torch.Tensor,
     *,
@@ -381,27 +381,26 @@ def luma_spatial_modulation(
     blend: float,
     sigma_px: float,
 ) -> torch.Tensor:
-    """Low-frequency illumination field of the real scene, clamped and partially applied.
+    """Low-frequency *coloured* irradiance ratio of the real scene, per RGB channel.
 
-    Real shadows, sunbeams and lamp falloff cross the scene at a scale far larger than the
-    poster, so dividing the smoothed luma by its regional median transfers that field onto
-    the print instead of lighting the poster with one flat exposure. The blur runs on a
-    decimated copy because the field is low frequency by construction.
+    A warm lamp washing one edge of a wall and cool skylight falling on the other produce a
+    smooth three-channel ratio rather than a scalar brightness ramp. Dividing the smoothed
+    scene by its regional median keeps that coloured falloff, so it crosses the print exactly
+    as it crosses the wall instead of tinting the whole sheet with one white balance.
     """
-    luma = luminance(image_lin)
-    stride = max(1, min(luma.shape[2], luma.shape[3]) // 64)
-    small = F.avg_pool2d(luma, stride) if stride > 1 else luma
-    smooth_small = pa.tensor_gaussian_blur(small, max(float(sigma_px) / stride, 0.8))
+    stride = max(1, min(image_lin.shape[2], image_lin.shape[3]) // 64)
+    small = F.avg_pool2d(image_lin, stride) if stride > 1 else image_lin
+    blurred = pa.tensor_gaussian_blur(small, max(float(sigma_px) / stride, 0.8))
     smooth = (
-        F.interpolate(smooth_small, size=luma.shape[2:], mode="bilinear", align_corners=False)
+        F.interpolate(blurred, size=image_lin.shape[2:], mode="bilinear", align_corners=False)
         if stride > 1
-        else smooth_small
+        else blurred
     )
     weight = region.clamp(0.0, 1.0)
-    mean = (smooth * weight).sum() / weight.sum().clamp_min(1.0)
+    mean = (smooth * weight).sum(dim=(2, 3), keepdim=True) / weight.sum().clamp_min(1.0)
     field = (smooth / mean.clamp_min(1e-4)).clamp(lo, hi)
 
-    return (1.0 + weight * blend * (field - 1.0)).clamp(0.55, 1.55)
+    return (1.0 + weight * blend * (field - 1.0)).clamp(0.55, 1.70)
 
 
 def contact_ao_band(alpha: torch.Tensor, sigma_px: float) -> torch.Tensor:
@@ -451,7 +450,8 @@ def _render_poster(
         irradiance = (irradiance * spatial_mod).clamp(0.02, 2.6)
     sheen = 0.045 * (1.0 - normals[:, 2:3].clamp(0.0, 1.0)).pow(1.5) * luminance(irradiance)
     floor = float(lighting.black_floor)
-    rendered = (rho * tooth * irradiance + sheen) * (1.0 - floor) + floor
+    shadow_tint = normals.new_tensor(lighting.shadow_rgb).view(1, 3, 1, 1)
+    rendered = (rho * tooth * irradiance + sheen) * (1.0 - floor) + floor * shadow_tint
 
     return rendered.clamp(0.0, 1.0), alpha, (height * geom[0]).clamp_min(0.0).unsqueeze(1)
 

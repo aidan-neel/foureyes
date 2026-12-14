@@ -19,8 +19,8 @@ from yolo_patch_forge.photoreal.paper_geometry import (
     _uniform,
     compute_handheld_poster_quad,
     contact_ao_band,
-    luma_spatial_modulation,
     paper_edge_rim,
+    rgb_spatial_modulation,
     wall_plane_yaw_pitch_deg,
 )
 from yolo_patch_forge.photoreal.paper_mounts import (
@@ -113,12 +113,12 @@ def composite_fni_poster_batch(
             light_rgb,
             exposure,
             sh_coeffs,
-            spatial_mod=luma_spatial_modulation(
+            spatial_mod=rgb_spatial_modulation(
                 image,
                 person,
-                lo=0.70,
-                hi=1.32,
-                blend=0.40,
+                lo=0.65,
+                hi=1.40,
+                blend=0.35,
                 sigma_px=max(0.05 * float(min(img_h, img_w)), 5.0),
             ),
         )
@@ -128,7 +128,7 @@ def composite_fni_poster_batch(
             arms = torch.maximum(arms, occluder)
         paper_alpha = (alpha * (1.0 - arms)).clamp(0.0, 1.0)
         lx, ly = photo.lighting.light_dir_xy
-        rim = paper_edge_rim(alpha, (lx, ly)) * 0.05 * exposure
+        rim = paper_edge_rim(alpha, (lx, ly)) * 0.022 * exposure
         paper = (paper + rim * light_rgb).clamp(0.0, 1.0)
         shadow_shift = (
             int(round(-lx * meta["side_px"] * 0.055)),
@@ -144,8 +144,8 @@ def composite_fni_poster_batch(
             * below
             * (1.0 - alpha)
         ).clamp(0.0, 1.0)
-        contact = contact_ao_band(alpha, 1.9) * person
-        occlusion = (0.36 * body_shadow + 0.42 * contact).clamp(0.0, 0.9)
+        contact = contact_ao_band(alpha, 1.2) * person
+        occlusion = (0.38 * body_shadow + 0.55 * contact).clamp(0.0, 0.9)
         arm_edge = pa.tensor_gaussian_blur(arms, 0.85) * alpha
         paper_shaded = (paper * (1.0 - 0.20 * arm_edge)).clamp(0.0, 1.0)
         background = (image * (1.0 - occlusion)).clamp(0.0, 1.0)
@@ -235,7 +235,7 @@ def composite_fpi_poster_batch(
             focal_px,
             (yaw, pitch, roll),
         )
-        light_rgb, exposure = fx.lighting_gains(photo.lighting, cfg, rng, image, exp_div=0.75)
+        light_rgb, exposure = fx.lighting_gains(photo.lighting, cfg, rng, image)
         geom = (side_cm, bow_cm, 0.40 * bow_cm, curl_cm, float(photo.image_id % 19) * 0.41)
         wall_region = torch.zeros((1, 1, img_h, img_w), device=device, dtype=torch.float32)
         wall_region[:, :, int(vy0) : int(vy1), int(vx0) : int(vx1)] = 1.0
@@ -249,12 +249,12 @@ def composite_fpi_poster_batch(
             light_rgb,
             exposure,
             None,
-            spatial_mod=luma_spatial_modulation(
+            spatial_mod=rgb_spatial_modulation(
                 image,
                 wall_region,
-                lo=0.60,
+                lo=0.65,
                 hi=1.40,
-                blend=0.60,
+                blend=0.55,
                 sigma_px=max(0.055 * float(min(img_h, img_w)), 6.0),
             ),
         )
@@ -266,7 +266,7 @@ def composite_fpi_poster_batch(
             else None
         )
         lx, ly = photo.lighting.light_dir_xy
-        rim = paper_edge_rim(alpha, (lx, ly)) * 0.05 * exposure
+        rim = paper_edge_rim(alpha, (lx, ly)) * 0.022 * exposure
         paper = (paper + rim * light_rgb).clamp(0.0, 1.0)
         lift_weight = (0.35 + 0.65 * (lift / max(curl_cm + bow_cm, 0.4)).clamp(0.0, 1.0)) * alpha
         shifted = fx.shift_2d(
@@ -274,11 +274,11 @@ def composite_fpi_poster_batch(
             int(round(-lx * side_px * 0.045)),
             int(round(max(-ly, 0.20) * side_px * 0.045)),
         )
-        contact = contact_ao_band(alpha, 1.9)
+        contact = contact_ao_band(alpha, 1.2)
         shadow_map = (
             0.42 * pa.tensor_gaussian_blur(shifted, max(side_px * 0.032, 1.8))
             + 0.33 * pa.tensor_gaussian_blur(lift_weight, max(side_px * 0.008, 1.0))
-            + 0.55 * contact
+            + 0.38 * contact
         ).clamp(0.0, 1.0)
         if visibility is not None:
             shadow_map *= visibility

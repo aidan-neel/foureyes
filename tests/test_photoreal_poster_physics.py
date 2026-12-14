@@ -18,7 +18,10 @@ from yolo_patch_forge.photoreal.paper_geometry import (
     compute_homography_grid_torch,
     wall_plane_yaw_pitch_deg,
 )
-from yolo_patch_forge.photoreal.paper_mounts import _render_mount_hardware
+from yolo_patch_forge.photoreal.paper_mounts import (
+    _render_mount_hardware,
+    find_best_poster_wall_mount,
+)
 from yolo_patch_forge.photoreal.photo_analysis import compute_homography_grid
 
 
@@ -180,3 +183,43 @@ def test_mount_hardware_falls_back_to_the_box_corners() -> None:
 
     assert ys.size > 8
     assert float(nearest.max()) < 8.0
+
+
+def test_tape_is_translucent_so_the_print_shows_through() -> None:
+    box = (20.0, 20.0, 76.0, 76.0)
+    light = torch.ones(1, 3, 1, 1)
+    dark = torch.full((1, 3, SIZE, SIZE), 0.2)
+    pale = torch.full((1, 3, SIZE, SIZE), 0.8)
+    over_dark = _render_mount_hardware(dark, box, "tape", light, (-0.3, -0.8), 1.0, None)
+    over_pale = _render_mount_hardware(pale, box, "tape", light, (-0.3, -0.8), 1.0, None)
+    covered = (over_dark - dark).abs().sum(dim=1)[0].numpy() > 0.01
+    through = (over_pale - over_dark).abs().mean(dim=1)[0].numpy()
+
+    assert int(covered.sum()) < 160
+    assert float(through[covered].min()) > 0.4
+
+
+def test_pins_are_small_hardware_not_flat_plates() -> None:
+    box = (20.0, 20.0, 76.0, 76.0)
+    composite = torch.full((1, 3, SIZE, SIZE), 0.5)
+    out = _render_mount_hardware(
+        composite, box, "pins", torch.ones(1, 3, 1, 1), (-0.3, -0.8), 1.0, None
+    )
+    changed = (out - composite).abs().sum(dim=1)[0].numpy() > 0.01
+
+    assert int(changed.sum()) < 96
+    assert float((out - composite).abs().max()) < 0.45
+
+
+def test_wall_mount_prefers_clean_plaster_over_a_cabinet_grid() -> None:
+    depth = np.full((512, 512), 3.5, dtype=np.float32)
+    rgb = np.full((512, 512, 3), 150, dtype=np.uint8)
+    for x in range(0, 256, 30):
+        rgb[:, x : x + 2] = 60
+    for y in range(0, 512, 30):
+        rgb[y : y + 2, :256] = 60
+
+    mount = find_best_poster_wall_mount(depth, 512, 512, side_cm=101.6, rgb_u8=rgb, anns=[])
+
+    assert mount is not None
+    assert mount.box_norm[0] > 0.45

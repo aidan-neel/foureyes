@@ -309,6 +309,20 @@ def _jpeg_match(patched: torch.Tensor, quality: float) -> torch.Tensor:
     return jpeg_compress(patched, q).clamp(0.0, 1.0)
 
 
+def _camera_grain(
+    shape: tuple[int, int, int, int],
+    dtype: torch.dtype,
+    generator: torch.Generator | None,
+) -> torch.Tensor:
+    """Luminance-dominant sensor grain with a weaker, softened chroma component."""
+    batch, _, h, w = shape
+    lum = torch.randn((batch, 1, h, w), generator=generator, dtype=dtype)
+    chroma = torch.randn((batch, 3, h, w), generator=generator, dtype=dtype)
+    chroma = F.avg_pool2d(chroma - chroma.mean(dim=1, keepdim=True), 3, stride=1, padding=1)
+
+    return 0.80 * lum + 0.34 * chroma
+
+
 def apply_camera_matching(
     comp_srgb: torch.Tensor,
     eff_alpha: torch.Tensor,
@@ -326,10 +340,8 @@ def apply_camera_matching(
     patched = comp_srgb
     if cfg.match_noise and lighting.noise_std > 0.001:
         local_rng = torch.Generator(device="cpu").manual_seed(1337) if cfg.deterministic else rng
-        noise = torch.randn(patched.shape, generator=local_rng, dtype=patched.dtype).to(
-            patched.device
-        )
-        patched = (patched + noise * lighting.noise_std * eff_alpha).clamp(0.0, 1.0)
+        grain = _camera_grain(patched.shape, patched.dtype, local_rng).to(patched.device)
+        patched = (patched + grain * lighting.noise_std * eff_alpha).clamp(0.0, 1.0)
 
     quality = _jpeg_quality_draw(lighting, cfg, rng)
     if quality is not None:

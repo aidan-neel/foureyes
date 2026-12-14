@@ -276,6 +276,28 @@ def test_limb_occlusion_mask_crossing_arms_occludes_chest() -> None:
     assert float(hanging_mask[180, 150]) < 0.05
 
 
+def test_arms_hanging_at_the_sides_never_paint_the_torso() -> None:
+    img_h, img_w = 320, 320
+    torso_quad = np.array(
+        [[100.0, 100.0], [200.0, 100.0], [200.0, 240.0], [100.0, 240.0]], dtype=np.float32
+    )
+    at_sides = _keypoints(
+        left_shoulder=(112.0, 104.0),
+        right_shoulder=(188.0, 104.0),
+        left_hip=(116.0, 238.0),
+        right_hip=(184.0, 238.0),
+        extra={
+            KP_LEFT_ELBOW: (104.0, 176.0),
+            KP_RIGHT_ELBOW: (196.0, 176.0),
+            KP_LEFT_WRIST: (102.0, 232.0),
+            KP_RIGHT_WRIST: (198.0, 232.0),
+        },
+    )
+    mask = build_limb_occlusion_mask(at_sides, img_h, img_w, torso_quad)
+
+    assert float(mask[108:236, 126:174].max()) < 0.02
+
+
 def test_extract_shirt_shading_tracks_folds_and_removes_logo() -> None:
     size = 240
     rgb = np.full((size, size, 3), 120, dtype=np.uint8)

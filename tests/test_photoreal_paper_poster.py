@@ -345,6 +345,46 @@ def _dark_clothing_scene(background: int, clothing: int) -> tuple[np.ndarray, np
     return rgb, mask
 
 
+POSTER_BOX = (24.0, 24.0, 72.0, 72.0)
+
+
+def _room_scene(base: tuple[int, int, int], shadow: tuple[int, int, int]) -> np.ndarray:
+    """A flat wall patch of `base` inside a padded ROI of `shadow` wall around it."""
+    rgb = np.zeros((SIZE, SIZE, 3), dtype=np.uint8)
+    rgb[:, :] = shadow
+    rgb[12:84, 12:84] = base
+
+    return rgb
+
+
+def test_warm_tungsten_room_keeps_the_poster_warm() -> None:
+    warm = estimate_photo_lighting(_room_scene((238, 166, 74), (64, 28, 9)), POSTER_BOX)
+    neutral = estimate_photo_lighting(_room_scene((210, 208, 204), (70, 68, 66)), POSTER_BOX)
+
+    assert warm.light_rgb[0] > 1.3 * warm.light_rgb[1]
+    assert warm.light_rgb[2] < 0.7 * warm.light_rgb[1]
+    assert neutral.light_rgb == pytest.approx((1.0, 1.0, 1.0), abs=0.12)
+
+
+def test_dim_wall_and_night_room_keep_a_usable_exposure() -> None:
+    dim = estimate_photo_lighting(_room_scene((92, 64, 42), (26, 15, 9)), POSTER_BOX)
+    night = estimate_photo_lighting(_room_scene((38, 33, 27), (9, 7, 6)), POSTER_BOX)
+    day = estimate_photo_lighting(_room_scene((236, 233, 228), (150, 148, 144)), POSTER_BOX)
+
+    assert dim.exposure_scale >= 0.30
+    assert night.exposure_scale >= 0.30
+    assert day.exposure_scale > dim.exposure_scale
+    assert night.exposure_scale < 0.75 * day.exposure_scale
+
+
+def test_hazy_photo_lifts_the_poster_black_floor() -> None:
+    crisp = estimate_photo_lighting(_room_scene((210, 208, 204), (4, 4, 4)), POSTER_BOX)
+    hazy = estimate_photo_lighting(_room_scene((210, 208, 204), (52, 50, 48)), POSTER_BOX)
+
+    assert 0.002 <= crisp.black_floor < hazy.black_floor <= 0.065
+    assert hazy.shadow_rgb[1] == pytest.approx(1.0)
+
+
 def test_dark_clothing_in_daylight_keeps_the_held_print_bright() -> None:
     box = (36.0, 30.0, 60.0, 80.0)
     bright_rgb, bright_mask = _dark_clothing_scene(210, 22)

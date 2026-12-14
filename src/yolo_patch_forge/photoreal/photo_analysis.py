@@ -3,11 +3,32 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 
 import cv2
 import numpy as np
 import torch
+
+from yolo_patch_forge.photoreal.photo_lighting import (
+    PhotoLightingStats,
+    estimate_photo_lighting,
+    srgb_np_to_linear,
+)
+
+__all__ = (
+    "PhotoLightingStats",
+    "bbox_iou_xyxy",
+    "build_limb_occlusion_mask",
+    "compute_homography_grid",
+    "compute_shirt_plainness_score",
+    "compute_torso_patch_quad",
+    "estimate_photo_lighting",
+    "extract_shirt_shading_and_flow",
+    "photo_color_and_shirt_luma",
+    "rasterize_coco_polygons",
+    "resize_and_letterbox_np",
+    "srgb_np_to_linear",
+    "tensor_gaussian_blur",
+)
 
 # COCO 17-keypoint indices
 KP_LEFT_SHOULDER = 5
@@ -18,21 +39,6 @@ KP_LEFT_WRIST = 9
 KP_RIGHT_WRIST = 10
 KP_LEFT_HIP = 11
 KP_RIGHT_HIP = 12
-
-
-@dataclass(frozen=True)
-class PhotoLightingStats:
-    """Estimated illumination, floor, blur, noise, JPEG quality, and gamut of a real photo."""
-
-    light_rgb: tuple[float, float, float]
-    light_dir_xy: tuple[float, float]
-    exposure_scale: float
-    black_floor: float
-    blur_sigma: float
-    noise_std: float
-    jpeg_quality: int = 88
-    local_sat_mean: float = 0.22
-    white_ceiling: float = 0.95
 
 
 def compute_homography_grid(
@@ -136,9 +142,9 @@ def build_limb_occlusion_mask(
     torso_w = float(np.linalg.norm(torso_quad[1] - torso_quad[0]))
     base_r = max(0.145 * torso_w, 4.5)
     canvas = np.zeros((img_h, img_w), dtype=np.uint8)
-    x_min, x_max = (
-        float(torso_quad[:, 0].min()) - 0.14 * torso_w,
-        float(torso_quad[:, 0].max()) + 0.14 * torso_w,
+    torso_x0, torso_x1 = (
+        float(torso_quad[:, 0].min()) + 0.12 * torso_w,
+        float(torso_quad[:, 0].max()) - 0.12 * torso_w,
     )
 
     for sh_i, el_i, wr_i in (
@@ -163,24 +169,19 @@ def build_limb_occlusion_mask(
                     255,
                     -1,
                 )
-        if sh[2] > 0 and el[2] > 0 and x_min <= float(el[0]) <= x_max:
+        # An arm hanging at the side projects its elbow outside the torso; only a lifted or
+        # closed arm puts the elbow over the chest, and only then may it occlude the print.
+        if sh[2] > 0 and el[2] > 0 and torso_x0 <= float(el[0]) <= torso_x1:
             _draw_tapered_capsule(
                 canvas, sh[:2] * 0.58 + el[:2] * 0.42, el[:2], base_r * 1.10, base_r * 1.05
             )
 
     mask = canvas.astype(np.float32) / 255.0
-    blur_sigma = max(0.0032 * max(img_h, img_w), 1.0)
+    blur_sigma = max(0.0014 * max(img_h, img_w), 0.75)
     ksize = int(round(blur_sigma * 4.0)) * 2 + 1
     if mask.max() > 0.0:
         mask = cv2.GaussianBlur(mask, (ksize, ksize), blur_sigma)
     return np.clip(mask, 0.0, 1.0)
-
-
-def srgb_np_to_linear(rgb: np.ndarray) -> np.ndarray:
-    """IEC sRGB `[0, 1]` float32 array to linear RGB."""
-    x = np.clip(rgb, 0.0, 1.0).astype(np.float32)
-
-    return np.where(x <= 0.04045, x / 12.92, ((np.maximum(x, 0.04045) + 0.055) / 1.055) ** 2.4)
 
 
 def _quad_inside(shape_hw: tuple[int, int], quad_px: np.ndarray) -> np.ndarray:
@@ -318,132 +319,6 @@ def extract_shirt_shading_and_flow(
     flow = cv2.GaussianBlur(flow * valid[..., None].astype(np.float32), _ksize(sigma_s), sigma_s)
 
     return shading, flow.astype(np.float32)
-
-
-def _fit_masked_light_dir(roi_l: np.ndarray, subj_roi: np.ndarray) -> tuple[float, float]:
-    """Fit a linear luminance plane inside `subj_roi` to estimate `(lx, ly)` without mask edges."""
-    ys, xs = np.nonzero(subj_roi)
-    if len(xs) < 32:
-        return -0.25, -0.75
-    rh, rw = roi_l.shape
-    xn = (xs.astype(np.float32) + 0.5) / max(float(rw), 1.0) * 2.0 - 1.0
-    yn = (ys.astype(np.float32) + 0.5) / max(float(rh), 1.0) * 2.0 - 1.0
-    coef, _, _, _ = np.linalg.lstsq(
-        np.stack((xn, yn, np.ones_like(xn)), axis=-1), roi_l[ys, xs], rcond=None
-    )
-    ax, ay = float(coef[0]), float(coef[1])
-    norm = math.hypot(ax, ay)
-    return (ax / norm, ay / norm) if norm > 0.02 else (-0.25, -0.75)
-
-
-def _clip_box(
-    box: tuple[float, float, float, float], w: int, h: int, pad: float
-) -> tuple[int, int, int, int]:
-    x1, y1, x2, y2 = box
-    bw, bh = x2 - x1, y2 - y1
-    rx1, ry1 = max(0, int(round(x1 - pad * bw))), max(0, int(round(y1 - pad * bh)))
-    rx2, ry2 = min(w, int(round(x2 + pad * bw))), min(h, int(round(y2 + pad * bh)))
-    return (rx1, ry1, rx2, ry2) if (rx2 > rx1 + 4 and ry2 > ry1 + 4) else (0, 0, w, h)
-
-
-def _estimate_jpeg_quality(roi_g: np.ndarray) -> int:
-    """Estimate JPEG quality in `[68, 95]` from 8x8 block-boundary vs interior gradient ratio."""
-    rh, rw = roi_g.shape
-    if rh < 24 or rw < 24:
-        return 88
-    dx = np.abs(roi_g[:, 1:] - roi_g[:, :-1])
-    dy = np.abs(roi_g[1:, :] - roi_g[:-1, :])
-    bx, by = (np.arange(rw - 1) + 1) % 8 == 0, (np.arange(rh - 1) + 1) % 8 == 0
-    b_diff = 0.5 * (float(dx[:, bx].mean()) + float(dy[by, :].mean()))
-    i_diff = 0.5 * (float(dx[:, ~bx].mean()) + float(dy[~by, :].mean()))
-    ratio = b_diff / max(i_diff, 1e-4)
-    return int(np.clip(round(95.0 - max(0.0, ratio - 1.01) * 75.0), 68, 95))
-
-
-def estimate_photo_lighting(
-    rgb_u8: np.ndarray,
-    region_box: tuple[float, float, float, float] | None = None,
-    *,
-    subject_mask: np.ndarray | None = None,
-) -> PhotoLightingStats:
-    """Estimate local illumination tint, light direction, floor, blur, noise, JPEG, and gamut."""
-    h, w = rgb_u8.shape[:2]
-    rgb_lin = srgb_np_to_linear(rgb_u8.astype(np.float32) / 255.0)
-    luma = 0.2126 * rgb_lin[..., 0] + 0.7152 * rgb_lin[..., 1] + 0.0722 * rgb_lin[..., 2]
-    rx1, ry1, rx2, ry2 = _clip_box(region_box, w, h, 0.30) if region_box else (0, 0, w, h)
-    bx1, by1, bx2, by2 = _clip_box(region_box, w, h, 0.0) if region_box else (0, 0, w, h)
-
-    roi, roi_l, box_l = rgb_lin[ry1:ry2, rx1:rx2], luma[ry1:ry2, rx1:rx2], luma[by1:by2, bx1:bx2]
-    subj = np.asarray(subject_mask, dtype=np.float32) > 0.35 if subject_mask is not None else None
-    subj_roi = subj[ry1:ry2, rx1:rx2] if subj is not None else np.zeros(roi_l.shape, dtype=bool)
-    subj_box = subj[by1:by2, bx1:bx2] if subj is not None else np.zeros(box_l.shape, dtype=bool)
-    has_subj = int(subj_roi.sum()) >= 32
-
-    chroma = roi.max(axis=-1) - roi.min(axis=-1)
-    ctx_n = (roi_l >= float(np.percentile(roi_l, 70))) & (chroma <= 0.28)
-    if has_subj:
-        subj_n = subj_roi & (roi_l >= float(np.percentile(roi_l[subj_roi], 60))) & (chroma <= 0.28)
-        if int(subj_n.sum()) >= 16 and int(ctx_n.sum()) >= 16:
-            mean_rgb = 0.65 * roi[subj_n].mean(axis=0) + 0.35 * roi[ctx_n].mean(axis=0)
-        elif int(subj_n.sum()) >= 16 or int(ctx_n.sum()) >= 16:
-            mean_rgb = roi[subj_n if int(subj_n.sum()) >= 16 else ctx_n].mean(axis=0)
-        else:
-            raw_rgb = np.percentile(roi[subj_roi], 75, axis=0)
-            mean_rgb = 0.7 * raw_rgb + 0.3 * float(raw_rgb.mean())
-    else:
-        mean_rgb = (
-            roi[ctx_n].mean(axis=0)
-            if int(ctx_n.sum()) >= 16
-            else np.percentile(roi.reshape(-1, 3), 75, axis=0)
-        )
-
-    gains = 0.55 + 0.45 * np.clip(mean_rgb / max(float(mean_rgb[1]), 1e-4), 0.78, 1.28)
-    if has_subj:
-        p_full = float(np.percentile(luma[subj], 92)) * 1.20 if subj is not None else 0.65
-        p_exp = max(float(np.percentile(roi_l[subj_roi], 88)) * 1.22, p_full)
-        s_vals = box_l[subj_box] if int(subj_box.sum()) >= 16 else roi_l[subj_roi]
-        raw_exp = 0.65 * p_exp + 0.35 * float(np.percentile(s_vals, 85)) * 1.38
-        # Black clothing drags the subject percentile far below the light the print sits in,
-        # so keep a floor at the surrounding scene's exposure unless the whole scene is dim.
-        ctx_l = roi_l[ctx_n] if int(ctx_n.sum()) >= 16 else roi_l.ravel()
-        ctx_exp = float(np.clip(float(np.percentile(ctx_l, 88)) * 1.12, 0.24, 1.18))
-        exposure = float(np.clip(max(raw_exp, 0.72 * ctx_exp), 0.24, 1.18))
-        lx, ly = _fit_masked_light_dir(roi_l, subj_roi)
-        local_bf = float(np.percentile(roi_l[subj_roi], 2))
-    else:
-        p82, med = float(np.percentile(roi_l, 82)) * 1.12, float(np.median(roi_l)) * 1.35
-        exposure = float(np.clip(0.65 * p82 + 0.35 * med, 0.16, 1.15))
-        sm = cv2.resize(roi_l, (32, 32), interpolation=cv2.INTER_AREA)
-        gx = float(cv2.Sobel(sm, cv2.CV_32F, 1, 0, ksize=3).mean())
-        gy = float(cv2.Sobel(sm, cv2.CV_32F, 0, 1, ksize=3).mean())
-        norm = math.hypot(gx, gy)
-        lx, ly = (gx / norm, gy / norm) if norm > 1e-4 else (-0.25, -0.75)
-        local_bf = float(np.percentile(roi_l, 2))
-
-    black_floor = float(np.clip(0.6 * local_bf + 0.4 * float(np.percentile(luma, 2)), 0.003, 0.050))
-    roi_u8 = rgb_u8[ry1:ry2, rx1:rx2]
-    roi_g = cv2.cvtColor(roi_u8, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
-    lap = cv2.Laplacian(roi_g, cv2.CV_32F, ksize=3)
-    noise_std = float(np.clip(float(np.median(np.abs(lap - np.median(lap)))) * 0.48, 0.002, 0.024))
-    e_raw = float(np.mean(np.abs(roi_g - cv2.GaussianBlur(roi_g, (3, 3), 0.8))))
-    blur_sigma = float(np.clip(0.95 - e_raw * 22.0, 0.25, 0.90))
-    roi_f = roi_u8.astype(np.float32) / 255.0
-    sat_px = (roi_f.max(-1) - roi_f.min(-1)) / np.maximum(roi_f.max(-1), 0.08)
-    sat_vals = sat_px[subj_roi] if has_subj else sat_px.ravel()
-    local_sat = float(np.clip(np.percentile(sat_vals, 65), 0.12, 0.65))
-    p95 = float(np.percentile(roi_l, 95)) * 0.98
-    white_ceil = float(np.clip(max(exposure * 0.96, p95), 0.38, 0.95))
-    return PhotoLightingStats(
-        (float(gains[0]), float(gains[1]), float(gains[2])),
-        (float(lx), float(ly)),
-        exposure,
-        black_floor,
-        blur_sigma,
-        noise_std,
-        _estimate_jpeg_quality(roi_g),
-        local_sat,
-        white_ceil,
-    )
 
 
 def bbox_iou_xyxy(
