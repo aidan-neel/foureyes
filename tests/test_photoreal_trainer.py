@@ -29,6 +29,7 @@ from yolo_patch_forge.photoreal.train_transforms import (
 )
 
 CPU = torch.device("cpu")
+BOXES = [(0.0, 0.0, 8.0, 8.0)]
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "photoreal_train.py"
 
@@ -253,6 +254,14 @@ def test_speedup_and_breakthrough_knobs_default_off_and_parse_on_the_cli() -> No
             "--pyramid-include-8px",
             "--fpi-spatial-seed-bias",
             "0.2",
+            "--param-style",
+            "ms_pixel",
+            "--adam-beta1",
+            "0.5",
+            "--grad-clip-norm",
+            "10.0",
+            "--focal-hard-power",
+            "2.0",
             "--no-clean-cache",
             "--aux-models",
             "yolov8m.pt",
@@ -269,6 +278,14 @@ def test_speedup_and_breakthrough_knobs_default_off_and_parse_on_the_cli() -> No
     assert (parsed.distance_zoom_min, parsed.distance_zoom_prob) == (0.45, 0.7)
     assert parsed.pyramid_include_8px is True
     assert parsed.fpi_spatial_seed_bias == pytest.approx(0.2)
+    assert (cfg.param_style, cfg.adam_beta1, cfg.grad_clip_norm, cfg.focal_hard_power) == (
+        "pyramid",
+        0.9,
+        2.5,
+        0.0,
+    )
+    assert (parsed.param_style, parsed.adam_beta1, parsed.grad_clip_norm) == ("ms_pixel", 0.5, 10.0)
+    assert parsed.focal_hard_power == 2.0
     assert parsed.clean_cache is False
     assert _train_script()._training_models(parsed)[-2:] == ("yolov8m.pt", "yolo11l.pt")
 
@@ -392,3 +409,92 @@ def test_forward_ensemble_step_runs_with_the_cache_and_grad_normalisation_off() 
 
     assert torch.isfinite(grad).all()
     assert grad.abs().sum().item() > 0.0
+
+
+def test_ms_pixel_ladder_reconstructs_the_init_and_carries_a_unit_gradient() -> None:
+    initial = init_patch(128, "spectral_noise", 3, CPU)
+    bright = torch.full((1, 3, 128, 128), 0.96)
+
+    pixel, logit = (PatchParameterization(initial, style) for style in ("ms_pixel", "pyramid"))
+    hot_pixel, hot_logit = (
+        PatchParameterization(bright, style) for style in ("ms_pixel", "pyramid")
+    )
+
+    assert pixel.level_sizes == (16, 32, 64, 128)
+    assert torch.allclose(pixel.render(), initial, atol=1e-5)
+    assert torch.allclose(logit.render(), initial, atol=1e-4)
+    assert torch.allclose(hot_pixel.render(), bright, atol=1e-5)
+    for param in (hot_pixel, hot_logit):
+        param.render().sum().backward()
+    assert hot_pixel.levels[-1].grad.abs().mean() > 40.0 * hot_logit.levels[-1].grad.abs().mean()
+
+
+def test_ms_pixel_projection_holds_the_render_in_range_and_keeps_the_gradient() -> None:
+    param = PatchParameterization(torch.full((1, 3, 64, 64), 0.90), "ms_pixel")
+    optimizer = torch.optim.SGD(param.parameters(), lr=10.0)
+
+    for _ in range(3):
+        optimizer.zero_grad()
+        param.render().sum().backward()
+        optimizer.step()
+        param.clamp_if_raw()
+        rendered = param.render()
+        assert rendered.min().item() >= 0.02 - 1e-6
+        assert rendered.max().item() <= 0.98 + 1e-6
+
+    param.zero_grad()
+    param.render().sum().backward()
+    assert param.render().max().item() < 0.021
+    assert param.levels[-1].grad.abs().mean().item() > 0.2
+
+
+def _fake_composite(seen: list[object]):
+    def fake(*args: object, **_kwargs: object) -> PhotoBatch:
+        seen.append(args[4])
+
+        return PhotoBatch(torch.zeros((1, 3, 8, 8)), torch.ones((1, 1, 8, 8)), BOXES)
+
+    return fake
+
+
+def test_validation_scores_the_midpoint_of_the_configured_size_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from yolo_patch_forge.config import PrinterConfig
+    from yolo_patch_forge.photoreal import trainer
+
+    cases = (
+        (PhotorealTrainConfig(name="fni", board_side_cm_range=(25.4, 101.6)), "fni", 50.8),
+        (
+            PhotorealTrainConfig(name="fpi", objective="fpi", fpi_size_range_cm=(30.0, 100.0)),
+            "fpi",
+            3000.0**0.5,
+        ),
+        (PhotorealTrainConfig(name="fixed"), "fni", 101.6),
+    )
+    seen: list[object] = []
+    monkeypatch.setattr(trainer, "composite_batch", _fake_composite(seen))
+    for cfg, _, _ in cases:
+        trainer._validation_score(
+            trainer._TrainContext(
+                cfg,
+                [],
+                [object()],
+                [object()],
+                _FakeEnsemble(),
+                PrinterConfig(),
+                torch.ones((1, 3, 1, 1)),
+                np.random.default_rng(0),
+                torch.Generator().manual_seed(0),
+                CPU,
+                False,
+                0.0,
+                [],
+            ),
+            torch.full((1, 3, 8, 8), 0.5),
+        )
+
+    for (_, objective, mid_cm), cfg_seen in zip(cases, seen, strict=True):
+        key = f"{objective}_physical_side_cm"
+        assert float(getattr(cfg_seen, key)) == pytest.approx(mid_cm)
+        assert cfg_seen.deterministic is True

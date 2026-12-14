@@ -1,4 +1,4 @@
-"""Loss terms and training-time EoT helpers for photoreal FNI/FPI patches."""
+"""Loss terms for photoreal FNI/FPI patches: objectives, ink budget, and evidence pricing."""
 
 from __future__ import annotations
 
@@ -13,16 +13,14 @@ from yolo_patch_forge.attacks.losses import Box
 from yolo_patch_forge.config import PrinterConfig
 from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
 from yolo_patch_forge.photoreal.board_loss import compute_board_cross_class_loss
-from yolo_patch_forge.photoreal.config import (
-    CompositeConfig,
-    PhotorealBenchConfig,
-    PhotorealTrainConfig,
-)
+from yolo_patch_forge.photoreal.config import PhotorealBenchConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.frame_loss import compute_clean_relative_new_loss
 from yolo_patch_forge.photoreal.guard_weight import weighted_mean
 from yolo_patch_forge.photoreal.photo_analysis import bbox_iou_xyxy
 from yolo_patch_forge.photoreal.train_transforms import inverse_size_weights
 from yolo_patch_forge.sim3d.isp import apply_printer_model
+
+_FOCAL_FLOOR = 0.08
 
 
 def epson_paper_white_ref(printer: PrinterConfig, device: torch.device) -> torch.Tensor:
@@ -188,69 +186,31 @@ def compute_logit_margin_fni_loss(
     iou_thresh: float = 0.10,
     hinge_thresh: float = 0.10,
     topk: int = 64,
+    sample_weight: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Logit-space vanishing loss: softplus margin on the max and top-k target-person anchors."""
+    """Logit-space vanishing loss over every target-person anchor that still fires.
+
+    The softplus margin on the max and top-k anchors moves the loudest few, but a poster watched by
+    fifty overlapping P3/P4 anchors stays detected when only its top one falls, so the excess of
+    every anchor above the hinge is averaged in too. `sample_weight` prices each image's loss; unset
+    is a plain mean.
+    """
     overlap = _gt_matched_anchor_mask(boxes, target_boxes, iou_thresh) | _fni_target_anchor_mask(
         boxes, target_boxes
     )
     p_cand = class_probs[:, :, target_class_id].masked_fill(~overlap, 0.0)
     p_max = p_cand.max(dim=1).values
     top_p = p_cand.topk(min(topk, p_cand.shape[1]), dim=1).values
-    excess_max = logit_softplus_margin(p_max, hinge_thresh)
-    excess_topk = logit_softplus_margin(top_p, hinge_thresh)
-    loss = (2.5 * excess_max + 1.5 * excess_topk.mean(dim=1)).mean()
-
-    return loss, p_max.detach()
-
-
-def _apply_synthetic_arm_occlusion(
-    frames: torch.Tensor,
-    masks: torch.Tensor,
-    clean: torch.Tensor,
-    occlude_prob: float,
-    rng: torch.Generator | None,
-) -> torch.Tensor:
-    if occlude_prob <= 0.0:
-        return frames
-
-    b, _, h, w = frames.shape
-    device = frames.device
-    chosen = (torch.rand((b,), generator=rng) < occlude_prob).to(device)
-    xs = torch.linspace(-1.0, 1.0, w, device=device)
-    ys = torch.linspace(-1.0, 1.0, h, device=device)
-    angle = (torch.rand((b,), generator=rng).to(device) - 0.5) * 1.4
-    offset = (torch.rand((b,), generator=rng).to(device) - 0.5) * 1.3
-    width = 0.04 + 0.10 * torch.rand((b,), generator=rng).to(device)
-    coord = xs.view(1, 1, w) * angle.cos().view(b, 1, 1) + ys.view(1, h, 1) * angle.sin().view(
-        b, 1, 1
-    )
-    stripe = ((coord - offset.view(b, 1, 1)).abs() <= width.view(b, 1, 1)).to(frames.dtype)
-    stripe = stripe.unsqueeze(1) * masks * chosen.view(b, 1, 1, 1).to(frames.dtype)
-
-    return frames * (1.0 - stripe) + clean.to(frames.dtype) * stripe
-
-
-def _apply_train_lighting_jitter(frames: torch.Tensor, rng: torch.Generator | None) -> torch.Tensor:
-    exposure = (0.92 + 0.16 * torch.rand((), generator=rng)).to(frames.device)
-    contrast = (0.92 + 0.16 * torch.rand((), generator=rng)).to(frames.device)
-    tint = (0.96 + 0.08 * torch.rand((1, 3, 1, 1), generator=rng)).to(frames.device)
-    frames = (frames - 0.5) * contrast + 0.5
-
-    return (frames * exposure * tint).clamp(0.0, 1.0)
-
-
-def _fni_training_eot(
-    frames: torch.Tensor,
-    masks: torch.Tensor,
-    clean: torch.Tensor,
-    cfg: CompositeConfig,
-    rng: torch.Generator | None,
-) -> torch.Tensor:
-    frames = _apply_synthetic_arm_occlusion(
-        frames, masks, clean, cfg.fni_synthetic_arm_occlude_prob, rng
+    excess_all = logit_softplus_margin(p_cand, hinge_thresh)
+    active = (p_cand > hinge_thresh).float()
+    active_excess = (excess_all * active).sum(dim=1) / active.sum(dim=1).clamp_min(1.0)
+    loss = (
+        2.5 * logit_softplus_margin(p_max, hinge_thresh)
+        + 1.5 * logit_softplus_margin(top_p, hinge_thresh).mean(dim=1)
+        + 0.5 * active_excess
     )
 
-    return _apply_train_lighting_jitter(frames, rng)
+    return weighted_mean(loss, sample_weight), p_max.detach()
 
 
 def _person_term_matched_mask(
@@ -296,6 +256,43 @@ def _attack_size_weight(
     return inverse_size_weights(board_side_cm, cfg.attack_size_power, reference)
 
 
+def _fni_failure_scores(
+    probs: torch.Tensor, boxes: torch.Tensor, target_boxes: list[Box], cfg: PhotorealTrainConfig
+) -> torch.Tensor:
+    """Per-image peak target probability on the anchors the FNI term prices."""
+    inside = _fni_target_anchor_mask(boxes, target_boxes)
+    if cfg.fni_use_pre_nms_vanish:
+        inside = inside | _gt_matched_anchor_mask(boxes, target_boxes, cfg.fni_pre_nms_iou_thresh)
+
+    return probs[:, :, cfg.target_class_id].detach().masked_fill(~inside, 0.0).amax(dim=1)
+
+
+def _combined_attack_weight(
+    cfg: PhotorealTrainConfig,
+    masks: torch.Tensor,
+    board_side_cm: torch.Tensor | None,
+    failure: torch.Tensor,
+) -> torch.Tensor | None:
+    """Per-sample attack weight: focal hardness times inverse size, or None when both are off.
+
+    `focal_hard_power` re-prices the attack term by `(failure + 0.08) ** p`, normalised to a batch
+    mean of one. With `p = 2` a still-detected person at failure 0.9 carries about 50x the gradient
+    of an already-suppressed one at 0.05, so the batch stops being dominated by examples the patch
+    already solves. The size weight multiplies in, and the product is re-normalised.
+    """
+    size_weight = _attack_size_weight(cfg, masks, board_side_cm)
+    if cfg.focal_hard_power <= 0.0:
+        return size_weight
+
+    focal = (failure.detach().clamp(0.0, 1.0) + _FOCAL_FLOOR).pow(cfg.focal_hard_power)
+    focal = focal / focal.mean().clamp_min(1e-6)
+    if size_weight is None:
+        return focal
+    combined = focal * size_weight
+
+    return combined / combined.mean().clamp_min(1e-6)
+
+
 def _objective_terms(
     probs: torch.Tensor,
     boxes: torch.Tensor,
@@ -308,15 +305,19 @@ def _objective_terms(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Weighted FNI/FPI objective and its per-image failure score.
 
-    `clean_probs` is the detector's class-probability pass over the unpatched frame. It is only
-    consumed by the clean-relative novelty term (`lambda_new > 0`); validation passes it as None
-    because it reads the failure score, not the loss. `guard_weight` prices the two guard terms
-    (board cross-class and whole-frame novelty) per sample by printed board size; unset leaves both
-    terms and the attack term exactly as they were. `board_side_cm` feeds only the inverse-size
-    attack weight (`attack_size_power > 0`); unset leaves the attack term unweighted.
+    The failure score is read first so the attack term can be priced per image: `focal_hard_power`
+    up-weights examples the patch still fails and `attack_size_power` up-weights small prints, and
+    the two multiply into one weight (`_combined_attack_weight`). `clean_probs` is the detector's
+    class-probability pass over the unpatched frame. It is only consumed by the clean-relative
+    novelty term (`lambda_new > 0`); validation passes it as None because it reads the failure
+    score, not the loss. `guard_weight` prices the two guard terms (board cross-class and
+    whole-frame novelty) per sample by printed board size; unset leaves both terms and the attack
+    term exactly as they were. `board_side_cm` feeds only the inverse-size attack weight; unset
+    leaves the attack term unweighted.
     """
-    attack_weight = _attack_size_weight(cfg, masks, board_side_cm)
     if cfg.objective == "fpi":
+        failure = gobj.fpi_failure_scores(probs, boxes, masks, cfg.target_class_id)
+        attack_weight = _combined_attack_weight(cfg, masks, board_side_cm, failure)
         loss = gobj.compute_region_fpi_loss(
             probs,
             boxes,
@@ -327,12 +328,14 @@ def _objective_terms(
             spatial_seed_bias=cfg.fpi_spatial_seed_bias,
             sample_weight=attack_weight,
         )
-        return loss, gobj.fpi_failure_scores(probs, boxes, masks, cfg.target_class_id)
+        return loss, failure
 
     if target_boxes is None:
         raise ValueError("FNI objective needs target person boxes")
+    failure = _fni_failure_scores(probs, boxes, target_boxes, cfg)
+    attack_weight = _combined_attack_weight(cfg, masks, board_side_cm, failure)
     if cfg.fni_use_pre_nms_vanish:
-        loss, failure = compute_pre_nms_vanishing_fni_loss(
+        loss, _ = compute_pre_nms_vanishing_fni_loss(
             probs,
             boxes,
             target_boxes,
@@ -343,7 +346,7 @@ def _objective_terms(
             sample_weight=attack_weight,
         )
     elif cfg.fni_use_vanish_loss:
-        loss, failure = compute_vanishing_fni_loss(
+        loss, _ = compute_vanishing_fni_loss(
             probs,
             boxes,
             target_boxes,
@@ -372,7 +375,6 @@ def _objective_terms(
             decoy_weight=cfg.decoy_weight,
             sample_weight=attack_weight,
         )
-        failure = gobj.fni_failure_scores(focused, cfg.target_class_id)
 
     if cfg.fni_logit_loss_weight > 0.0:
         logit_loss, _ = compute_logit_margin_fni_loss(
@@ -383,6 +385,7 @@ def _objective_terms(
             iou_thresh=cfg.fni_pre_nms_iou_thresh,
             hinge_thresh=cfg.fni_vanish_hinge_thresh,
             topk=cfg.fni_vanish_topk,
+            sample_weight=attack_weight,
         )
         loss = loss + cfg.fni_logit_loss_weight * logit_loss
 

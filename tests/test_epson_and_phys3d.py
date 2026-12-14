@@ -15,6 +15,7 @@ from yolo_patch_forge.sim3d.epson_matte import (
     apply_epson_enhanced_matte,
     compute_epson_gamut_loss,
     demichel_weights,
+    epson_primaries,
     epson_soft_proof_srgb,
 )
 from yolo_patch_forge.sim3d.isp import apply_printer_model
@@ -70,8 +71,10 @@ def test_paper_white_prints_slightly_cool_and_below_one() -> None:
 def test_neon_colors_are_compressed_into_matte_gamut(neon: tuple[float, float, float]) -> None:
     proof = _proof_center(neon)
 
-    assert _chroma(proof) < 0.6
-    assert proof.min() > 0.25
+    # UltraChrome PRO12 reaches a matte cyan chroma near 0.62 in sRGB, against 1.0 for the
+    # requested neon, and its lifted minimum keeps the print visibly matte rather than glowing.
+    assert _chroma(proof) < 0.66
+    assert proof.min() > 0.24
 
 
 def test_gamut_loss_is_lower_for_earthy_colors_than_neon() -> None:
@@ -81,6 +84,21 @@ def test_gamut_loss_is_lower_for_earthy_colors_than_neon() -> None:
     neon_loss = min(float(compute_epson_gamut_loss(_flat(c))) for c in neon)
 
     assert earthy_loss < neon_loss
+
+
+def test_ultrachrome_pro12_primaries_keep_a_wide_but_matte_gamut() -> None:
+    """Bright OBA paper white, extended-gamut inks, and a lifted matte-black density."""
+    primaries = epson_primaries()
+    matte_black = primaries[8:]
+
+    assert primaries[0].tolist() == pytest.approx([0.92, 0.93, 0.95])
+    assert primaries[0, 2] > primaries[0, 0]
+    assert matte_black.min().item() > 0.015
+    assert matte_black.max().item() < 0.03
+    assert primaries[5].argmax().item() == 1
+    assert primaries[6].argmax().item() == 0
+    assert primaries[3].argmax().item() == 2
+    assert _chroma(_proof_center((0.0, 1.0, 1.0))) > 0.58
 
 
 def test_demichel_weights_are_a_partition_of_unity() -> None:

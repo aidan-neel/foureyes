@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import torch
 import torch.nn.functional as F
 from torch import nn
 
 from yolo_patch_forge.attacks.losses import PRINTABLE_RGB_30, Box
-from yolo_patch_forge.config import InitMode, ParamStyle, Sim3DConfig, SurfaceType
+from yolo_patch_forge.config import InitMode, Sim3DConfig, SurfaceType
 from yolo_patch_forge.eval.conditions import apparent_scale, shrink_scene
 
+PatchParamStyle = Literal["raw", "pyramid", "ms_pixel"]
 TRAIN_RANGE = (0.02, 0.98)
 PYRAMID_COARSE_SIZES = (16, 32, 64, 128)
 PYRAMID_COARSE_SIZES_WITH_8PX = (8, *PYRAMID_COARSE_SIZES)
@@ -83,19 +86,22 @@ class PatchParameterization(nn.Module):
 
     `raw` optimizes pixels directly. `pyramid` optimizes logits at sizes 16, 32, 64, 128 and R,
     summed with octave weights after bicubic upsampling, so coarse structure moves faster than
-    pixel noise. `coarse_sizes` narrows or extends that octave ladder (for example
-    `(8, 16, 32, 64, 128)` for far-distance runs); `None` keeps the default. The pyramid is
-    initialized so `render()` reproduces `init` exactly.
+    pixel noise. `ms_pixel` keeps that octave ladder in pixel space instead: the sum is clamped
+    rather than passed through a sigmoid, so `d(render) / d(level)` is one everywhere inside the
+    trainable range, where a pyramid logit sitting at `p = 0.96` passes only `0.038` of it.
+    `coarse_sizes` narrows or extends the octave ladder (for example `(8, 16, 32, 64, 128)` for
+    far-distance runs); `None` keeps the default. Every style is initialized so `render()`
+    reproduces `init` exactly.
     """
 
     def __init__(
         self,
         init: torch.Tensor,
-        param_style: ParamStyle = "raw",
+        param_style: PatchParamStyle = "raw",
         coarse_sizes: tuple[int, ...] | None = None,
     ) -> None:
         super().__init__()
-        self.param_style: ParamStyle = param_style
+        self.param_style: PatchParamStyle = param_style
         self.resolution = init.shape[-1]
         self.raw: nn.Parameter | None = None
         self.levels = nn.ParameterList()
@@ -111,12 +117,21 @@ class PatchParameterization(nn.Module):
             *[_COARSE_WEIGHT_BY_SIZE.get(size, _FINE_WEIGHT) for size in coarse],
             _FINE_WEIGHT,
         )
-        residual = _to_logit(init.detach())
+        target = (
+            init.detach().clamp(*TRAIN_RANGE)
+            if param_style == "ms_pixel"
+            else _to_logit(init.detach())
+        )
+        self._decompose(target, coarse)
+
+    def _decompose(self, target: torch.Tensor, coarse: list[int]) -> None:
+        """Split `target` into weighted octaves whose bicubic sum reproduces it."""
+        residual = target
         for size, weight in zip(coarse, self.weights, strict=False):
             level = F.interpolate(residual, size=(size, size), mode="area") / weight
             residual = residual - weight * _upsample(level, self.resolution)
             self.levels.append(nn.Parameter(level))
-        self.levels.append(nn.Parameter(residual / _FINE_WEIGHT))
+        self.levels.append(nn.Parameter(residual / self.weights[-1]))
 
     @property
     def level_sizes(self) -> tuple[int, ...]:
@@ -126,27 +141,48 @@ class PatchParameterization(nn.Module):
 
         return tuple(level.shape[-1] for level in self.levels)
 
-    def render(self) -> torch.Tensor:
-        """Current patch as `(1, 3, R, R)` in `[0.02, 0.98]`, differentiable in the parameters."""
-        if self.raw is not None:
-            return self.raw
-
-        logits = sum(
+    def _sum_levels(self) -> torch.Tensor:
+        return sum(
             (
                 weight * _upsample(level, self.resolution)
                 for weight, level in zip(self.weights, self.levels, strict=True)
             ),
             start=torch.zeros_like(self.levels[-1]),
         )
-        low, high = TRAIN_RANGE
 
-        return low + (high - low) * torch.sigmoid(logits)
+    def render(self) -> torch.Tensor:
+        """Current patch as `(1, 3, R, R)` in `[0.02, 0.98]`, differentiable in the parameters."""
+        if self.raw is not None:
+            return self.raw
+
+        total = self._sum_levels()
+        low, high = TRAIN_RANGE
+        if self.param_style != "ms_pixel":
+            return low + (high - low) * torch.sigmoid(total)
+        clamped = total.clamp(low, high)
+
+        return total + (clamped - total).detach()
 
     @torch.no_grad()
     def clamp_if_raw(self) -> None:
-        """Project raw pixels back into the trainable range; the pyramid is bounded by design."""
+        """Project the parameters back into the trainable range.
+
+        `raw` clamps its pixels. `ms_pixel` folds the clamp residual into the finest octave, which
+        sits at full resolution, so the rendered sum returns inside `[0.02, 0.98]` after every step
+        and never drifts past it; the render's straight-through clamp supplies gradient one even for
+        a pixel that rounding left a few ulp outside, where a plain clamp would freeze it for good.
+        The logit pyramid is bounded by design and needs nothing.
+        """
         if self.raw is not None:
             self.raw.clamp_(*TRAIN_RANGE)
+            return
+        if self.param_style != "ms_pixel":
+            return
+
+        total = self._sum_levels()
+        residual = total.clamp(*TRAIN_RANGE) - total
+        if residual.abs().max().item() > 0.0:
+            self.levels[-1].add_(residual / self.weights[-1])
 
 
 def curriculum_progress(step: int, steps: int) -> float:

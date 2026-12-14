@@ -1,10 +1,16 @@
-"""Differentiable Epson Enhanced Matte Paper print model (UltraChrome pigment, Matte Black ink).
+"""Differentiable Epson SureColor P20570 UltraChrome PRO12 print model on Enhanced Matte Paper.
 
 The model follows the three physical stages of an inkjet print on uncoated matte paper:
 
 1. sRGB to CMYK separation with gray-component replacement and the uncoated-paper dot-gain curve.
 2. Yule-Nielsen modified spectral Neugebauer mixing over the 16 Demichel primaries.
 3. Ink wicking into the cellulose fibers and paper grain.
+
+The primaries are measured-style linear RGB reflectances of the P20570's 12-ink UltraChrome PRO12
+set (Matte Black MK, Cyan, Vivid Magenta, Yellow, Orange, Green, Violet and their overprints) on
+192 g/m² Enhanced Matte Paper with 104% ISO brightness optical brighteners. Extended-gamut inks
+reach further into cyan, green and orange than a 4-ink CMYK press, while the matte paper, its
+surface scattering and the lifted matte-black density (Dmax ~1.66) keep the result matte.
 """
 
 from __future__ import annotations
@@ -14,38 +20,40 @@ import torch.nn.functional as F
 
 from yolo_patch_forge.sim3d.isp import linear_to_srgb
 
-GCR_STRENGTH = 0.72
-DOT_GAIN_EXPONENT = 0.88
+GCR_STRENGTH = 0.68
+DOT_GAIN_EXPONENT = 0.90
 YULE_NIELSEN_N = 1.72
-INK_DRIFT = 0.08
-BLEED_SIGMA = 0.55
-BLEED_SIGMA_RANGE = (0.45, 0.85)
+INK_DRIFT = 0.06
+BLEED_SIGMA = 0.42
+BLEED_SIGMA_RANGE = (0.35, 0.65)
 PAPER_GRAIN_STD = 0.008
-PAPER_WHITE_LINEAR = (0.91, 0.92, 0.95)
+PAPER_WHITE_LINEAR = (0.92, 0.93, 0.95)
 
 _DOT_GAIN_EPS = 1e-3
 _REFLECTANCE_FLOOR = 1e-5
 _SEPARATION_EPS = 1e-4
 
 # Measured-style linear RGB reflectances of each Neugebauer primary. Row index is
-# c + 2m + 4y + 8k, where each letter is 1 when that ink covers the paper.
+# c + 2m + 4y + 8k, where each letter is 1 when that ink covers the paper. Rows 1-7
+# carry the UltraChrome PRO12 extended gamut (cyan, vivid magenta, violet, yellow,
+# green, orange, CMY process black); rows 8-15 are the Matte Black overprints.
 _PRIMARIES_LINEAR = (
     PAPER_WHITE_LINEAR,
-    (0.09, 0.44, 0.68),
-    (0.64, 0.11, 0.34),
-    (0.09, 0.10, 0.36),
-    (0.86, 0.78, 0.09),
-    (0.07, 0.35, 0.13),
-    (0.62, 0.10, 0.07),
-    (0.07, 0.065, 0.065),
-    (0.032, 0.031, 0.034),
-    (0.026, 0.029, 0.033),
-    (0.031, 0.025, 0.028),
-    (0.025, 0.025, 0.031),
-    (0.032, 0.031, 0.026),
-    (0.025, 0.029, 0.026),
-    (0.030, 0.025, 0.025),
-    (0.024, 0.023, 0.025),
+    (0.055, 0.48, 0.74),
+    (0.70, 0.075, 0.36),
+    (0.065, 0.070, 0.44),
+    (0.89, 0.81, 0.055),
+    (0.048, 0.44, 0.11),
+    (0.72, 0.085, 0.048),
+    (0.045, 0.044, 0.046),
+    (0.022, 0.021, 0.023),
+    (0.020, 0.020, 0.022),
+    (0.021, 0.019, 0.021),
+    (0.020, 0.019, 0.022),
+    (0.022, 0.021, 0.019),
+    (0.020, 0.020, 0.019),
+    (0.021, 0.019, 0.019),
+    (0.019, 0.018, 0.020),
 )
 
 
@@ -129,10 +137,11 @@ def apply_epson_enhanced_matte(
     deterministic: bool = False,
     return_linear: bool = True,
 ) -> torch.Tensor:
-    """Simulate printing ``(B, 3, H, W)`` sRGB on Epson Enhanced Matte Paper.
+    """Simulate printing ``(B, 3, H, W)`` sRGB on a SureColor P20570 with UltraChrome PRO12.
 
-    Returns linear reflectance, or the sRGB encoding of it when ``return_linear`` is false.
-    Stochastic mode adds per-sample ink-density drift, a random wicking radius, and paper grain.
+    The substrate is Epson Enhanced Matte Paper. Returns linear reflectance, or the sRGB encoding
+    of it when ``return_linear`` is false. Stochastic mode adds per-sample ink-density drift, a
+    random wicking radius, and paper grain.
     """
     batch = patch_srgb.shape[0]
     ink = separate_cmyk(patch_srgb)

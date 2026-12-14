@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,8 +18,12 @@ from yolo_patch_forge.attacks.patch_io import (
     save_patch_pngs,
     save_tiled_letter_pdf,
 )
-from yolo_patch_forge.attacks.pyramid import PatchParameterization, patch_coarse_sizes
-from yolo_patch_forge.config import ForgeSettings, ParamStyle, PrinterConfig
+from yolo_patch_forge.attacks.pyramid import (
+    PatchParameterization,
+    PatchParamStyle,
+    patch_coarse_sizes,
+)
+from yolo_patch_forge.config import ForgeSettings, PrinterConfig
 from yolo_patch_forge.models.yolo_adapter import YOLOEnsemble
 from yolo_patch_forge.photoreal.batch_ops import (
     PreparedPhoto,
@@ -27,7 +32,7 @@ from yolo_patch_forge.photoreal.batch_ops import (
 )
 from yolo_patch_forge.photoreal.board_size import board_size_metadata
 from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto, PreparedFpiPhoto
-from yolo_patch_forge.photoreal.config import PhotorealTrainConfig
+from yolo_patch_forge.photoreal.config import CompositeConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
 from yolo_patch_forge.photoreal.frame_loss import CleanProbsCache
 from yolo_patch_forge.photoreal.objectives import (
@@ -95,8 +100,26 @@ def _regularization_loss(
     return total, tv, nps, gamut, ink_cmyk, ink_luma
 
 
+def _validation_composite(cfg: PhotorealTrainConfig) -> CompositeConfig:
+    """Deterministic composite config for validation, scored at the trained size range's centre.
+
+    Training samples the printed side across a range, so scoring checkpoints only at the configured
+    101.6 cm rewards a patch that fails the small and mid sizes the run trains on. Validation scores
+    the geometric midpoint of that range instead, which costs no extra pass and pulls checkpoint
+    selection toward both ends of the range.
+    """
+    det_cfg = cfg.composite.model_copy(update={"deterministic": True})
+    side_range = cfg.board_side_cm_range if cfg.objective == "fni" else cfg.fpi_size_range_cm
+    if side_range is None:
+        return det_cfg
+    mid_cm = math.sqrt(side_range[0] * side_range[1])
+    key = "fni_physical_side_cm" if cfg.objective == "fni" else "fpi_physical_side_cm"
+
+    return det_cfg.model_copy(update={key: mid_cm})
+
+
 def _validation_score(ctx: _TrainContext, patch: torch.Tensor) -> float:
-    det_cfg = ctx.cfg.composite.model_copy(update={"deterministic": True})
+    det_cfg = _validation_composite(ctx.cfg)
     total, count = 0.0, 0
     with torch.no_grad():
         for start in range(0, len(ctx.val_photos), ctx.cfg.batch_size):
@@ -120,7 +143,7 @@ def _validation_score(ctx: _TrainContext, patch: torch.Tensor) -> float:
 def _run_stage(
     stage_name: str,
     init: torch.Tensor,
-    param_style: ParamStyle,
+    param_style: PatchParamStyle,
     steps: int,
     peak_lr: float,
     weight_decay: float,
@@ -132,7 +155,9 @@ def _run_stage(
         param_style=param_style,
         coarse_sizes=patch_coarse_sizes(ctx.cfg.pyramid_include_8px),
     ).to(ctx.device)
-    optimizer = torch.optim.AdamW(param.parameters(), lr=peak_lr, weight_decay=weight_decay)
+    optimizer = torch.optim.AdamW(
+        param.parameters(), lr=peak_lr, betas=(ctx.cfg.adam_beta1, 0.999), weight_decay=weight_decay
+    )
     ema = param.render().detach().clone()
     best_patch, best_val = ema.clone(), float("inf")
     ema_start = max(steps // 10, 1)
@@ -172,7 +197,7 @@ def _run_stage(
         torch.autograd.backward((batch.frames, reg_loss), (grad, None))
         for photo_idx, peak in zip(indices, image_peaks, strict=True):
             photo_ema[photo_idx] = 0.70 * photo_ema[photo_idx] + 0.30 * float(peak)
-        torch.nn.utils.clip_grad_norm_(param.parameters(), max_norm=2.5)
+        torch.nn.utils.clip_grad_norm_(param.parameters(), max_norm=cfg.grad_clip_norm)
         optimizer.step()
         param.clamp_if_raw()
         with torch.no_grad():
@@ -306,7 +331,16 @@ def train_photoreal_patch(
         clean_cache,
     )
     stage1 = (
-        _run_stage("pyramid", init, "pyramid", cfg.steps, cfg.lr, cfg.weight_decay, ctx, log_every)
+        _run_stage(
+            cfg.param_style,
+            init,
+            cfg.param_style,
+            cfg.steps,
+            cfg.lr,
+            cfg.weight_decay,
+            ctx,
+            log_every,
+        )
         if cfg.steps > 0
         else init.detach().clamp(0.0, 1.0)
     )

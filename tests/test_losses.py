@@ -30,7 +30,11 @@ from yolo_patch_forge.attacks.gbuffer_objectives import (
 from yolo_patch_forge.config import InitMode, PrinterConfig, SimBackend
 from yolo_patch_forge.photoreal.config import PhotorealTrainConfig
 from yolo_patch_forge.photoreal.guard_weight import weighted_mean
-from yolo_patch_forge.photoreal.objectives import _objective_terms
+from yolo_patch_forge.photoreal.objectives import (
+    _combined_attack_weight,
+    _objective_terms,
+    compute_logit_margin_fni_loss,
+)
 from yolo_patch_forge.photoreal.train_transforms import inverse_size_weights
 
 TARGET_BOX = (100.0, 100.0, 300.0, 300.0)
@@ -375,3 +379,100 @@ def test_attack_size_power_weights_fpi_by_its_mask_area() -> None:
     assert weight is not None
     assert weight[0].item() > weight[1].item()
     assert loss.item() == pytest.approx(weighted_mean(per_image, weight).item(), rel=1e-5)
+
+
+PERSON = 0
+
+
+def _fni_boxes(count: int) -> tuple[torch.Tensor, list[tuple[float, float, float, float]]]:
+    """`count` copies of the anchor grid `_detections` builds, all with GT target boxes."""
+    boxes, _ = _detections()
+
+    return boxes.repeat(count, 1, 1), [TARGET_BOX] * count
+
+
+def _per_image_loss(probs, boxes, masks, target, cfg) -> torch.Tensor:
+    return torch.tensor(
+        [
+            _objective_terms(
+                probs[i : i + 1], boxes[i : i + 1], masks[i : i + 1], target[i : i + 1], cfg
+            )[0].item()
+            for i in range(probs.shape[0])
+        ]
+    )
+
+
+def test_focal_hard_power_prices_the_still_detected_person_above_the_solved_one() -> None:
+    probs = torch.zeros((2, 4, 80))
+    probs[0, 0, PERSON] = 0.85
+    probs[1, 0, PERSON] = 0.05
+    boxes, target = _fni_boxes(2)
+    masks = torch.ones((2, 1, 8, 8))
+    cfg = PhotorealTrainConfig(name="focal", focal_hard_power=2.0)
+    failure = probs[:, :, PERSON].amax(dim=1)
+    weight = _combined_attack_weight(cfg, masks, None, failure)
+    per_image = _per_image_loss(probs, boxes, masks, target, cfg)
+
+    loss, scored = _objective_terms(probs, boxes, masks, target, cfg)
+
+    assert PhotorealTrainConfig(name="default").focal_hard_power == 0.0
+    assert weight is not None
+    assert float(weight.mean()) == pytest.approx(1.0)
+    assert weight[0].item() > 4.0 * weight[1].item()
+    assert torch.allclose(scored, failure)
+    assert loss.item() == pytest.approx(weighted_mean(per_image, weight).item(), rel=1e-5)
+    assert loss.item() > 1.5 * per_image.mean().item()
+
+
+def test_focal_hard_power_prices_the_missed_poster_above_the_awoken_one() -> None:
+    masks = _fpi_mask(2)
+    boxes = _fpi_boxes(FPI_INSIDE, FPI_INSIDE, batch=2)
+    probs = _fpi_probs(2, 2)
+    probs[0, 0, FPI_TARGET] = 0.02
+    probs[1, 0, FPI_TARGET] = 0.60
+    cfg = PhotorealTrainConfig(name="focal-fpi", objective="fpi", focal_hard_power=2.0)
+    failure = 1.0 - probs[:, :, FPI_TARGET].amax(dim=1)
+    weight = _combined_attack_weight(cfg, masks, None, failure)
+    per_image = _per_image_loss(probs, boxes, masks, [None, None], cfg)
+
+    loss, scored = _objective_terms(probs, boxes, masks, None, cfg)
+
+    assert weight is not None
+    assert weight[0].item() > 4.0 * weight[1].item()
+    assert torch.allclose(scored, failure)
+    assert loss.item() == pytest.approx(weighted_mean(per_image, weight).item(), rel=1e-5)
+
+
+def test_logit_margin_fni_loss_respects_sample_weight() -> None:
+    probs = torch.zeros((2, 4, 80))
+    probs[0, 0, PERSON] = 0.90
+    probs[1, 0, PERSON] = 0.10
+    boxes, target = _fni_boxes(2)
+    weight = torch.tensor([3.0, 1.0])
+    per_image = torch.tensor(
+        [
+            compute_logit_margin_fni_loss(
+                probs[i : i + 1], boxes[i : i + 1], target[i : i + 1], PERSON
+            )[0].item()
+            for i in range(2)
+        ]
+    )
+
+    weighted = compute_logit_margin_fni_loss(probs, boxes, target, PERSON, sample_weight=weight)[0]
+    plain = compute_logit_margin_fni_loss(probs, boxes, target, PERSON)[0]
+
+    assert weighted.item() == pytest.approx(weighted_mean(per_image, weight).item(), rel=1e-6)
+    assert weighted.item() > plain.item()
+
+
+def test_logit_margin_loss_pushes_the_anchors_the_top_one_leaves_behind() -> None:
+    probs = torch.zeros((1, 4, 80), requires_grad=True)
+    with torch.no_grad():
+        probs[0, 0, PERSON] = 0.95
+        probs[0, 1, PERSON] = 0.70
+    boxes, target = _fni_boxes(1)
+
+    compute_logit_margin_fni_loss(probs, boxes, target, PERSON, topk=1)[0].backward()
+
+    assert probs.grad is not None
+    assert probs.grad[0, 1, PERSON].item() > 0.5

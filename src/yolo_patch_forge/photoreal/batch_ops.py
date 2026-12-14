@@ -17,7 +17,7 @@ from yolo_patch_forge.photoreal.config import CompositeConfig, PhotorealTrainCon
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
 from yolo_patch_forge.photoreal.frame_loss import CleanProbsCache, forward_clean_probs
 from yolo_patch_forge.photoreal.guard_weight import guard_size_weight
-from yolo_patch_forge.photoreal.objectives import _fni_training_eot, _objective_terms
+from yolo_patch_forge.photoreal.objectives import _objective_terms
 from yolo_patch_forge.photoreal.train_schedule import active_model_indices, combine_model_grads
 from yolo_patch_forge.photoreal.train_transforms import maybe_distance_zoom
 
@@ -36,6 +36,56 @@ class PhotoBatch:
     image_ids: tuple[int, ...] = ()
     flips: tuple[bool, ...] = ()
     zoomed: bool = False
+
+
+def _apply_synthetic_arm_occlusion(
+    frames: torch.Tensor,
+    masks: torch.Tensor,
+    clean: torch.Tensor,
+    occlude_prob: float,
+    rng: torch.Generator | None,
+) -> torch.Tensor:
+    if occlude_prob <= 0.0:
+        return frames
+
+    b, _, h, w = frames.shape
+    device = frames.device
+    chosen = (torch.rand((b,), generator=rng) < occlude_prob).to(device)
+    xs = torch.linspace(-1.0, 1.0, w, device=device)
+    ys = torch.linspace(-1.0, 1.0, h, device=device)
+    angle = (torch.rand((b,), generator=rng).to(device) - 0.5) * 1.4
+    offset = (torch.rand((b,), generator=rng).to(device) - 0.5) * 1.3
+    width = 0.04 + 0.10 * torch.rand((b,), generator=rng).to(device)
+    coord = xs.view(1, 1, w) * angle.cos().view(b, 1, 1) + ys.view(1, h, 1) * angle.sin().view(
+        b, 1, 1
+    )
+    stripe = ((coord - offset.view(b, 1, 1)).abs() <= width.view(b, 1, 1)).to(frames.dtype)
+    stripe = stripe.unsqueeze(1) * masks * chosen.view(b, 1, 1, 1).to(frames.dtype)
+
+    return frames * (1.0 - stripe) + clean.to(frames.dtype) * stripe
+
+
+def _apply_train_lighting_jitter(frames: torch.Tensor, rng: torch.Generator | None) -> torch.Tensor:
+    exposure = (0.92 + 0.16 * torch.rand((), generator=rng)).to(frames.device)
+    contrast = (0.92 + 0.16 * torch.rand((), generator=rng)).to(frames.device)
+    tint = (0.96 + 0.08 * torch.rand((1, 3, 1, 1), generator=rng)).to(frames.device)
+    frames = (frames - 0.5) * contrast + 0.5
+
+    return (frames * exposure * tint).clamp(0.0, 1.0)
+
+
+def _fni_training_eot(
+    frames: torch.Tensor,
+    masks: torch.Tensor,
+    clean: torch.Tensor,
+    cfg: CompositeConfig,
+    rng: torch.Generator | None,
+) -> torch.Tensor:
+    frames = _apply_synthetic_arm_occlusion(
+        frames, masks, clean, cfg.fni_synthetic_arm_occlude_prob, rng
+    )
+
+    return _apply_train_lighting_jitter(frames, rng)
 
 
 def composite_batch(

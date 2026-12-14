@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 DrapeKind = Literal["torso", "hanging_pins_2", "hanging_pins_3", "rail_drape", "table_edge"]
 LightPreset = Literal["soft_front", "left_key", "right_key", "top_diffuse"]
 AttackObjective = Literal["fni", "fpi"]
+PhotorealParamStyle = Literal["pyramid", "ms_pixel", "raw"]
 
 HELD_OUT_MODEL = "yolo11m.pt"
 DEFAULT_DRAPE_LIGHT_PRESETS: tuple[LightPreset, ...] = (
@@ -175,6 +176,7 @@ class PhotorealTrainConfig(BaseModel):
     raw_refine_lr: float = Field(default=0.025, gt=0.0)
     keep_raw_refine: bool = False
     weight_decay: float = Field(default=0.015, ge=0.0)
+    adam_beta1: float = Field(default=0.9, gt=0.0, lt=1.0)
     min_lr_ratio: float = Field(default=0.04, gt=0.0, le=1.0)
     warmup_steps: int = Field(default=25, ge=0)
     ema_decay: float = Field(default=0.985, ge=0.0, lt=1.0)
@@ -213,7 +215,9 @@ class PhotorealTrainConfig(BaseModel):
     distance_zoom_min: float = Field(default=1.0, gt=0.0, le=1.0)
     distance_zoom_prob: float = Field(default=0.5, ge=0.0, le=1.0)
     normalize_model_grads: bool = False
+    grad_clip_norm: float = Field(default=2.5, gt=0.0)
     pyramid_include_8px: bool = False
+    param_style: PhotorealParamStyle = "pyramid"
     fpi_spatial_seed_bias: float = Field(default=0.0, ge=0.0, le=1.0)
     clean_cache_enabled: bool = True
     clean_cache_max_entries: int | None = Field(default=None, ge=1)
@@ -226,6 +230,7 @@ class PhotorealTrainConfig(BaseModel):
     fpi_topk: int = Field(default=8, ge=1)
     fpi_class_margin: float = Field(default=0.12, ge=0.0, le=0.5)
     hard_photo_mining_frac: float = Field(default=0.45, ge=0.0, le=0.75)
+    focal_hard_power: float = Field(default=0.0, ge=0.0, le=4.0)
     aux_loss_boost: float = Field(default=1.25, gt=0.0)
     worst_model_weight: float = Field(default=0.35, ge=0.0, le=1.0)
     use_bf16: bool = True

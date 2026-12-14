@@ -193,6 +193,31 @@ def _build_parser() -> argparse.ArgumentParser:
         help="add an 8x8 ultra-low-frequency octave to the pyramid for small/far runs",
     )
     parser.add_argument(
+        "--param-style",
+        choices=("pyramid", "ms_pixel", "raw"),
+        default="pyramid",
+        help="patch parameterization: logit octaves, clamped pixel octaves, or raw pixels",
+    )
+    parser.add_argument(
+        "--adam-beta1",
+        type=float,
+        default=0.9,
+        help="Adam beta1; 0.5 keeps adversarial updates responsive to the last few batches",
+    )
+    parser.add_argument(
+        "--grad-clip-norm",
+        type=float,
+        default=2.5,
+        help="global gradient-norm clip applied to the patch parameters each step",
+    )
+    parser.add_argument(
+        "--focal-hard-power",
+        type=float,
+        default=0.0,
+        help="power of the per-sample focal attack weight (failure + 0.08)^p, mean 1 over the "
+        "batch, so still-failing examples keep most of the gradient; 0 leaves the loss unchanged",
+    )
+    parser.add_argument(
         "--fpi-spatial-seed-bias",
         type=float,
         default=0.0,
@@ -349,6 +374,7 @@ def main() -> int:
         raw_refine_lr=args.raw_refine_lr,
         keep_raw_refine=args.keep_raw_refine,
         weight_decay=args.weight_decay,
+        adam_beta1=args.adam_beta1,
         min_lr_ratio=args.min_lr_ratio,
         warmup_steps=args.warmup_steps,
         ema_decay=args.ema_decay,
@@ -386,14 +412,17 @@ def main() -> int:
         fpi_topk=args.fpi_topk,
         fpi_class_margin=args.fpi_class_margin,
         hard_photo_mining_frac=args.hard_photo_mining_frac,
+        focal_hard_power=args.focal_hard_power,
         aux_loss_boost=args.aux_loss_boost,
         worst_model_weight=args.worst_model_weight,
         normalize_model_grads=args.normalize_model_grads,
+        grad_clip_norm=args.grad_clip_norm,
         fni_logit_loss_weight=args.fni_logit_loss_weight,
         attack_size_power=args.attack_size_power,
         distance_zoom_min=args.distance_zoom_min,
         distance_zoom_prob=args.distance_zoom_prob,
         pyramid_include_8px=args.pyramid_include_8px,
+        param_style=args.param_style,
         fpi_spatial_seed_bias=args.fpi_spatial_seed_bias,
         clean_cache_enabled=args.clean_cache,
         use_bf16=not args.no_bf16,
