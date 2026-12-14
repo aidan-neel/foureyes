@@ -166,14 +166,12 @@ def _run_stage(
         grad, attack, peaks, image_peaks = forward_ensemble_step(
             ctx.ensemble, batch, cfg, ctx.use_amp, step, model_ema, ctx.clean_cache
         )
-        batch.frames.backward(grad)
-        for photo_idx, peak in zip(indices, image_peaks, strict=True):
-            photo_ema[photo_idx] = 0.70 * photo_ema[photo_idx] + 0.30 * float(peak)
-
         reg_loss, tv, nps, gamut, ink_cmyk, ink_luma = _regularization_loss(
             patch_now, cfg, ctx.printer, ctx.paper_white
         )
-        reg_loss.backward()
+        torch.autograd.backward((batch.frames, reg_loss), (grad, None))
+        for photo_idx, peak in zip(indices, image_peaks, strict=True):
+            photo_ema[photo_idx] = 0.70 * photo_ema[photo_idx] + 0.30 * float(peak)
         torch.nn.utils.clip_grad_norm_(param.parameters(), max_norm=2.5)
         optimizer.step()
         param.clamp_if_raw()
