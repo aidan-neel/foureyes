@@ -146,7 +146,7 @@ def composite_fni_poster_batch(
         ).clamp(0.0, 1.0)
         contact = contact_ao_band(alpha, 1.9) * person
         occlusion = (0.36 * body_shadow + 0.42 * contact).clamp(0.0, 0.9)
-        arm_edge = pa.tensor_gaussian_blur(arms, max(0.010 * meta["side_px"], 1.0)) * alpha
+        arm_edge = pa.tensor_gaussian_blur(arms, 0.85) * alpha
         paper_shaded = (paper * (1.0 - 0.20 * arm_edge)).clamp(0.0, 1.0)
         background = (image * (1.0 - occlusion)).clamp(0.0, 1.0)
         psf = fx.camera_blur_sigma(photo.lighting, img_h)
@@ -203,15 +203,15 @@ def composite_fpi_poster_batch(
             bow_cm, curl_cm = cfg.poster_bow_cm, 0.55 if cfg.poster_bow_cm > 0.0 else 0.0
         else:
             side_cm = (
-                _uniform(*cfg.fpi_size_range_cm, rng, device)
+                _uniform(*cfg.fpi_size_range_cm, rng)
                 if cfg.fpi_size_range_cm is not None
-                else cfg.fpi_physical_side_cm * _uniform(*cfg.scale_jitter_range, rng, device)
+                else cfg.fpi_physical_side_cm * _uniform(*cfg.scale_jitter_range, rng)
             )
-            jitter_x = _uniform(-0.04 * valid_w, 0.04 * valid_w, rng, device)
-            jitter_y = _uniform(-0.03 * valid_h, 0.03 * valid_h, rng, device)
-            roll = _uniform(-2.5, 2.5, rng, device)
-            bow_cm = _uniform(0.4, 2.6, rng, device) if cfg.poster_bow_cm > 0.0 else 0.0
-            curl_cm = _uniform(0.35, 0.80, rng, device) if cfg.poster_bow_cm > 0.0 else 0.0
+            jitter_x = _uniform(-0.04 * valid_w, 0.04 * valid_w, rng)
+            jitter_y = _uniform(-0.03 * valid_h, 0.03 * valid_h, rng)
+            roll = _uniform(-2.5, 2.5, rng)
+            bow_cm = _uniform(0.4, 2.6, rng) if cfg.poster_bow_cm > 0.0 else 0.0
+            curl_cm = _uniform(0.35, 0.80, rng) if cfg.poster_bow_cm > 0.0 else 0.0
         side_px = min(
             base_side * (side_cm / DEFAULT_POSTER_SIDE_CM), 0.92 * valid_w, 0.92 * valid_h
         )
@@ -225,8 +225,8 @@ def composite_fpi_poster_batch(
                 photo.plane_abc, photo.wall_depth_m, img_h, img_w, focal_px
             )
             if not cfg.deterministic:
-                yaw += _uniform(-1.2, 1.2, rng, device)
-                pitch += _uniform(-0.8, 0.8, rng, device)
+                yaw += _uniform(-1.2, 1.2, rng)
+                pitch += _uniform(-0.8, 0.8, rng)
         quad, rot = _project_poster_quad(
             nx1 + 0.5 * side_px,
             ny1 + 0.5 * side_px,
@@ -295,11 +295,7 @@ def composite_fpi_poster_batch(
         if cfg.fpi_render_hardware:
             style = (
                 "tape"
-                if (
-                    photo.image_id % 2 == 0
-                    if cfg.deterministic
-                    else _uniform(0.0, 1.0, rng, device) < 0.5
-                )
+                if (photo.image_id % 2 == 0 if cfg.deterministic else _uniform(0.0, 1.0, rng) < 0.5)
                 else "pins"
             )
             composite = _render_mount_hardware(

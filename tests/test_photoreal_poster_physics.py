@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import math
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import torch
-from test_photoreal_paper_poster import SIZE
+from test_photoreal_paper_poster import SIZE, _fni_photo
 
+from yolo_patch_forge.photoreal.config import CompositeConfig
 from yolo_patch_forge.photoreal.paper_geometry import (
     _analytic_poster_alpha,
     _project_poster_quad,
+    compute_handheld_poster_quad,
+    compute_homography_grid_torch,
     wall_plane_yaw_pitch_deg,
 )
 from yolo_patch_forge.photoreal.paper_mounts import _render_mount_hardware
@@ -74,10 +80,59 @@ def test_wall_plane_pitch_sign_matches_a_wall_receding_downward() -> None:
 
 def test_wall_plane_angles_clamp_noisy_monocular_depth() -> None:
     yaw, pitch = wall_plane_yaw_pitch_deg((-40.0, 30.0, 3.0), 3.0, 640, 640, 576.0)
+    mild_yaw, _ = wall_plane_yaw_pitch_deg((-0.4, 0.0, 3.0), 3.0, 640, 640, 576.0)
+    raw_yaw = math.degrees(0.4 * 576.0 / (640.0 * 3.0))
 
-    assert yaw == pytest.approx(40.0)
-    assert pitch == pytest.approx(16.0)
+    assert yaw == pytest.approx(0.78 * 30.0)
+    assert pitch == pytest.approx(0.78 * 12.0)
+    assert mild_yaw == pytest.approx(0.78 * raw_yaw)
+    assert abs(mild_yaw) < raw_yaw
     assert wall_plane_yaw_pitch_deg((0.0, 0.0, 3.0), 0.0, 640, 640, 576.0) == (0.0, 0.0)
+
+
+def test_torch_homography_grid_matches_the_numpy_grid() -> None:
+    quad = np.array(((30.0, 26.0), (70.0, 34.0), (66.0, 74.0), (34.0, 70.0)), dtype=np.float32)
+    grid_np, inside_np = compute_homography_grid(quad, SIZE, SIZE)
+    grid_t, inside_t = compute_homography_grid_torch(quad, SIZE, SIZE, torch.device("cpu"))
+
+    assert torch.allclose(grid_t, torch.from_numpy(grid_np), atol=1e-5)
+    mismatched = int((inside_t.view(SIZE, SIZE) > 0.5).ne(torch.from_numpy(inside_np)).sum())
+    assert mismatched <= 12
+    assert int(inside_np.sum()) > 1000
+
+
+def test_poster_roll_follows_a_leaning_person() -> None:
+    kp = np.zeros((17, 3), dtype=np.float32)
+    level = _fni_photo()
+    leaning = np.asarray(level.keypoints_lb, dtype=np.float32).reshape(17, 3)
+    leaning[5], leaning[6] = (36.0, 25.0, 2.0), (60.0, 37.0, 2.0)
+    kp[:] = leaning
+    photo = replace(level, keypoints_lb=tuple(float(v) for v in kp.reshape(-1)))
+    cfg = CompositeConfig(deterministic=True, fni_mode="poster_handheld")
+
+    _, level_meta = compute_handheld_poster_quad(level, SIZE, SIZE, cfg=cfg)
+    _, tilt_meta = compute_handheld_poster_quad(photo, SIZE, SIZE, cfg=cfg)
+    expected = 0.65 * math.degrees(math.atan2(12.0, 24.0))
+
+    assert abs(level_meta["roll"]) < 1.4
+    assert tilt_meta["roll"] - level_meta["roll"] == pytest.approx(expected, abs=0.3)
+    assert tilt_meta["roll"] == pytest.approx(expected, abs=1.4)
+
+
+def test_far_small_board_renders_at_its_true_physical_pixel_scale() -> None:
+    photo = replace(_fni_photo(), torso_depth_m=9.0)
+    cfg = CompositeConfig(deterministic=True, fni_mode="poster_handheld")
+    focal, span = 0.85 * 640.0, 24.0
+
+    _, medium = compute_handheld_poster_quad(photo, 640, 640, side_cm=45.72, cfg=cfg)
+    _, tiny = compute_handheld_poster_quad(photo, 640, 640, side_cm=30.48, cfg=cfg)
+    medium_expected = 0.58 * focal * 0.4572 / 9.0 + 0.42 * span * (45.72 / 42.0)
+
+    assert medium["side_px_clamped_min"] == 0.0
+    assert medium["side_px"] == pytest.approx(medium_expected, rel=1e-6)
+    assert 24.0 < medium["side_px"] < 32.0
+    assert tiny["side_px_clamped_min"] == 1.0
+    assert tiny["side_px"] == pytest.approx(max(12.0, 0.04 * 640.0), rel=1e-6)
 
 
 @pytest.mark.parametrize("style", ["tape", "pins"])

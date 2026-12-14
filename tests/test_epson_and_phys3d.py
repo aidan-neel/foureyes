@@ -269,3 +269,38 @@ def test_phys3d_eot_cuda_throughput_at_batch_16_640px() -> None:
     print(f"phys3d_eot fwd+bwd throughput: {samples_per_sec:.1f} samples/sec (B=16, 640x640)")
 
     assert samples_per_sec > 10.0
+
+
+def test_saved_pngs_carry_srgb_icc_and_exact_physical_dimensions(tmp_path) -> None:
+    from PIL import ImageCms
+
+    from yolo_patch_forge.attacks.patch_io import save_patch_pngs, srgb_icc_profile
+
+    patch = torch.full((1, 3, 64, 64), 0.42)
+    raw_path, print_path = tmp_path / "raw.png", tmp_path / "print.png"
+    printer = PrinterConfig(
+        profile="epson_enhanced_matte", physical_width_cm=30.0, physical_height_cm=30.0
+    )
+    save_patch_pngs(patch, raw_path, print_path, printer)
+
+    with Image.open(raw_path) as raw:
+        assert raw.info["icc_profile"] == srgb_icc_profile()
+    with Image.open(print_path) as printed:
+        profile = ImageCms.ImageCmsProfile(io.BytesIO(printed.info["icc_profile"]))
+        dpi = float(printed.info["dpi"][0])
+        assert profile.profile.xcolor_space.strip().lower() == "rgb"
+        assert dpi == pytest.approx(300.0, abs=0.5)
+        assert printed.size[0] / dpi * 2.54 == pytest.approx(30.0, abs=0.1)
+        assert printed.size[1] / dpi * 2.54 == pytest.approx(30.0, abs=0.1)
+
+
+def test_letter_print_sheet_png_carries_srgb_icc_and_letter_dpi(tmp_path) -> None:
+    from yolo_patch_forge.attacks.patch_io import save_letter_print_sheet, srgb_icc_profile
+
+    sheet_path = tmp_path / "sheet.png"
+    save_letter_print_sheet(torch.full((1, 3, 32, 32), 0.6), sheet_path)
+
+    with Image.open(sheet_path) as sheet:
+        assert sheet.info["icc_profile"] == srgb_icc_profile()
+        assert float(sheet.info["dpi"][0]) == pytest.approx(300.0, abs=0.5)
+        assert sheet.size[0] / 300.0 * 2.54 == pytest.approx(8.5 * 2.54, abs=0.2)

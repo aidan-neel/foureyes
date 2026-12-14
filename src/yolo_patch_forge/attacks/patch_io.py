@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
+from PIL import Image, ImageCms, ImageDraw
 
 from yolo_patch_forge.config import PrinterConfig
 
@@ -14,6 +15,12 @@ _MAX_PRINT_SIDE_PX = 4096
 _LETTER_W_IN = 8.5
 _LETTER_H_IN = 11.0
 _MAX_TILE_CM = 19.0
+
+
+@lru_cache(maxsize=1)
+def srgb_icc_profile() -> bytes:
+    """Standard IEC61966-2.1 sRGB `iCCP` payload, so print RIPs see an explicit colour space."""
+    return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
 
 
 def patch_to_image(patch_srgb: torch.Tensor) -> Image.Image:
@@ -35,8 +42,9 @@ def save_patch_pngs(
     scaled down together so the physical size does not change.
     """
     image = patch_to_image(patch_srgb)
+    icc = srgb_icc_profile()
     raw_path.parent.mkdir(parents=True, exist_ok=True)
-    image.save(raw_path)
+    image.save(raw_path, icc_profile=icc)
 
     width = round(printer_cfg.physical_width_cm / 2.54 * printer_cfg.print_dpi)
     height = round(printer_cfg.physical_height_cm / 2.54 * printer_cfg.print_dpi)
@@ -45,7 +53,7 @@ def save_patch_pngs(
 
     print_path.parent.mkdir(parents=True, exist_ok=True)
     printed = image.resize((round(width * scale), round(height * scale)), Image.Resampling.LANCZOS)
-    printed.save(print_path, dpi=(dpi, dpi))
+    printed.save(print_path, dpi=(dpi, dpi), icc_profile=icc)
 
 
 def save_letter_print_sheet(
@@ -113,7 +121,7 @@ def save_letter_print_sheet(
     )
 
     png_path.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(png_path, dpi=(dpi, dpi))
+    sheet.save(png_path, dpi=(dpi, dpi), icc_profile=srgb_icc_profile())
     if pdf_path is not None:
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
         sheet.save(pdf_path, "PDF", resolution=float(dpi))

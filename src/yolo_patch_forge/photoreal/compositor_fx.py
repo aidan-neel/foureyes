@@ -11,6 +11,7 @@ from yolo_patch_forge.photoreal.config import CompositeConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
 from yolo_patch_forge.photoreal.photo_analysis import PhotoLightingStats, tensor_gaussian_blur
 from yolo_patch_forge.sim3d.isp import _jpeg_roundtrip
+from yolo_patch_forge.sim3d.physical_optics import jpeg_compress
 
 
 def sample_uniform(
@@ -21,6 +22,11 @@ def sample_uniform(
     device: torch.device,
 ) -> torch.Tensor:
     return (low + (high - low) * torch.rand(shape, generator=rng, dtype=torch.float32)).to(device)
+
+
+def sample_uniform_scalar(low: float, high: float, rng: torch.Generator | None) -> float:
+    """Draw one scalar on the generator's own device, so geometry never round-trips to GPU."""
+    return low + (high - low) * float(torch.rand((), generator=rng, dtype=torch.float32))
 
 
 def blend_drape_lighting(
@@ -214,7 +220,7 @@ def lighting_gains(
     light_rgb = ref.new_tensor(lighting.light_rgb).view(1, 3, 1, 1)
     exp_scale = lighting.exposure_scale / exp_div
     if not cfg.deterministic:
-        exp_scale *= float(sample_uniform((), *cfg.exposure_jitter_range, rng, ref.device).item())
+        exp_scale *= sample_uniform_scalar(*cfg.exposure_jitter_range, rng)
         light_rgb = light_rgb * sample_uniform(
             (1, 3, 1, 1), 1.0 - cfg.color_jitter, 1.0 + cfg.color_jitter, rng, ref.device
         )
@@ -270,6 +276,39 @@ def blend_fg_bg(
     return (bg_lin * (1.0 - eff_alpha) + fg_lin * eff_alpha).clamp(0.0, 1.0)
 
 
+def _jpeg_quality_draw(
+    lighting: PhotoLightingStats,
+    cfg: CompositeConfig,
+    rng: torch.Generator | None,
+) -> float | None:
+    """Quality for the 4:2:0 stage, or `None` when this frame skips JPEG entirely."""
+    if not (cfg.match_blur and cfg.match_noise):
+        return None
+    quality = float(lighting.jpeg_quality)
+    if cfg.deterministic:
+        return quality
+    if cfg.jpeg_prob <= 0.0 or sample_uniform_scalar(0.0, 1.0, rng) >= cfg.jpeg_prob:
+        return None
+    delta = int(torch.randint(-4, 4, (), generator=rng).item())
+
+    return float(max(68, min(95, int(quality) + delta)))
+
+
+def _jpeg_match(patched: torch.Tensor, quality: float) -> torch.Tensor:
+    """Apply 4:2:0 JPEG with straight-through gradients, on the frame's own device.
+
+    CUDA frames run the batched DCT, so a training step never copies a frame to the host for a
+    PIL encode/decode and back. CPU frames keep the PIL round trip, which is faster there and
+    leaves the deterministic audit renders byte-identical to the previous ones.
+    """
+    if patched.device.type != "cuda":
+        return _jpeg_roundtrip(patched, int(round(quality)))
+
+    q = patched.new_full((patched.shape[0],), float(quality))
+
+    return jpeg_compress(patched, q).clamp(0.0, 1.0)
+
+
 def apply_camera_matching(
     comp_srgb: torch.Tensor,
     eff_alpha: torch.Tensor,
@@ -278,7 +317,12 @@ def apply_camera_matching(
     rng: torch.Generator | None,
     region_mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Match sensor noise and photo JPEG quality in both training and deterministic bench."""
+    """Match sensor noise and photo JPEG quality in both training and deterministic bench.
+
+    Training draws the JPEG stage with probability `cfg.jpeg_prob`, which is both more faithful
+    to the sensor pipeline and cheaper than running it on every frame. The deterministic bench
+    always applies it, because the frozen renders were measured that way.
+    """
     patched = comp_srgb
     if cfg.match_noise and lighting.noise_std > 0.001:
         local_rng = torch.Generator(device="cpu").manual_seed(1337) if cfg.deterministic else rng
@@ -287,12 +331,9 @@ def apply_camera_matching(
         )
         patched = (patched + noise * lighting.noise_std * eff_alpha).clamp(0.0, 1.0)
 
-    if cfg.match_blur and cfg.match_noise:
-        q = int(lighting.jpeg_quality)
-        if not cfg.deterministic and cfg.jpeg_prob > 0.0:
-            delta = int(torch.randint(-4, 4, (), generator=rng).item())
-            q = max(68, min(95, q + delta))
-        jpeg = _jpeg_roundtrip(patched, q)
+    quality = _jpeg_quality_draw(lighting, cfg, rng)
+    if quality is not None:
+        jpeg = _jpeg_match(patched, quality)
         if region_mask is not None:
             active = F.max_pool2d((region_mask > 0.01).float(), kernel_size=17, stride=1, padding=8)
             patched = patched * (1.0 - active) + jpeg * active

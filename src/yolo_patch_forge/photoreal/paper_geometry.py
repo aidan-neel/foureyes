@@ -12,6 +12,7 @@ import torch.nn.functional as F
 from yolo_patch_forge.photoreal import compositor_fx as fx
 from yolo_patch_forge.photoreal import photo_analysis as pa
 from yolo_patch_forge.photoreal.config import DEFAULT_POSTER_SIDE_CM, CompositeConfig
+from yolo_patch_forge.photoreal.homography_grid import compute_homography_grid_torch
 from yolo_patch_forge.sim3d.isp import luminance
 
 if TYPE_CHECKING:
@@ -20,22 +21,28 @@ if TYPE_CHECKING:
 BoxXYXY = tuple[float, float, float, float]
 PosterGeometry = tuple[float, float, float, float, float]
 
+_WALL_KEYSTONE_DAMPING = 0.78
+_WALL_YAW_CLAMP_DEG = 30.0
+_WALL_PITCH_CLAMP_DEG = 12.0
+_SMALL_BOARD_SIDE_CM = 65.0
+_TORSO_ROLL_DAMPING = 0.65
+_TORSO_ROLL_CLAMP_DEG = 24.0
 
-def _uniform(lo: float, hi: float, rng: torch.Generator | None, device: torch.device) -> float:
-    return float(fx.sample_uniform((), lo, hi, rng, device).item())
+
+def _uniform(lo: float, hi: float, rng: torch.Generator | None) -> float:
+    return fx.sample_uniform_scalar(lo, hi, rng)
 
 
 def draw_board_side_cm(
     side_cm_range: tuple[float, float] | None,
     fixed_side_cm: float,
     rng: torch.Generator | None,
-    device: torch.device | None = None,
 ) -> float:
     """Draw one printed board side log-uniformly in `side_cm_range`, else keep the fixed side."""
     if side_cm_range is None:
         return fixed_side_cm
     lo, hi = side_cm_range
-    unit = _uniform(0.0, 1.0, rng, device if device is not None else torch.device("cpu"))
+    unit = _uniform(0.0, 1.0, rng)
 
     return float(math.exp(math.log(lo) + unit * math.log(hi / lo)))
 
@@ -54,16 +61,20 @@ def wall_plane_yaw_pitch_deg(
     the dimensionless camera-space slope the poster quad has to follow. A wall that recedes
     toward larger image x (`a > 0`) needs a negative yaw: `_rotation_matrix` then pushes the
     right-hand corners to larger camera `z`, so they project slightly smaller and farther.
+
+    Monocular depth on a flat textured wall (painted arches, a headboard) reads tens of degrees
+    of false tilt, so both angles are damped and clamped before they reach the quad. Real angled
+    walls still keystone; noisy flat walls no longer over-warp.
     """
     a, b, _ = plane_abc
     depth = max(float(wall_depth_m), 0.5)
     scale = float(focal_px) / depth
     dz_dx = (float(a) / max(img_w, 1)) * scale
     dz_dy = (float(b) / max(img_h, 1)) * scale
-    yaw_deg = float(np.clip(-math.degrees(dz_dx), -40.0, 40.0))
-    pitch_deg = float(np.clip(math.degrees(dz_dy), -16.0, 16.0))
+    yaw_deg = float(np.clip(-math.degrees(dz_dx), -_WALL_YAW_CLAMP_DEG, _WALL_YAW_CLAMP_DEG))
+    pitch_deg = float(np.clip(math.degrees(dz_dy), -_WALL_PITCH_CLAMP_DEG, _WALL_PITCH_CLAMP_DEG))
 
-    return yaw_deg, pitch_deg
+    return _WALL_KEYSTONE_DAMPING * yaw_deg, _WALL_KEYSTONE_DAMPING * pitch_deg
 
 
 def _rotation_matrix(yaw_deg: float, pitch_deg: float, roll_deg: float) -> np.ndarray:
@@ -139,6 +150,42 @@ def _shoulder_and_head(photo: PreparedFniPhoto) -> tuple[float, float, float, fl
     return span, center_x, shoulder_y, head_y
 
 
+def _torso_roll_deg(photo: PreparedFniPhoto) -> float:
+    """Damped tilt of the shoulder line, so a leaning person tilts the board with them."""
+    kp = _keypoints(photo)
+    if kp is None:
+        return 0.0
+    ls, rs = kp[pa.KP_LEFT_SHOULDER], kp[pa.KP_RIGHT_SHOULDER]
+    if min(ls[2], rs[2]) <= 0.0:
+        return 0.0
+    angle = math.degrees(math.atan2(float(rs[1] - ls[1]), float(rs[0] - ls[0])))
+    angle = (angle + 90.0) % 180.0 - 90.0
+
+    return float(
+        np.clip(_TORSO_ROLL_DAMPING * angle, -_TORSO_ROLL_CLAMP_DEG, _TORSO_ROLL_CLAMP_DEG)
+    )
+
+
+def _torso_height_px(photo: PreparedFniPhoto, span: float) -> float:
+    """Shoulder-to-hip length in pixels, with a shoulder-span fallback for hidden hips."""
+    kp = _keypoints(photo)
+    torso_kp = (pa.KP_LEFT_SHOULDER, pa.KP_RIGHT_SHOULDER, pa.KP_LEFT_HIP, pa.KP_RIGHT_HIP)
+    if kp is not None and min(kp[i, 2] for i in torso_kp) > 0.0:
+        sh_y = float(kp[pa.KP_LEFT_SHOULDER, 1] + kp[pa.KP_RIGHT_SHOULDER, 1]) * 0.5
+        hip_y = float(kp[pa.KP_LEFT_HIP, 1] + kp[pa.KP_RIGHT_HIP, 1]) * 0.5
+        if hip_y > sh_y + 4.0:
+            return hip_y - sh_y
+
+    return 1.2 * span
+
+
+def _body_placement_spread(side_cm: float) -> float:
+    """0 for a full 101.6 cm board, 1 for a small board free to sit anywhere on the torso."""
+    full_span = DEFAULT_POSTER_SIDE_CM - _SMALL_BOARD_SIDE_CM
+
+    return float(np.clip((DEFAULT_POSTER_SIDE_CM - side_cm) / full_span, 0.0, 1.0))
+
+
 def compute_handheld_poster_quad(
     photo: PreparedFniPhoto,
     img_h: int,
@@ -159,12 +206,12 @@ def compute_handheld_poster_quad(
     depth_side_px = focal_px * (side_cm / 100.0) / max(float(photo.torso_depth_m), 0.65)
     shoulder_side_px = span * (side_cm / 42.0)
     side_px = 0.58 * depth_side_px + 0.42 * shoulder_side_px
-    floor_scale = side_cm / DEFAULT_POSTER_SIDE_CM
-    lo_px, hi_px = 0.30 * min(img_h, img_w) * floor_scale, 0.96 * img_w
+    lo_px = max(12.0, 0.04 * min(img_h, img_w))
+    hi_px = 0.96 * img_w
     clamp = "min" if side_px <= lo_px else ("max" if side_px >= hi_px else "none")
     side_px_projected = side_px
     side_px = float(np.clip(side_px, lo_px, hi_px))
-    device = torch.device("cpu")
+    torso_h = _torso_height_px(photo, span)
     if cfg is None or cfg.deterministic:
         local = np.random.default_rng((int(photo.image_id) * 2654435761) & 0xFFFFFFFF)
         pose_scale = min(tilt_deg / 8.0, 1.0)
@@ -173,22 +220,30 @@ def compute_handheld_poster_quad(
         roll = float(local.uniform(-1.3, 1.3)) * pose_scale
         bow_x, bow_y, dx, dy = bow_cm, 0.34 * bow_cm, 0.0, 0.0
     else:
-        side_px = side_px * _uniform(0.86, 1.14, rng, device)
-        lo_px, hi_px = 0.28 * min(img_h, img_w) * floor_scale, 0.98 * img_w
+        side_px = side_px * _uniform(0.86, 1.14, rng)
+        lo_px, hi_px = max(12.0, 0.04 * min(img_h, img_w)), 0.98 * img_w
         if clamp == "none":
             clamp = "min" if side_px <= lo_px else ("max" if side_px >= hi_px else "none")
         side_px = float(np.clip(side_px, lo_px, hi_px))
-        yaw = _uniform(-tilt_deg, tilt_deg, rng, device)
-        pitch = _uniform(-0.75 * tilt_deg, 0.75 * tilt_deg, rng, device)
-        roll = _uniform(-0.60 * tilt_deg, 0.60 * tilt_deg, rng, device)
-        bow_x = _uniform(0.45, 2.50, rng, device) if bow_cm > 0.0 else 0.0
-        bow_y = _uniform(0.15, 0.90, rng, device) if bow_cm > 0.0 else 0.0
-        dx = _uniform(-0.04, 0.04, rng, device) * side_px
-        dy = _uniform(0.00, 0.04, rng, device) * side_px
+        yaw = _uniform(-tilt_deg, tilt_deg, rng)
+        pitch = _uniform(-0.75 * tilt_deg, 0.75 * tilt_deg, rng)
+        roll = _uniform(-0.60 * tilt_deg, 0.60 * tilt_deg, rng)
+        bow_x = _uniform(0.45, 2.50, rng) if bow_cm > 0.0 else 0.0
+        bow_y = _uniform(0.15, 0.90, rng) if bow_cm > 0.0 else 0.0
+        spread = _body_placement_spread(side_cm)
+        dx_amp = side_px * (0.04 + (0.22 * span / side_px - 0.04) * spread)
+        dy_amp = side_px * (0.04 + (0.38 * torso_h / side_px - 0.04) * spread)
+        dx = _uniform(-dx_amp, dx_amp, rng)
+        dy = _uniform(-0.30 * dy_amp * spread, dy_amp, rng)
+    roll = roll + _torso_roll_deg(photo)
 
-    center_y = top_y + 0.5 * side_px + dy
+    center_x, center_y = center_x + dx, top_y + 0.5 * side_px + dy
+    if cfg is not None and not cfg.deterministic:
+        half_side = 0.5 * side_px
+        center_x = float(np.clip(center_x, half_side, max(img_w - half_side, half_side)))
+        center_y = min(center_y, max(top_y + half_side, shoulder_y + 0.92 * torso_h))
     quad, _ = _project_poster_quad(
-        center_x + dx,
+        center_x,
         center_y,
         side_px,
         (img_h, img_w),
@@ -380,10 +435,9 @@ def _render_poster(
     spatial_mod: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     img_h, img_w = img_hw
-    grid_np, inside_np = pa.compute_homography_grid(quad, img_h, img_w)
     device = reflectance.device
-    grid = torch.from_numpy(grid_np).to(device=device, dtype=torch.float32).unsqueeze(0)
-    inside = torch.from_numpy(inside_np.astype(np.float32)).to(device).view(1, 1, img_h, img_w)
+    grid_hw, inside = compute_homography_grid_torch(quad, img_h, img_w, device)
+    grid = grid_hw.unsqueeze(0)
     alpha = _analytic_poster_alpha(grid)
     u, v = (grid * 0.5 + 0.5).clamp(0.0, 1.0).unbind(-1)
     height, normals = _paper_height_and_normals(u, v, geom, rot)

@@ -13,12 +13,13 @@ from yolo_patch_forge.photoreal.coco_photos import (
     PreparedFpiPhoto,
 )
 from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite_fpi_batch
+from yolo_patch_forge.photoreal.compositor_fx import apply_camera_matching
 from yolo_patch_forge.photoreal.config import CompositeConfig
 from yolo_patch_forge.photoreal.depth_surface import SurfaceMount
 from yolo_patch_forge.photoreal.frozen import FrozenCandidate
 from yolo_patch_forge.photoreal.paper_geometry import compute_handheld_poster_quad
 from yolo_patch_forge.photoreal.paper_mounts import find_best_poster_wall_mount
-from yolo_patch_forge.photoreal.photo_analysis import PhotoLightingStats
+from yolo_patch_forge.photoreal.photo_analysis import PhotoLightingStats, estimate_photo_lighting
 
 SIZE = 96
 LIGHTING = PhotoLightingStats(
@@ -333,3 +334,61 @@ def test_v3_fpi_split_carving_retires_v2_test_and_keeps_splits_disjoint(
     assert not (set(range(1, 11)) & {record.image_id for record in manifest.fpi_test})
     manifest.verify_disjoint()
     assert out_path.is_file()
+
+
+def _dark_clothing_scene(background: int, clothing: int) -> tuple[np.ndarray, np.ndarray]:
+    rgb = np.full((SIZE, SIZE, 3), background, dtype=np.uint8)
+    rgb[30:80, 36:60] = clothing
+    mask = np.zeros((SIZE, SIZE), dtype=np.float32)
+    mask[30:80, 36:60] = 1.0
+
+    return rgb, mask
+
+
+def test_dark_clothing_in_daylight_keeps_the_held_print_bright() -> None:
+    box = (36.0, 30.0, 60.0, 80.0)
+    bright_rgb, bright_mask = _dark_clothing_scene(210, 22)
+    dim_rgb, dim_mask = _dark_clothing_scene(46, 8)
+    bright = estimate_photo_lighting(bright_rgb, box, subject_mask=bright_mask)
+    dim = estimate_photo_lighting(dim_rgb, box, subject_mask=dim_mask)
+
+    assert bright.exposure_scale > 0.45
+    assert bright.exposure_scale > dim.exposure_scale
+    assert dim.exposure_scale < 0.30
+
+
+def _matching_cfg(jpeg_prob: float, *, deterministic: bool) -> CompositeConfig:
+    return CompositeConfig(
+        deterministic=deterministic,
+        media="paper",
+        match_blur=True,
+        match_noise=True,
+        jpeg_prob=jpeg_prob,
+        color_spill_strength=0.0,
+    )
+
+
+def test_training_jpeg_stage_honors_jpeg_prob_and_passes_gradients() -> None:
+    image = torch.rand((1, 3, 32, 32), generator=torch.Generator().manual_seed(21)) * 0.8 + 0.1
+    image.requires_grad_(True)
+    alpha = torch.ones((1, 1, 32, 32))
+    rng = torch.Generator().manual_seed(5)
+    off = apply_camera_matching(
+        image, alpha, LIGHTING, _matching_cfg(0.0, deterministic=False), rng
+    )
+    on = apply_camera_matching(image, alpha, LIGHTING, _matching_cfg(1.0, deterministic=False), rng)
+    on.sum().backward()
+
+    assert torch.allclose(off, image)
+    assert float((on.detach() - image.detach()).abs().max()) > 1e-3
+    assert image.grad is not None
+    assert bool(torch.isfinite(image.grad).all())
+    assert float(image.grad.abs().sum()) > 0.0
+
+
+def test_deterministic_bench_still_applies_the_jpeg_stage_at_zero_probability() -> None:
+    image = torch.rand((1, 3, 32, 32), generator=torch.Generator().manual_seed(22)) * 0.8 + 0.1
+    cfg = _matching_cfg(0.0, deterministic=True)
+    out = apply_camera_matching(image, torch.ones((1, 1, 32, 32)), LIGHTING, cfg, None)
+
+    assert float((out - image).abs().max()) > 1e-3

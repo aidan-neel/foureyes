@@ -19,7 +19,6 @@ from yolo_patch_forge.photoreal.board_size import (
 )
 from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto
 from yolo_patch_forge.photoreal.config import (
-    DEFAULT_POSTER_SIDE_CM,
     CompositeConfig,
     PhotorealTrainConfig,
 )
@@ -134,7 +133,7 @@ def test_quad_draws_a_side_in_range_and_refuses_it_in_deterministic_mode() -> No
     assert meta["side_cm"] == 61.0
 
 
-def test_poster_pixel_floor_scales_with_the_printed_side() -> None:
+def test_poster_pixel_floor_preserves_small_far_footprints() -> None:
     photo = _photo(torso_depth_m=9.0)
     deterministic = CompositeConfig(deterministic=True, fni_mode="poster_handheld")
 
@@ -142,8 +141,10 @@ def test_poster_pixel_floor_scales_with_the_printed_side() -> None:
     _, large = compute_handheld_poster_quad(photo, 640, 640, side_cm=101.6, cfg=deterministic)
 
     assert small["side_px_clamped_min"] == 1.0
-    assert small["side_px"] == pytest.approx(0.30 * 640 * 30.48 / DEFAULT_POSTER_SIDE_CM)
-    assert large["side_px"] == pytest.approx(0.30 * 640)
+    assert small["side_px"] == pytest.approx(max(12.0, 0.04 * 640))
+    assert large["side_px_clamped_min"] == 0.0
+    assert large["side_px"] > small["side_px"]
+    assert large["side_px"] < 0.30 * 640
 
 
 def test_placement_from_meta_counts_clamps_and_lifts() -> None:

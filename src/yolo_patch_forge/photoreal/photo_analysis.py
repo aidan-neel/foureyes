@@ -403,7 +403,11 @@ def estimate_photo_lighting(
         p_exp = max(float(np.percentile(roi_l[subj_roi], 88)) * 1.22, p_full)
         s_vals = box_l[subj_box] if int(subj_box.sum()) >= 16 else roi_l[subj_roi]
         raw_exp = 0.65 * p_exp + 0.35 * float(np.percentile(s_vals, 85)) * 1.38
-        exposure = float(np.clip(raw_exp, 0.24, 1.18))
+        # Black clothing drags the subject percentile far below the light the print sits in,
+        # so keep a floor at the surrounding scene's exposure unless the whole scene is dim.
+        ctx_l = roi_l[ctx_n] if int(ctx_n.sum()) >= 16 else roi_l.ravel()
+        ctx_exp = float(np.clip(float(np.percentile(ctx_l, 88)) * 1.12, 0.24, 1.18))
+        exposure = float(np.clip(max(raw_exp, 0.72 * ctx_exp), 0.24, 1.18))
         lx, ly = _fit_masked_light_dir(roi_l, subj_roi)
         local_bf = float(np.percentile(roi_l[subj_roi], 2))
     else:
