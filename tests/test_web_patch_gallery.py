@@ -305,3 +305,25 @@ def test_the_most_recently_frozen_patch_of_an_objective_is_listed_first(tmp_path
     ids = [item.entry.id for item in PatchGallery(tmp_path / "runs", tmp_path / "v1").patches()]
 
     assert ids == ["photoreal-fni_hill_final", "photoreal-fni_v9", "photoreal-fni_v9_ink15"]
+
+
+def test_board_range_falls_back_to_composite_fni_and_fpi_ranges(tmp_path: Path):
+    root = tmp_path / "runs" / "photoreal"
+    png(root / "fpi_multi" / "patch_raw.png")
+    _write(
+        root / "fpi_multi" / "train_metrics.json",
+        {"config": {"objective": "fpi", "composite": {"fpi_size_range_cm": [25.4, 101.6]}}},
+    )
+    png(root / "fni_multi" / "patch_raw.png")
+    _write(
+        root / "fni_multi" / "train_metrics.json",
+        {"config": {"objective": "fni", "composite": {"fni_board_side_cm_range": [30.48, 101.6]}}},
+    )
+
+    by_name = {
+        item.entry.name: item.entry
+        for item in PatchGallery(tmp_path / "runs", tmp_path / "v1").patches()
+    }
+
+    assert by_name["fpi_multi"].board_side_cm_range == (25.4, 101.6)
+    assert by_name["fni_multi"].board_side_cm_range == (30.48, 101.6)

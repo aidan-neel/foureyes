@@ -265,7 +265,8 @@ class PhotorealBackend:
             drape = drapes[photo.index % len(drapes)]
         else:
             deadline.check("finding the person")
-            record, extra_fg_mask = self._annotate_person(photo, device, estimate_depth=poster)
+            needs_depth = poster or comp.fni_mode == "v5"
+            record, extra_fg_mask = self._annotate_person(photo, device, estimate_depth=needs_depth)
             if poster and not fni_handheld_poster_eligible(record):
                 raise PhotoUnsuitableError(
                     f"this photo does not show a person who can hold a "

@@ -80,9 +80,8 @@ def _side_range(value: object) -> tuple[float, float] | None:
 def board_side_cm_range(run_dir: Path) -> tuple[float, float] | None:
     """The board sizes a patch was trained at, when its metadata records them.
 
-    Future training writes `board_side_cm_range: [min, max]` into frozen.json or
-    train_metrics.json (top level, or inside `config`). Absent or unreadable
-    metadata simply means the range is unknown.
+    Reads `board_side_cm_range` from frozen.json or train_metrics.json, falling back to the
+    composite FNI/FPI range keys saved by PhotorealTrainConfig.
     """
     frozen = read_json(run_dir / "frozen.json") or {}
     metrics = read_json(run_dir / "train_metrics.json") or {}
@@ -90,10 +89,14 @@ def board_side_cm_range(run_dir: Path) -> tuple[float, float] | None:
     sources: list[dict[str, object]] = [frozen, metrics]
     if isinstance(raw_config, dict):
         sources.append(raw_config)
+        composite = raw_config.get("composite")
+        if isinstance(composite, dict):
+            sources.append(composite)
     for source in sources:
-        parsed = _side_range(source.get("board_side_cm_range"))
-        if parsed is not None:
-            return parsed
+        for key in ("board_side_cm_range", "fni_board_side_cm_range", "fpi_size_range_cm"):
+            parsed = _side_range(source.get(key))
+            if parsed is not None:
+                return parsed
 
     return None
 
