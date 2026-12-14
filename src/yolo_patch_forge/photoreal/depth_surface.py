@@ -432,3 +432,48 @@ def compute_foreground_occlusion_mask(
     fg = cv2.GaussianBlur(fg, (3, 3), 0.7)
 
     return np.clip(fg, 0.0, 1.0).astype(np.float32)
+
+
+def compute_fni_foreground_occluder_mask(
+    depth_m: np.ndarray,
+    torso_depth_m: float,
+    torso_mask: np.ndarray,
+    *,
+    margin_frac: float = 0.14,
+    margin_m: float = 0.22,
+    dilation_frac: float = 0.18,
+) -> np.ndarray:
+    """Soft `[0, 1]` mask of everything strictly nearer to the camera than a person's torso.
+
+    Metric depth on a walking person puts an adjacent person, a bicycle, or a raised phone in
+    front of the torso plane. Those pixels have to occlude a held board instead of sitting
+    behind it. Speckle from monocular depth is dropped by an area filter, and the result is
+    limited to a dilated torso region so distant background never becomes an occluder.
+    """
+    z_map = np.asarray(depth_m, dtype=np.float32)
+    h, w = z_map.shape
+    torso_depth = float(torso_depth_m)
+    margin = max(margin_frac * torso_depth, margin_m)
+    near = np.clip((torso_depth - margin - z_map) / 0.10, 0.0, 1.0)
+    region = np.asarray(torso_mask, dtype=np.float32) > 0.5
+    if region.shape != (h, w):
+        resized = cv2.resize(region.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
+        region = resized > 0
+    if region.any():
+        ys, xs = np.nonzero(region)
+        span = max(float(xs.max() - xs.min()), float(ys.max() - ys.min()), 4.0)
+        rad = max(int(round(dilation_frac * span)), 2)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rad + 1, 2 * rad + 1))
+        region = cv2.dilate(region.astype(np.uint8), kernel) > 0
+    near = near * region
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (near > 0.5).astype(np.uint8), connectivity=8
+    )
+    keep = np.zeros_like(near)
+    min_area = max(int(0.002 * h * w), 24)
+    for index in range(1, count):
+        if int(stats[index, cv2.CC_STAT_AREA]) >= min_area:
+            keep[labels == index] = 1.0
+    near = cv2.GaussianBlur(near * keep, (3, 3), 0.8)
+
+    return np.clip(near, 0.0, 1.0).astype(np.float32)

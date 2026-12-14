@@ -214,6 +214,34 @@ def find_best_poster_wall_mount(
     return best
 
 
+def _corner_frames(
+    box: BoxXYXY, quad: np.ndarray | None
+) -> list[tuple[float, float, float, float]]:
+    """Corner centres with their outward bisector, from the projected quad or the box."""
+    if quad is None:
+        x1, y1, x2, y2 = box
+        return [
+            (x1, y1, -0.7071, -0.7071),
+            (x2, y1, 0.7071, -0.7071),
+            (x2, y2, 0.7071, 0.7071),
+            (x1, y2, -0.7071, 0.7071),
+        ]
+
+    corners = np.asarray(quad, dtype=np.float64).reshape(4, 2)
+    frames: list[tuple[float, float, float, float]] = []
+    for index in range(4):
+        center = corners[index]
+        next_vec = corners[(index + 1) % 4] - center
+        prev_vec = corners[(index - 1) % 4] - center
+        inward = next_vec / max(float(np.linalg.norm(next_vec)), 1e-6)
+        inward += prev_vec / max(float(np.linalg.norm(prev_vec)), 1e-6)
+        norm = float(np.linalg.norm(inward))
+        out_x, out_y = (-inward[0] / norm, -inward[1] / norm) if norm > 1e-6 else (0.0, 0.0)
+        frames.append((float(center[0]), float(center[1]), out_x, out_y))
+
+    return frames
+
+
 def _render_mount_hardware(
     composite: torch.Tensor,
     box: BoxXYXY,
@@ -222,6 +250,7 @@ def _render_mount_hardware(
     light_xy: tuple[float, float],
     exposure: float,
     visibility: torch.Tensor | None,
+    quad: np.ndarray | None = None,
 ) -> torch.Tensor:
     out = composite.clone()
     _, _, img_h, img_w = composite.shape
@@ -229,19 +258,14 @@ def _render_mount_hardware(
     side = max(x2 - x1, y2 - y1, 4.0)
     xs = torch.arange(img_w, device=out.device, dtype=torch.float32).view(1, 1, 1, img_w) + 0.5
     ys = torch.arange(img_h, device=out.device, dtype=torch.float32).view(1, 1, img_h, 1) + 0.5
-    corners = (
-        (x1, y1, 1.0, 1.0),
-        (x2, y1, -1.0, 1.0),
-        (x2, y2, -1.0, -1.0),
-        (x1, y2, 1.0, -1.0),
-    )
+    corners = _corner_frames(box, quad)
     if style == "tape":
         tape_len, tape_w = max(0.11 * side, 5.0), max(0.038 * side, 2.0)
         tape_rgb = (
             light_rgb.new_tensor((0.84, 0.79, 0.67)).view(1, 3, 1, 1) * light_rgb * exposure
         ).clamp(0.08, 0.96)
-        for cx, cy, sx, sy in corners:
-            ux, uy = sx * 0.7071, -sy * 0.7071
+        for cx, cy, out_x, out_y in corners:
+            ux, uy = -out_y, out_x
             up = (xs - cx) * ux + (ys - cy) * uy
             vp = (xs - cx) * (-uy) + (ys - cy) * ux
             tape_a = (1.0 - (up.abs() - 0.5 * tape_len) / 0.9).clamp(0.0, 1.0)
@@ -260,8 +284,8 @@ def _render_mount_hardware(
         light_rgb.new_tensor((0.28, 0.27, 0.26)).view(1, 3, 1, 1) * light_rgb * exposure
     ).clamp(0.05, 0.92)
     lx, ly = light_xy
-    for cx, cy, sx, sy in corners:
-        px, py = cx + sx * inset, cy + sy * inset
+    for cx, cy, out_x, out_y in corners:
+        px, py = cx - out_x * 1.4142 * inset, cy - out_y * 1.4142 * inset
         dist = torch.sqrt((xs - px).pow(2) + (ys - py).pow(2) + 1e-6)
         pin_a = (1.0 - (dist - 0.72 * radius) / 0.6).clamp(0.0, 1.0)
         spec = torch.exp(

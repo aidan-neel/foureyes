@@ -129,11 +129,11 @@ def erode_and_feather_v5_alpha(
     else:
         g_eroded = garment_m
 
-    feather = min(cfg.edge_feather_px, 1.4)
+    feather = min(cfg.edge_feather_px, 0.85)
     if feather < 0.25:
         return (quad_m * g_eroded * (1.0 - limb_m)).clamp(0.0, 1.0)
     soft_quad = (tensor_gaussian_blur(quad_m, feather) * quad_m).clamp(0.0, 1.0)
-    g_soft = (tensor_gaussian_blur(g_eroded, min(1.2, max(feather, 0.8))) * g_eroded).clamp(
+    g_soft = (tensor_gaussian_blur(g_eroded, min(0.85, max(feather, 0.6))) * g_eroded).clamp(
         0.0, 1.0
     )
     return (soft_quad * g_soft * (1.0 - limb_m)).clamp(0.0, 1.0)
@@ -191,7 +191,7 @@ def v5_retexture_and_match(
 
     if cfg.match_blur or cfg.match_noise or cfg.color_spill_strength > 0.0:
         lum = 0.2126 * out[:, 0:1] + 0.7152 * out[:, 1:2] + 0.0722 * out[:, 2:3]
-        sat_cap = min(max(0.58 + 0.72 * lighting.local_sat_mean, 0.60), 0.96)
+        sat_cap = min(max(0.86 + 0.22 * lighting.local_sat_mean, 0.88), 1.0)
         out = lum + (out - lum) * (1.0 - ink_a * (1.0 - sat_cap))
     if irrad is not None:
         ceil = (0.92 * irrad * (1.0 - bf) + bf + spec_rgb).clamp(0.0, 1.0)
@@ -229,7 +229,7 @@ def harmonize_and_clamp_radiance(
     if not (cfg.match_blur or cfg.match_noise or cfg.color_spill_strength > 0.0):
         return fg_lin.clamp(0.0, 1.0)
     lum = 0.2126 * fg_lin[:, 0:1] + 0.7152 * fg_lin[:, 1:2] + 0.0722 * fg_lin[:, 2:3]
-    sat_cap = min(max(0.55 + 0.75 * lighting.local_sat_mean, 0.58), 0.96)
+    sat_cap = min(max(0.86 + 0.22 * lighting.local_sat_mean, 0.88), 1.0)
     harmonized = lum + (fg_lin - lum) * sat_cap
     lum_h = 0.2126 * harmonized[:, 0:1] + 0.7152 * harmonized[:, 1:2] + 0.0722 * harmonized[:, 2:3]
     ceil = float(lighting.white_ceiling)
@@ -245,7 +245,10 @@ def blend_fg_bg(
     lighting: PhotoLightingStats,
     cfg: CompositeConfig,
     spill_scale: float,
+    *,
+    psf_sigma: float | None = None,
 ) -> torch.Tensor:
+    """Composite linear fg over bg with one calibrated camera-PSF blur of the print."""
     h = bg_lin.shape[2]
     fg_lin = harmonize_and_clamp_radiance(fg_lin, lighting, cfg)
     if cfg.color_spill_strength > 0.0:
@@ -255,7 +258,11 @@ def blend_fg_bg(
             fg_lin * (1.0 - spill_w)
             + tensor_gaussian_blur(bg_lin, max(2.0 * h / 640.0, 1.2)) * spill_w
         )
-    matched_blur = lighting.blur_sigma * (1.0 + 0.30 * max(float(h) / 640.0 - 1.0, 0.0))
+    matched_blur = (
+        psf_sigma
+        if psf_sigma is not None
+        else lighting.blur_sigma * (1.0 + 0.30 * max(float(h) / 640.0 - 1.0, 0.0))
+    )
     if cfg.match_blur and matched_blur >= 0.28:
         fg_lin = tensor_gaussian_blur(fg_lin, matched_blur)
 

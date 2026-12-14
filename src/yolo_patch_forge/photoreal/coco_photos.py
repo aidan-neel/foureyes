@@ -15,7 +15,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from yolo_patch_forge.photoreal.config import PhotoSplitConfig
 from yolo_patch_forge.photoreal.depth_model import DEFAULT_DEPTH_CACHE_DIR, MetricDepthEstimator
-from yolo_patch_forge.photoreal.depth_surface import MountKind, compute_foreground_occlusion_mask
+from yolo_patch_forge.photoreal.depth_surface import (
+    MountKind,
+    compute_fni_foreground_occluder_mask,
+    compute_foreground_occlusion_mask,
+)
 from yolo_patch_forge.photoreal.photo_analysis import (
     PhotoLightingStats,
     build_limb_occlusion_mask,
@@ -26,6 +30,7 @@ from yolo_patch_forge.photoreal.photo_analysis import (
     rasterize_coco_polygons,
     resize_and_letterbox_np,
 )
+from yolo_patch_forge.photoreal.photo_tensors import PAD_GRAY, fp16_hw, lb_fp16
 from yolo_patch_forge.photoreal.shirt_surface import (
     build_torso_height_and_uv,
     decompose_shirt_intrinsic,
@@ -43,7 +48,6 @@ from yolo_patch_forge.photoreal.surface_fit import (
 
 SplitName = Literal["train", "val", "test"]
 DEFAULT_PARSING_CACHE_DIR = Path("runs/photoreal/parsing_cache/masks")
-_PAD_GRAY = 114.0 / 255.0
 
 
 class FniPhotoRecord(BaseModel):
@@ -163,6 +167,7 @@ class PreparedFniPhoto:
     torso_depth_m: float = 2.0
     keypoints_lb: tuple[float, ...] | None = None
     arm_mask: torch.Tensor | None = None  # (1, H, W) float16
+    fg_occluder_mask: torch.Tensor | None = None  # (1, H, W) float16 nearer than the torso
 
 
 @dataclass(frozen=True)
@@ -177,6 +182,7 @@ class PreparedFpiPhoto:
     fg_occluder_mask: torch.Tensor | None = None
     mount_kind: MountKind = "wall"
     wall_depth_m: float = 2.5
+    plane_abc: tuple[float, float, float] | None = None
 
 
 def _load_rgb(path: Path) -> np.ndarray:
@@ -233,17 +239,6 @@ def carve_v3_fpi_poster_splits(
     )
 
 
-def _fp16_hw(arr: np.ndarray, add_ch: bool = False) -> torch.Tensor:
-    return torch.from_numpy((arr[None, ...] if add_ch else arr).copy()).to(torch.float16)
-
-
-def _lb_fp16(
-    arr: np.ndarray, img_size: int, pv: float, *, add_ch: bool = False, chw: bool = False
-) -> torch.Tensor:
-    lb = resize_and_letterbox_np(arr, img_size, pad_value=pv)[0]
-    return _fp16_hw(lb.transpose(2, 0, 1) if chw else lb, add_ch=add_ch)
-
-
 def _scale_box(
     box: tuple[float, float, float, float], scale: float, pad_x: int, pad_y: int
 ) -> tuple[float, float, float, float]:
@@ -276,6 +271,7 @@ def prepare_fni_photo(
     surface_cache_dir: Path = DEFAULT_SURFACE_CACHE_DIR,
     use_surface_cache: bool = True,
     surface_device: str = "cpu",
+    extra_fg_mask: np.ndarray | None = None,
 ) -> PreparedFniPhoto:
     """Load and pre-process one FNI person photo into letterboxed CPU fp16 tensors."""
     img_path = coco_dir / "images" / record.file_name
@@ -358,7 +354,7 @@ def prepare_fni_photo(
         s_lum = 0.2126 * s_rgb[..., 0] + 0.7152 * s_rgb[..., 1] + 0.0722 * s_rgb[..., 2]
         sh_lin_np = np.clip(s_lum / max(lighting.exposure_scale, 0.1), 0.08, 2.4).astype(np.float32)
         alb_luma, mtf_sigma = fitted.shirt_albedo_luma, fitted.shirt_mtf_sigma
-        w_score, sh_rgb_t = fitted.wrinkle_score, _lb_fp16(s_rgb, img_size, 1.0, chw=True)
+        w_score, sh_rgb_t = fitted.wrinkle_score, lb_fp16(s_rgb, img_size, 1.0, chw=True)
         sh_coeffs_t = torch.from_numpy(fitted.sh_coeffs).float()
     else:
         if depth_m_loaded is None:
@@ -375,7 +371,7 @@ def prepare_fni_photo(
         w_score, sh_rgb_t, sh_coeffs_t = intr.wrinkle_score, None, None
 
     d_cache = depth_cache_dir / f"coco_{record.image_id}.npy"
-    torso_depth = 2.0
+    torso_depth, d_raw = 2.0, None
     if d_cache.is_file():
         d_raw = (
             depth_m_loaded
@@ -385,16 +381,20 @@ def prepare_fni_photo(
         q_mask = quad_poly > 0.5
         if q_mask.any():
             torso_depth = float(np.clip(np.median(d_raw[q_mask]), 0.5, 10.0))
+    fg_occ_np = extra_fg_mask
+    if d_raw is not None:
+        depth_occ = compute_fni_foreground_occluder_mask(d_raw, torso_depth, person_m)
+        fg_occ_np = depth_occ if fg_occ_np is None else np.maximum(fg_occ_np, depth_occ)
 
     rgb_lb, scale, pad_x, pad_y = resize_and_letterbox_np(
-        rgb_u8.astype(np.float32) / 255.0, img_size, pad_value=_PAD_GRAY
+        rgb_u8.astype(np.float32) / 255.0, img_size, pad_value=PAD_GRAY
     )
     h_grid, inside = compute_homography_grid(
         quad * scale + np.array([pad_x, pad_y], dtype=np.float32), img_size, img_size
     )
     kp_lb = kp.copy()
     kp_lb[:, 0], kp_lb[:, 1] = kp[:, 0] * scale + pad_x, kp[:, 1] * scale + pad_y
-    limb_t = _lb_fp16(limb_m, img_size, 0.0, add_ch=True)
+    limb_t = lb_fp16(limb_m, img_size, 0.0, add_ch=True)
     arm_p = next(
         (
             p
@@ -410,29 +410,29 @@ def prepare_fni_photo(
     if arm_p is not None and (raw_arm := cv2.imread(str(arm_p), cv2.IMREAD_GRAYSCALE)) is not None:
         if raw_arm.shape != (wh, ww):
             raw_arm = cv2.resize(raw_arm, (ww, wh), interpolation=cv2.INTER_LINEAR)
-        arm_t = _lb_fp16(
+        arm_t = lb_fp16(
             (raw_arm.astype(np.float32) / 255.0).clip(0.0, 1.0), img_size, 0.0, add_ch=True
         )
     bx_scale = scale * w_sc
 
     return PreparedFniPhoto(
         image_id=record.image_id,
-        image_srgb=_fp16_hw(rgb_lb.transpose(2, 0, 1)),
-        person_mask=_lb_fp16(person_m, img_size, 0.0, add_ch=True),
+        image_srgb=fp16_hw(rgb_lb.transpose(2, 0, 1)),
+        person_mask=lb_fp16(person_m, img_size, 0.0, add_ch=True),
         limb_mask=limb_t,
-        shirt_shading=_lb_fp16(sh, img_size, 1.0, add_ch=True),
-        shirt_flow=_lb_fp16(fl, img_size, 0.0),
-        homography_grid=_fp16_hw(h_grid),
-        quad_mask=_fp16_hw(inside.astype(np.float32), True),
+        shirt_shading=lb_fp16(sh, img_size, 1.0, add_ch=True),
+        shirt_flow=lb_fp16(fl, img_size, 0.0),
+        homography_grid=fp16_hw(h_grid),
+        quad_mask=fp16_hw(inside.astype(np.float32), True),
         gt_person_box=_scale_box(record.bbox_xyxy, bx_scale, pad_x, pad_y),
         lighting=lighting,
-        garment_mask=_lb_fp16(garment_m, img_size, 0.0, add_ch=True),
-        surface_uv_grid=_fp16_hw(resize_and_letterbox_np(uv_np, img_size, pad_value=0.0)[0]),
-        crease_visibility=_lb_fp16(crease_np, img_size, 1.0, add_ch=True),
-        shirt_albedo_rgb=_lb_fp16(alb_np, img_size, 0.45, chw=True),
-        shirt_shading_lin=_lb_fp16(sh_lin_np, img_size, 1.0, add_ch=True),
-        shirt_specular=_lb_fp16(spec_np, img_size, 0.0, chw=True),
-        shirt_weave_hp=_lb_fp16(weave_np, img_size, 1.0, add_ch=True),
+        garment_mask=lb_fp16(garment_m, img_size, 0.0, add_ch=True),
+        surface_uv_grid=fp16_hw(resize_and_letterbox_np(uv_np, img_size, pad_value=0.0)[0]),
+        crease_visibility=lb_fp16(crease_np, img_size, 1.0, add_ch=True),
+        shirt_albedo_rgb=lb_fp16(alb_np, img_size, 0.45, chw=True),
+        shirt_shading_lin=lb_fp16(sh_lin_np, img_size, 1.0, add_ch=True),
+        shirt_specular=lb_fp16(spec_np, img_size, 0.0, chw=True),
+        shirt_weave_hp=lb_fp16(weave_np, img_size, 1.0, add_ch=True),
         shirt_albedo_luma=alb_luma,
         shirt_mtf_sigma=mtf_sigma,
         wrinkle_score=w_score,
@@ -441,6 +441,9 @@ def prepare_fni_photo(
         torso_depth_m=torso_depth,
         keypoints_lb=tuple(float(v) for v in kp_lb.reshape(-1)),
         arm_mask=arm_t,
+        fg_occluder_mask=(
+            lb_fp16(fg_occ_np, img_size, 0.0, add_ch=True) if fg_occ_np is not None else None
+        ),
     )
 
 
@@ -458,7 +461,7 @@ def prepare_fpi_photo(
     raw_box = (nx1 * orig_w, ny1 * orig_h, nx2 * orig_w, ny2 * orig_h)
     lighting = estimate_photo_lighting(rgb_u8, raw_box)
     rgb_lb, scale, pad_x, pad_y = resize_and_letterbox_np(
-        rgb_u8.astype(np.float32) / 255.0, img_size, pad_value=_PAD_GRAY
+        rgb_u8.astype(np.float32) / 255.0, img_size, pad_value=PAD_GRAY
     )
     nw, nh = max(1, int(round(orig_w * scale))), max(1, int(round(orig_h * scale)))
 
@@ -471,15 +474,16 @@ def prepare_fpi_photo(
                 fg_orig = compute_foreground_occlusion_mask(
                     depth_m, record.plane_abc, record.wall_depth_m
                 )
-                fg_tensor = _lb_fp16(fg_orig, img_size, 0.0, add_ch=True)
+                fg_tensor = lb_fp16(fg_orig, img_size, 0.0, add_ch=True)
 
     return PreparedFpiPhoto(
         image_id=record.image_id,
-        image_srgb=_fp16_hw(rgb_lb.transpose(2, 0, 1)),
+        image_srgb=fp16_hw(rgb_lb.transpose(2, 0, 1)),
         valid_rect=(pad_x, pad_y, pad_x + nw, pad_y + nh),
         placement_box=_scale_box(raw_box, scale, pad_x, pad_y),
         lighting=lighting,
         fg_occluder_mask=fg_tensor,
         mount_kind=record.mount_kind,
         wall_depth_m=record.wall_depth_m,
+        plane_abc=record.plane_abc,
     )

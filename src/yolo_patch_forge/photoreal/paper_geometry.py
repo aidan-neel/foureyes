@@ -39,6 +39,32 @@ def draw_board_side_cm(
     return float(math.exp(math.log(lo) + unit * math.log(hi / lo)))
 
 
+def wall_plane_yaw_pitch_deg(
+    plane_abc: tuple[float, float, float],
+    wall_depth_m: float,
+    img_h: int,
+    img_w: int,
+    focal_px: float,
+) -> tuple[float, float]:
+    """Yaw and pitch in degrees of a fitted wall plane, as poster keystone angles.
+
+    `depth_surface` fits `z(x_n, y_n) = a * x_n + b * y_n + c` over normalized image
+    coordinates, so `a / img_w` is depth per pixel. Scaling it by `focal / depth` makes it
+    the dimensionless camera-space slope the poster quad has to follow. A wall that recedes
+    toward larger image x (`a > 0`) needs a negative yaw: `_rotation_matrix` then pushes the
+    right-hand corners to larger camera `z`, so they project slightly smaller and farther.
+    """
+    a, b, _ = plane_abc
+    depth = max(float(wall_depth_m), 0.5)
+    scale = float(focal_px) / depth
+    dz_dx = (float(a) / max(img_w, 1)) * scale
+    dz_dy = (float(b) / max(img_h, 1)) * scale
+    yaw_deg = float(np.clip(-math.degrees(dz_dx), -40.0, 40.0))
+    pitch_deg = float(np.clip(math.degrees(dz_dy), -16.0, 16.0))
+
+    return yaw_deg, pitch_deg
+
+
 def _rotation_matrix(yaw_deg: float, pitch_deg: float, roll_deg: float) -> np.ndarray:
     cy, sy = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
     cp, sp = math.cos(math.radians(pitch_deg)), math.sin(math.radians(pitch_deg))
@@ -267,6 +293,60 @@ def _poster_irradiance(
     return (ndotl * light_rgb * exposure).clamp(0.04, 2.2)
 
 
+def _analytic_poster_alpha(grid: torch.Tensor) -> torch.Tensor:
+    """Sub-pixel anti-aliased poster coverage from the homography UV grid's local Jacobian.
+
+    The homography maps every pixel centre to poster UV, so `|grad u|` is UV per pixel and
+    `u / |grad u|` is the distance to the `u = 0` edge in pixels. Ramping that signed
+    distance over one pixel gives a crisp edge with no translucent halo to smear background.
+    """
+    u_raw = grid[..., 0] * 0.5 + 0.5
+    v_raw = grid[..., 1] * 0.5 + 0.5
+    du_dy, du_dx = torch.gradient(u_raw, dim=(1, 2))
+    dv_dy, dv_dx = torch.gradient(v_raw, dim=(1, 2))
+    grad_u = torch.sqrt(du_dx.square() + du_dy.square()).clamp_min(1e-6)
+    grad_v = torch.sqrt(dv_dx.square() + dv_dy.square()).clamp_min(1e-6)
+    dist_u = torch.minimum(u_raw, 1.0 - u_raw) / grad_u
+    dist_v = torch.minimum(v_raw, 1.0 - v_raw) / grad_v
+    coverage = (torch.minimum(dist_u, dist_v) + 0.5).clamp(0.0, 1.0)
+    clipped = (
+        (u_raw <= -0.024) | (u_raw >= 1.024) | (v_raw <= -0.024) | (v_raw >= 1.024)
+    ).unsqueeze(1)
+
+    return coverage.unsqueeze(1) * (~clipped).to(coverage.dtype)
+
+
+def luma_spatial_modulation(
+    image_lin: torch.Tensor,
+    region: torch.Tensor,
+    *,
+    lo: float,
+    hi: float,
+    blend: float,
+    sigma_px: float,
+) -> torch.Tensor:
+    """Low-frequency illumination field of the real scene, clamped and partially applied.
+
+    Real shadows, sunbeams and lamp falloff cross the scene at a scale far larger than the
+    poster, so dividing the smoothed luma by its regional median transfers that field onto
+    the print instead of lighting the poster with one flat exposure.
+    """
+    luma = luminance(image_lin)
+    smooth = pa.tensor_gaussian_blur(luma, max(float(sigma_px), 1.0))
+    weight = region.clamp(0.0, 1.0)
+    mean = (smooth * weight).sum() / weight.sum().clamp_min(1.0)
+    field = (smooth / mean.clamp_min(1e-4)).clamp(lo, hi)
+
+    return (1.0 + weight * blend * (field - 1.0)).clamp(0.55, 1.55)
+
+
+def contact_ao_band(alpha: torch.Tensor, sigma_px: float) -> torch.Tensor:
+    """Tight ambient-occlusion band hugging the outside of a composited edge."""
+    outside = pa.tensor_gaussian_blur(alpha, max(float(sigma_px), 0.5)) * (1.0 - alpha)
+
+    return outside.clamp(0.0, 1.0)
+
+
 def _render_poster(
     reflectance: torch.Tensor,
     quad: np.ndarray,
@@ -277,12 +357,14 @@ def _render_poster(
     light_rgb: torch.Tensor,
     exposure: float,
     sh_coeffs: torch.Tensor | None,
+    spatial_mod: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     img_h, img_w = img_hw
     grid_np, inside_np = pa.compute_homography_grid(quad, img_h, img_w)
     device = reflectance.device
     grid = torch.from_numpy(grid_np).to(device=device, dtype=torch.float32).unsqueeze(0)
     inside = torch.from_numpy(inside_np.astype(np.float32)).to(device).view(1, 1, img_h, img_w)
+    alpha = _analytic_poster_alpha(grid)
     u, v = (grid * 0.5 + 0.5).clamp(0.0, 1.0).unbind(-1)
     height, normals = _paper_height_and_normals(u, v, geom, rot)
     rho = fx.sample_reflectance_sharp(reflectance, grid.clamp(-1.0, 1.0), inside)
@@ -291,14 +373,26 @@ def _render_poster(
         * torch.cos(2.0 * math.pi * (23.0 * u - 41.0 * v))
     ).unsqueeze(1)
     irradiance = _poster_irradiance(normals, lighting, light_rgb, exposure, sh_coeffs)
+    if spatial_mod is not None:
+        irradiance = (irradiance * spatial_mod).clamp(0.02, 2.6)
     sheen = 0.045 * (1.0 - normals[:, 2:3].clamp(0.0, 1.0)).pow(1.5) * luminance(irradiance)
     floor = float(lighting.black_floor)
     rendered = (rho * tooth * irradiance + sheen) * (1.0 - floor) + floor
 
-    return rendered.clamp(0.0, 1.0), inside, (height * geom[0]).clamp_min(0.0).unsqueeze(1)
+    return rendered.clamp(0.0, 1.0), alpha, (height * geom[0]).clamp_min(0.0).unsqueeze(1)
 
 
 def _real_arm_overlay(photo: PreparedFniPhoto, device: torch.device) -> torch.Tensor:
     arm = photo.arm_mask if photo.arm_mask is not None else photo.limb_mask
 
     return arm.to(device=device, dtype=torch.float32).unsqueeze(0).clamp(0.0, 1.0)
+
+
+def _fg_occluder_overlay(photo: PreparedFniPhoto, device: torch.device) -> torch.Tensor | None:
+    """Foreground people and props nearer to the camera than the held board, if any."""
+    if photo.fg_occluder_mask is None:
+        return None
+
+    mask = photo.fg_occluder_mask.to(device=device, dtype=torch.float32).unsqueeze(0)
+
+    return mask.clamp(0.0, 1.0)

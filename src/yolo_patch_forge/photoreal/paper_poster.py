@@ -12,11 +12,15 @@ from yolo_patch_forge.photoreal import compositor_fx as fx
 from yolo_patch_forge.photoreal import photo_analysis as pa
 from yolo_patch_forge.photoreal.config import DEFAULT_POSTER_SIDE_CM, CompositeConfig
 from yolo_patch_forge.photoreal.paper_geometry import (
+    _fg_occluder_overlay,
     _project_poster_quad,
     _real_arm_overlay,
     _render_poster,
     _uniform,
     compute_handheld_poster_quad,
+    contact_ao_band,
+    luma_spatial_modulation,
+    wall_plane_yaw_pitch_deg,
 )
 from yolo_patch_forge.photoreal.paper_mounts import (
     _render_mount_hardware,
@@ -97,7 +101,7 @@ def composite_fni_poster_batch(
             0.0,
             float(photo.image_id % 17) * 0.37,
         )
-        paper, inside, _ = _render_poster(
+        paper, alpha, _ = _render_poster(
             reflectance[index : index + 1],
             quad,
             (img_h, img_w),
@@ -107,14 +111,19 @@ def composite_fni_poster_batch(
             light_rgb,
             exposure,
             sh_coeffs,
+            spatial_mod=luma_spatial_modulation(
+                image,
+                photo.person_mask.to(device=device, dtype=torch.float32).unsqueeze(0),
+                lo=0.70,
+                hi=1.32,
+                blend=0.40,
+                sigma_px=max(0.05 * float(min(img_h, img_w)), 5.0),
+            ),
         )
-        feather = min(max(cfg.edge_feather_px, 0.7), 1.4)
-        alpha = (
-            pa.tensor_gaussian_blur(inside, feather) * inside
-            if cfg.edge_feather_px >= 0.25
-            else inside
-        ).clamp(0.0, 1.0)
         arms = _real_arm_overlay(photo, device)
+        occluder = _fg_occluder_overlay(photo, device)
+        if occluder is not None:
+            arms = torch.maximum(arms, occluder)
         paper_alpha = (alpha * (1.0 - arms)).clamp(0.0, 1.0)
         lx, ly = photo.lighting.light_dir_xy
         shadow_shift = (
@@ -132,17 +141,17 @@ def composite_fni_poster_batch(
             * below
             * (1.0 - alpha)
         ).clamp(0.0, 1.0)
-        arm_edge = pa.tensor_gaussian_blur(arms, max(0.010 * meta["side_px"], 1.0)) * inside
+        contact = contact_ao_band(alpha, 1.9) * person
+        occlusion = (0.36 * body_shadow + 0.42 * contact).clamp(0.0, 0.9)
+        arm_edge = pa.tensor_gaussian_blur(arms, max(0.010 * meta["side_px"], 1.0)) * alpha
         paper_shaded = (paper * (1.0 - 0.20 * arm_edge)).clamp(0.0, 1.0)
-        background = (image * (1.0 - 0.36 * body_shadow)).clamp(0.0, 1.0)
-        composite = fx.blend_fg_bg(background, paper_shaded, paper_alpha, photo.lighting, cfg, 0.32)
-        if cfg.match_blur and photo.shirt_mtf_sigma > 0.45:
-            sigma = math.sqrt(max(photo.shirt_mtf_sigma**2 - 0.35**2, 0.0))
-            if sigma >= 0.25:
-                composite = (
-                    composite * (1.0 - paper_alpha)
-                    + pa.tensor_gaussian_blur(composite, sigma) * paper_alpha
-                ).clamp(0.0, 1.0)
+        background = (image * (1.0 - occlusion)).clamp(0.0, 1.0)
+        psf = photo.lighting.blur_sigma * (1.0 + 0.30 * max(float(img_h) / 640.0 - 1.0, 0.0))
+        if photo.shirt_mtf_sigma > 0.45:
+            psf = max(psf, math.sqrt(max(photo.shirt_mtf_sigma**2 - 0.35**2, 0.0)))
+        composite = fx.blend_fg_bg(
+            background, paper_shaded, paper_alpha, photo.lighting, cfg, 0.0, psf_sigma=psf
+        )
         frames.append(
             fx.apply_camera_matching(
                 linear_to_srgb(composite),
@@ -206,17 +215,28 @@ def composite_fpi_poster_batch(
         nx1 = min(max(center_x + jitter_x - 0.5 * side_px, float(vx0)), float(vx1) - side_px)
         ny1 = min(max(y1 + jitter_y, float(vy0)), float(vy1) - side_px)
         box = (float(nx1), float(ny1), float(nx1 + side_px), float(ny1 + side_px))
+        focal_px = 0.9 * max(img_h, img_w)
+        yaw, pitch = 0.0, 0.0
+        if photo.plane_abc is not None:
+            yaw, pitch = wall_plane_yaw_pitch_deg(
+                photo.plane_abc, photo.wall_depth_m, img_h, img_w, focal_px
+            )
+            if not cfg.deterministic:
+                yaw += _uniform(-1.2, 1.2, rng, device)
+                pitch += _uniform(-0.8, 0.8, rng, device)
         quad, rot = _project_poster_quad(
             nx1 + 0.5 * side_px,
             ny1 + 0.5 * side_px,
             side_px,
             (img_h, img_w),
-            0.9 * max(img_h, img_w),
-            (0.0, 0.0, roll),
+            focal_px,
+            (yaw, pitch, roll),
         )
         light_rgb, exposure = fx.lighting_gains(photo.lighting, cfg, rng, image, exp_div=0.75)
         geom = (side_cm, bow_cm, 0.40 * bow_cm, curl_cm, float(photo.image_id % 19) * 0.41)
-        paper, inside, lift = _render_poster(
+        wall_region = torch.zeros((1, 1, img_h, img_w), device=device, dtype=torch.float32)
+        wall_region[:, :, int(vy0) : int(vy1), int(vx0) : int(vx1)] = 1.0
+        paper, alpha, lift = _render_poster(
             reflectance[index : index + 1],
             quad,
             (img_h, img_w),
@@ -226,6 +246,14 @@ def composite_fpi_poster_batch(
             light_rgb,
             exposure,
             None,
+            spatial_mod=luma_spatial_modulation(
+                image,
+                wall_region,
+                lo=0.60,
+                hi=1.40,
+                blend=0.60,
+                sigma_px=max(0.055 * float(min(img_h, img_w)), 6.0),
+            ),
         )
         visibility = (
             (
@@ -235,29 +263,30 @@ def composite_fpi_poster_batch(
             else None
         )
         lx, ly = photo.lighting.light_dir_xy
-        lift_weight = (0.35 + 0.65 * (lift / max(curl_cm + bow_cm, 0.4)).clamp(0.0, 1.0)) * inside
+        lift_weight = (0.35 + 0.65 * (lift / max(curl_cm + bow_cm, 0.4)).clamp(0.0, 1.0)) * alpha
         shifted = fx.shift_2d(
             lift_weight,
             int(round(-lx * side_px * 0.045)),
             int(round(max(-ly, 0.20) * side_px * 0.045)),
         )
+        contact = contact_ao_band(alpha, 1.9)
         shadow_map = (
-            0.55 * pa.tensor_gaussian_blur(shifted, max(side_px * 0.032, 1.8))
-            + 0.45 * pa.tensor_gaussian_blur(inside, max(side_px * 0.008, 1.0))
+            0.42 * pa.tensor_gaussian_blur(shifted, max(side_px * 0.032, 1.8))
+            + 0.33 * pa.tensor_gaussian_blur(lift_weight, max(side_px * 0.008, 1.0))
+            + 0.55 * contact
         ).clamp(0.0, 1.0)
         if visibility is not None:
             shadow_map *= visibility
         tint = image.new_tensor((1.05, 1.00, 0.91)).view(1, 3, 1, 1)
         background = image * (
-            1.0 - cfg.fpi_shadow_strength * shadow_map * tint * (1.0 - inside)
+            1.0 - cfg.fpi_shadow_strength * shadow_map * tint * (1.0 - alpha)
         ).clamp(0.0, 1.0)
-        feather = min(cfg.edge_feather_px * (float(img_h) / 1024.0), 0.70)
-        alpha = (pa.tensor_gaussian_blur(inside, feather) if feather >= 0.25 else inside).clamp(
-            0.0, 1.0
-        )
         if visibility is not None:
-            alpha *= visibility
-        composite = fx.blend_fg_bg(background, paper, alpha, photo.lighting, cfg, 0.35)
+            alpha = alpha * visibility
+        psf = photo.lighting.blur_sigma * (1.0 + 0.30 * max(float(img_h) / 640.0 - 1.0, 0.0))
+        composite = fx.blend_fg_bg(
+            background, paper, alpha, photo.lighting, cfg, 0.0, psf_sigma=psf
+        )
         if cfg.fpi_render_hardware:
             style = (
                 "tape"
@@ -276,6 +305,7 @@ def composite_fpi_poster_batch(
                 (lx, ly),
                 exposure,
                 visibility,
+                quad=quad,
             )
         region = (alpha + shadow_map * (1.0 - alpha)).clamp(0.0, 1.0)
         frames.append(
