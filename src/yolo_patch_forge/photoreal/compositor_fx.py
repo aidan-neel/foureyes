@@ -238,6 +238,11 @@ def harmonize_and_clamp_radiance(
     return (harmonized * scale_ceil).clamp(0.0, ceil)
 
 
+def camera_blur_sigma(lighting: PhotoLightingStats, img_h: int) -> float:
+    """Camera PSF sigma in pixels, scaled by how far the frame exceeds the 640 px reference."""
+    return lighting.blur_sigma * (1.0 + 0.30 * max(float(img_h) / 640.0 - 1.0, 0.0))
+
+
 def blend_fg_bg(
     bg_lin: torch.Tensor,
     fg_lin: torch.Tensor,
@@ -258,11 +263,7 @@ def blend_fg_bg(
             fg_lin * (1.0 - spill_w)
             + tensor_gaussian_blur(bg_lin, max(2.0 * h / 640.0, 1.2)) * spill_w
         )
-    matched_blur = (
-        psf_sigma
-        if psf_sigma is not None
-        else lighting.blur_sigma * (1.0 + 0.30 * max(float(h) / 640.0 - 1.0, 0.0))
-    )
+    matched_blur = psf_sigma if psf_sigma is not None else camera_blur_sigma(lighting, h)
     if cfg.match_blur and matched_blur >= 0.28:
         fg_lin = tensor_gaussian_blur(fg_lin, matched_blur)
 

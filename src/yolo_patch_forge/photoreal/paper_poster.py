@@ -102,6 +102,7 @@ def composite_fni_poster_batch(
             0.0,
             float(photo.image_id % 17) * 0.37,
         )
+        person = photo.person_mask.to(device=device, dtype=torch.float32).unsqueeze(0)
         paper, alpha, _ = _render_poster(
             reflectance[index : index + 1],
             quad,
@@ -114,7 +115,7 @@ def composite_fni_poster_batch(
             sh_coeffs,
             spatial_mod=luma_spatial_modulation(
                 image,
-                photo.person_mask.to(device=device, dtype=torch.float32).unsqueeze(0),
+                person,
                 lo=0.70,
                 hi=1.32,
                 blend=0.40,
@@ -133,7 +134,6 @@ def composite_fni_poster_batch(
             int(round(-lx * meta["side_px"] * 0.055)),
             int(round(max(-ly, 0.20) * meta["side_px"] * 0.055)),
         )
-        person = photo.person_mask.to(device=device, dtype=torch.float32).unsqueeze(0)
         below = torch.arange(img_h, device=device, dtype=torch.float32).view(1, 1, img_h, 1)
         below = (below + 0.5 >= meta["top_y"]).float()
         body_shadow = (
@@ -149,7 +149,7 @@ def composite_fni_poster_batch(
         arm_edge = pa.tensor_gaussian_blur(arms, max(0.010 * meta["side_px"], 1.0)) * alpha
         paper_shaded = (paper * (1.0 - 0.20 * arm_edge)).clamp(0.0, 1.0)
         background = (image * (1.0 - occlusion)).clamp(0.0, 1.0)
-        psf = photo.lighting.blur_sigma * (1.0 + 0.30 * max(float(img_h) / 640.0 - 1.0, 0.0))
+        psf = fx.camera_blur_sigma(photo.lighting, img_h)
         if photo.shirt_mtf_sigma > 0.45:
             psf = max(psf, math.sqrt(max(photo.shirt_mtf_sigma**2 - 0.35**2, 0.0)))
         composite = fx.blend_fg_bg(
@@ -288,7 +288,7 @@ def composite_fpi_poster_batch(
         ).clamp(0.0, 1.0)
         if visibility is not None:
             alpha = alpha * visibility
-        psf = photo.lighting.blur_sigma * (1.0 + 0.30 * max(float(img_h) / 640.0 - 1.0, 0.0))
+        psf = fx.camera_blur_sigma(photo.lighting, img_h)
         composite = fx.blend_fg_bg(
             background, paper, alpha, photo.lighting, cfg, 0.0, psf_sigma=psf
         )
