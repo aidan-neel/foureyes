@@ -98,7 +98,7 @@ def _render_heatmap_sheet(
         device,
     )
     with torch.no_grad():
-        v2_probs, _, v2_scores = v2_engine.predict_batch(batch)
+        v2_probs, _, v2_scores = v2_engine(batch)
     v2_probs_np = v2_probs[:, 0].cpu().numpy()
     v2_scores_l = v2_scores.cpu().tolist()
     del v2_engine
@@ -115,7 +115,7 @@ def _render_heatmap_sheet(
             device,
         )
         with torch.no_grad():
-            v3_probs, _, v3_scores = v3_engine.predict_batch(batch)
+            v3_probs, _, v3_scores = v3_engine(batch)
         v3_probs_np = v3_probs[:, 0].cpu().numpy()
         v3_scores_l = v3_scores.cpu().tolist()
         del v3_engine
