@@ -43,6 +43,8 @@ def _parser() -> argparse.ArgumentParser:
     evaluate = commands.add_parser("eval-val", help="score one or more models on validation")
 
     for command in (train, evaluate):
+        command.add_argument("--use-recon-ae", action=argparse.BooleanOptionalAction)
+        command.add_argument("--recon-ae-checkpoint", type=Path)
         command.add_argument("--device", default="cuda")
         command.add_argument("--cache-dir", type=Path, default=V3_CACHE_DIR)
 
@@ -63,6 +65,8 @@ def _parser() -> argparse.ArgumentParser:
             "domain_shares",
             "zoom",
             "use_highpass",
+            "use_recon_ae",
+            "recon_ae_checkpoint",
             "use_forensics",
             "use_yolo_anomaly",
             "pretrained_backbone",
@@ -199,6 +203,8 @@ def _evaluate(args: argparse.Namespace) -> None:
     for scales, flip, weights, rule, roi in settings:
         config = V3InferenceConfig(
             checkpoints=tuple(args.checkpoints),
+            use_recon_ae=bool(args.use_recon_ae),
+            recon_ae_checkpoint=args.recon_ae_checkpoint,
             scales=scales,
             hflip=flip,
             weights=weights,

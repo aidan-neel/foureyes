@@ -64,6 +64,8 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     use_highpass: bool = False
     use_forensics: bool = False
     use_yolo_anomaly: bool = False
+    use_recon_ae: bool = False
+    recon_ae_checkpoint: Path | None = None
     aux_dropout_prob: float = Field(default=0.45, ge=0, le=1)
     epochs: PositiveInt = 8
     samples_per_epoch: PositiveInt = 4096
@@ -91,6 +93,9 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
 
     @model_validator(mode="after")
     def check_sampling(self) -> Self:
+        if self.use_recon_ae and self.recon_ae_checkpoint is None:
+            raise ValueError("supply recon_ae_checkpoint when use_recon_ae is enabled")
+
         if self.zoom[0] > self.zoom[1]:
             raise ValueError("zoom bounds must be in ascending order")
 
@@ -212,6 +217,8 @@ def _initial_model(cfg: V3TrainConfig, device: str) -> PatchSegNetV3:
         use_highpass=cfg.use_highpass,
         use_forensics=cfg.use_forensics,
         use_yolo_anomaly=cfg.use_yolo_anomaly,
+        use_recon_ae=cfg.use_recon_ae,
+        recon_ae_checkpoint=cfg.recon_ae_checkpoint,
         aux_dropout_prob=cfg.aux_dropout_prob,
     )
 
@@ -326,7 +333,13 @@ def train_v3(
     )
     schedule = _schedule(cfg, optimizer)
     engine = V3DetectorEngine(
-        V3InferenceConfig(score_rule=cfg.score_rule), device, models=[ema.module]
+        V3InferenceConfig(
+            score_rule=cfg.score_rule,
+            use_recon_ae=cfg.use_recon_ae,
+            recon_ae_checkpoint=cfg.recon_ae_checkpoint,
+        ),
+        device,
+        models=[ema.module],
     )
     hardness = {}
     best = -math.inf

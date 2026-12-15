@@ -23,6 +23,7 @@ from yolo_patch_forge.defense.detectors.segnet import (
     load_segnet,
     topk_score,
 )
+from yolo_patch_forge.defense.detectors.v3_recon_ae import ReconAEExtractor
 from yolo_patch_forge.defense.detectors.v3_roi_refine import RoiRefineConfig, refine_logits_roi
 from yolo_patch_forge.defense.detectors.v3_signals import (
     ForensicDiscrepancyBranch,
@@ -120,6 +121,8 @@ class PatchSegNetV3(nn.Module):
         *,
         use_forensics: bool = False,
         use_yolo_anomaly: bool = False,
+        use_recon_ae: bool = False,
+        recon_ae_checkpoint: Path | None = None,
         aux_dropout_prob: float = 0.45,
     ) -> None:
         super().__init__()
@@ -127,6 +130,8 @@ class PatchSegNetV3(nn.Module):
         self.use_highpass = use_highpass
         self.use_forensics = use_forensics
         self.use_yolo_anomaly = use_yolo_anomaly
+        self.use_recon_ae = use_recon_ae
+        self.recon_ae_checkpoint = recon_ae_checkpoint
         if not 0 <= aux_dropout_prob <= 1:
             raise ValueError("choose aux_dropout_prob between 0 and 1")
 
@@ -149,6 +154,8 @@ class PatchSegNetV3(nn.Module):
             GatedProjection(YoloAnomalyExtractor.channels) if use_yolo_anomaly else None
         )
         self.yolo_extractor: YoloAnomalyExtractor | None = None
+        self.recon_proj = GatedProjection(ReconAEExtractor.channels) if use_recon_ae else None
+        self.recon_extractor: ReconAEExtractor | None = None
 
     def backbone_parameters(self) -> Iterator[nn.Parameter]:
         return self.net.get_submodule("backbone").parameters()
@@ -182,15 +189,30 @@ class PatchSegNetV3(nn.Module):
         if self.yolo_proj is not None:
             logits = logits + _resize(self.yolo_proj(self._anomalies(images)), (h, w))
 
+        if self.recon_proj is not None:
+            if self.recon_extractor is None:
+                if self.recon_ae_checkpoint is None:
+                    raise ValueError("supply recon_ae_checkpoint for the reconstruction branch")
+
+                self.recon_extractor = ReconAEExtractor(self.recon_ae_checkpoint)
+
+            features = self._drop_aux(self.recon_extractor(images))
+            logits = logits + _resize(self.recon_proj(features), (h, w))
+
         return logits
 
     def _anomalies(self, images: Tensor) -> Tensor:
         if self.yolo_extractor is None:
             self.yolo_extractor = YoloAnomalyExtractor()
 
-        features = self.yolo_extractor(images)
+        return self._drop_aux(self.yolo_extractor(images))
+
+    def _drop_aux(self, features: Tensor) -> Tensor:
         if self.training and self.aux_dropout_prob:
-            keep = torch.rand((len(images), 1, 1, 1), device=images.device) >= self.aux_dropout_prob
+            keep = (
+                torch.rand((len(features), 1, 1, 1), device=features.device)
+                >= self.aux_dropout_prob
+            )
             features = features * keep
 
         return features
@@ -206,6 +228,7 @@ def save_v3_checkpoint(
             "use_highpass": model.use_highpass,
             "use_forensics": model.use_forensics,
             "use_yolo_anomaly": model.use_yolo_anomaly,
+            "use_recon_ae": model.use_recon_ae,
             "state_dict": model.state_dict(),
         },
         path,
@@ -225,6 +248,7 @@ def load_v3_checkpoint(path: Path, device: str) -> PatchSegNetV3 | PatchSegNet:
         use_highpass=payload.get("use_highpass", False),
         use_forensics=payload.get("use_forensics", False),
         use_yolo_anomaly=payload.get("use_yolo_anomaly", False),
+        use_recon_ae=payload.get("use_recon_ae", False),
     )
     model.load_state_dict(payload.get("state_dict", payload))
 
@@ -315,6 +339,8 @@ def fuse_peaks(peaks: Tensor, rule: ScoreRule) -> Tensor:
 
 class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     checkpoints: tuple[Path, ...] = ()
+    use_recon_ae: bool = False
+    recon_ae_checkpoint: Path | None = None
     weights: tuple[float, ...] | None = None
     scales: tuple[PositiveFloat, ...] = Field(default=(1.0,), min_length=1)
     hflip: bool = False
@@ -353,6 +379,20 @@ class V3DetectorEngine:
         weights = config.weights or (1.0,) * len(models)
         if not models or len(weights) != len(models):
             raise ValueError("supply at least one model and a matching number of weights")
+
+        branches = [m for m in models if isinstance(m, PatchSegNetV3) and m.use_recon_ae]
+        if config.use_recon_ae and not branches:
+            raise ValueError("use_recon_ae requires a segmenter trained with the AE branch")
+
+        for branch in branches:
+            if config.recon_ae_checkpoint is not None:
+                if branch.recon_ae_checkpoint != config.recon_ae_checkpoint:
+                    branch.recon_extractor = None
+
+                branch.recon_ae_checkpoint = config.recon_ae_checkpoint
+
+            if branch.recon_ae_checkpoint is None and branch.recon_extractor is None:
+                raise ValueError("supply recon_ae_checkpoint for the reconstruction branch")
 
         self.weights = tuple(w / sum(weights) for w in weights)
         self.models = [
