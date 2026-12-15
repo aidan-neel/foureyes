@@ -188,3 +188,21 @@ def test_frozen_reports_refuse_reselection_and_rescoring(evaluated: Path) -> Non
     (evaluated / "seg.pt").write_bytes(b"changed")
     with pytest.raises(ValueError, match="restore"):
         ev.load_frozen_v3(evaluated)
+
+
+def test_heatmap_renders_five_panels_without_rescoring(
+    evaluated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from yolo_patch_forge.defense import v3_heatmaps
+
+    monkeypatch.setattr(v3_heatmaps, "YoloBank", _OfflineBank)
+    paths = v3_heatmaps.generate_heatmaps(evaluated, evaluated, "cpu")
+    assert paths == [evaluated / "figures" / "test_id.png"]
+
+    with Image.open(paths[0]) as sheet:
+        assert sheet.format == "PNG"
+        pixels = np.asarray(sheet.convert("RGB"))
+        width = sheet.width
+        for i in range(5):
+            left = int((0.02 + i * 0.193) * width)
+            assert pixels[275:680, left : left + 440].std() > 0
