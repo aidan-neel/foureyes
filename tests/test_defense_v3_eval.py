@@ -206,3 +206,25 @@ def test_heatmap_renders_five_panels_without_rescoring(
         for i in range(5):
             left = int((0.02 + i * 0.193) * width)
             assert pixels[275:680, left : left + 440].std() > 0
+
+
+def test_report_compares_versions_and_oracle_without_rescoring(evaluated: Path) -> None:
+    import json
+
+    from yolo_patch_forge.defense.v3_report import write_report
+
+    old = evaluated / "previous"
+    old.mkdir()
+    metrics = ev.read_report(evaluated, "test_id").metrics
+    prior = {
+        "frozen": {"primary_detector": "segnet"},
+        "detection": {"test_id": [{"detector": "segnet", **metrics}]},
+    }
+    (old / "report.json").write_text(json.dumps(prior))
+    ev.mitigate_v3_suite("test_id", evaluated, evaluated, "cpu")
+    path = write_report(evaluated, old, old)
+    markdown = path.read_text()
+    assert all(
+        f"| test_id | {version} |" in markdown for version in ("v1", "v2", "v3", "v3 oracle")
+    )
+    assert json.loads((evaluated / "report.json").read_text())["detection"]["test_id"] == metrics
