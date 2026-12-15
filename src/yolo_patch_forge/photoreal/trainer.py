@@ -7,6 +7,7 @@ import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import torch
@@ -32,7 +33,7 @@ from yolo_patch_forge.photoreal.batch_ops import (
 )
 from yolo_patch_forge.photoreal.board_size import board_size_metadata
 from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto, PreparedFpiPhoto
-from yolo_patch_forge.photoreal.config import CompositeConfig, PhotorealTrainConfig
+from yolo_patch_forge.photoreal.config import CompositeConfig, EotConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
 from yolo_patch_forge.photoreal.frame_loss import CleanProbsCache
 from yolo_patch_forge.photoreal.objectives import (
@@ -49,6 +50,7 @@ from yolo_patch_forge.photoreal.train_schedule import (
 )
 from yolo_patch_forge.sim3d.epson_matte import compute_epson_gamut_loss, epson_soft_proof_srgb
 from yolo_patch_forge.sim3d.isp import apply_printer_model
+from yolo_patch_forge.sim3d.physical_optics import defocus_motion_blur
 
 
 @dataclass(frozen=True)
@@ -100,42 +102,56 @@ def _regularization_loss(
     return total, tv, nps, gamut, ink_cmyk, ink_luma
 
 
-def _validation_composite(cfg: PhotorealTrainConfig) -> CompositeConfig:
-    """Deterministic composite config for validation, scored at the trained size range's centre.
-
-    Training samples the printed side across a range, so scoring checkpoints only at the configured
-    101.6 cm rewards a patch that fails the small and mid sizes the run trains on. Validation scores
-    the geometric midpoint of that range instead, which costs no extra pass and pulls checkpoint
-    selection toward both ends of the range.
-    """
+def _validation_composites(cfg: PhotorealTrainConfig) -> list[CompositeConfig]:
+    """Deterministic validation configs: the range midpoint, or lo/mid/hi with val_multi_size."""
     det_cfg = cfg.composite.model_copy(update={"deterministic": True})
     side_range = cfg.board_side_cm_range if cfg.objective == "fni" else cfg.fpi_size_range_cm
     if side_range is None:
-        return det_cfg
-    mid_cm = math.sqrt(side_range[0] * side_range[1])
+        return [det_cfg]
+    lo, hi = side_range
+    mid = math.sqrt(lo * hi)
+    sizes = (lo, mid, hi) if cfg.val_multi_size else (mid,)
     key = "fni_physical_side_cm" if cfg.objective == "fni" else "fpi_physical_side_cm"
 
-    return det_cfg.model_copy(update={key: mid_cm})
+    return [det_cfg.model_copy(update={key: size}) for size in sizes]
+
+
+def _validation_blur(frames: torch.Tensor, sigma: float) -> torch.Tensor:
+    batch = frames.shape[0]
+    sigmas = torch.full((batch,), sigma, device=frames.device, dtype=torch.float32)
+    zeros = torch.zeros_like(sigmas)
+    blurred = defocus_motion_blur(frames.float(), sigmas, zeros, zeros).clamp(0.0, 1.0)
+
+    return blurred.to(frames.dtype)
 
 
 def _validation_score(ctx: _TrainContext, patch: torch.Tensor) -> float:
-    det_cfg = _validation_composite(ctx.cfg)
+    composites = _validation_composites(ctx.cfg)
+    blur_sigmas: tuple[float | None, ...] = (None,)
+    if ctx.cfg.val_multi_size and ctx.cfg.blur_eot_prob > 0.0:
+        blur_sigmas = (None, 1.8)
     total, count = 0.0, 0
     with torch.no_grad():
-        for start in range(0, len(ctx.val_photos), ctx.cfg.batch_size):
-            photos = ctx.val_photos[start : start + ctx.cfg.batch_size]
-            drapes = [ctx.drapes[(start + i) % len(ctx.drapes)] for i in range(len(photos))]
-            batch = composite_batch(
-                patch, photos, drapes, ctx.printer, det_cfg, None, ctx.cfg.objective
-            )
-            for model in ctx.ensemble.models:
-                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=ctx.use_amp):
-                    boxes, probs = model.forward_raw(batch.frames)
-                _, failure = _objective_terms(
-                    probs.float(), boxes.float(), batch.masks, batch.target_boxes, ctx.cfg
+        for det_cfg in composites:
+            for start in range(0, len(ctx.val_photos), ctx.cfg.batch_size):
+                photos = ctx.val_photos[start : start + ctx.cfg.batch_size]
+                drapes = [ctx.drapes[(start + i) % len(ctx.drapes)] for i in range(len(photos))]
+                batch = composite_batch(
+                    patch, photos, drapes, ctx.printer, det_cfg, None, ctx.cfg.objective
                 )
-                total += float(failure.sum().item())
-                count += int(failure.numel())
+                variants = [
+                    batch.frames if sigma is None else _validation_blur(batch.frames, sigma)
+                    for sigma in blur_sigmas
+                ]
+                for frames in variants:
+                    for model in ctx.ensemble.models:
+                        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=ctx.use_amp):
+                            boxes, probs = model.forward_raw(frames)
+                        _, failure = _objective_terms(
+                            probs.float(), boxes.float(), batch.masks, batch.target_boxes, ctx.cfg
+                        )
+                        total += float(failure.sum().item())
+                        count += int(failure.numel())
 
     return total / max(count, 1)
 
@@ -164,6 +180,7 @@ def _run_stage(
     photo_ema = np.full((len(ctx.train_photos),), 0.5, dtype=np.float64)
     model_ema = np.full((len(ctx.ensemble.models),), 0.3, dtype=np.float64)
     cfg = ctx.cfg
+    eot = EotConfig.from_train_config(cfg)
 
     for step in range(steps):
         lr = cosine_lr(step, steps, peak_lr, min(cfg.warmup_steps, ema_start), cfg.min_lr_ratio)
@@ -187,6 +204,8 @@ def _run_stage(
             cfg.objective,
             zoom_min=cfg.distance_zoom_min,
             zoom_prob=cfg.distance_zoom_prob,
+            eot=eot,
+            zoom_antialias=cfg.distance_zoom_antialias,
         )
         grad, attack, peaks, image_peaks = forward_ensemble_step(
             ctx.ensemble, batch, cfg, ctx.use_amp, step, model_ema, ctx.clean_cache
@@ -259,7 +278,7 @@ def _prepare_runtime(
         torch.backends.cudnn.benchmark = True
         if cfg.channels_last:
             for model in ensemble.models:
-                model.net.to(memory_format=torch.channels_last)
+                model.net.to(memory_format=torch.channels_last)  # ty: ignore[no-matching-overload]
     if not cfg.clean_cache_enabled:
         return None
 
@@ -302,7 +321,7 @@ def train_photoreal_patch(
         }
     )
     cfg = cfg.model_copy(update={"composite": composite})
-    board_size_meta = board_size_metadata(train_photos, cfg)
+    board_size_meta = board_size_metadata(cast(list[PreparedFniPhoto], train_photos), cfg)
     printer = PrinterConfig(
         profile="epson_enhanced_matte",
         physical_width_cm=w_cm,

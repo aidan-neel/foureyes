@@ -187,6 +187,15 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.5,
         help="probability that a training batch is zoomed out into the far-distance regime",
     )
+    parser.add_argument("--distance-zoom-antialias", action="store_true")
+    parser.add_argument("--blur-eot-prob", type=float, default=0.0)
+    parser.add_argument("--blur-eot-max-sigma", type=float, default=2.2)
+    parser.add_argument("--blur-eot-max-motion-len", type=float, default=11.0)
+    parser.add_argument("--discolor-eot-prob", type=float, default=0.0)
+    parser.add_argument("--shadow-eot-prob", type=float, default=0.0)
+    parser.add_argument("--patch-cutout-prob", type=float, default=0.0)
+    parser.add_argument("--fni-v5-mix-prob", type=float, default=0.0)
+    parser.add_argument("--val-multi-size", action="store_true")
     parser.add_argument(
         "--pyramid-include-8px",
         action="store_true",
@@ -266,7 +275,9 @@ def _prepare_photos(args: argparse.Namespace) -> tuple[list[PreparedPhoto], list
     train: list[PreparedPhoto]
     val: list[PreparedPhoto]
     if args.objective == "fni":
-        if args.fni_mode == "poster_handheld":
+        uses_poster = args.fni_mode == "poster_handheld" and args.fni_v5_mix_prob < 1.0
+        mixed_poster = args.fni_mode != "poster_handheld" and 0.0 < args.fni_v5_mix_prob < 1.0
+        if uses_poster or mixed_poster:
             require_fni_handheld_eligible(manifest.fni_train, "train")
             require_fni_handheld_eligible(manifest.fni_val, "val")
         train = [
@@ -421,6 +432,15 @@ def main() -> int:
         attack_size_power=args.attack_size_power,
         distance_zoom_min=args.distance_zoom_min,
         distance_zoom_prob=args.distance_zoom_prob,
+        distance_zoom_antialias=args.distance_zoom_antialias,
+        blur_eot_prob=args.blur_eot_prob,
+        blur_eot_max_sigma=args.blur_eot_max_sigma,
+        blur_eot_max_motion_len=args.blur_eot_max_motion_len,
+        discolor_eot_prob=args.discolor_eot_prob,
+        shadow_eot_prob=args.shadow_eot_prob,
+        patch_cutout_prob=args.patch_cutout_prob,
+        fni_v5_mix_prob=args.fni_v5_mix_prob,
+        val_multi_size=args.val_multi_size,
         pyramid_include_8px=args.pyramid_include_8px,
         param_style=args.param_style,
         fpi_spatial_seed_bias=args.fpi_spatial_seed_bias,

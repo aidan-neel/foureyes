@@ -13,11 +13,13 @@ from yolo_patch_forge.config import PrinterConfig
 from yolo_patch_forge.models.yolo_adapter import YOLOEnsemble
 from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto, PreparedFpiPhoto
 from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite_fpi_batch
-from yolo_patch_forge.photoreal.config import CompositeConfig, PhotorealTrainConfig
+from yolo_patch_forge.photoreal.config import CompositeConfig, EotConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
+from yolo_patch_forge.photoreal.eot_degradations import apply_training_eot_layers
 from yolo_patch_forge.photoreal.frame_loss import CleanProbsCache, forward_clean_probs
 from yolo_patch_forge.photoreal.guard_weight import guard_size_weight
 from yolo_patch_forge.photoreal.objectives import _objective_terms
+from yolo_patch_forge.photoreal.paper_geometry import draw_board_side_cm
 from yolo_patch_forge.photoreal.train_schedule import active_model_indices, combine_model_grads
 from yolo_patch_forge.photoreal.train_transforms import maybe_distance_zoom
 
@@ -36,6 +38,7 @@ class PhotoBatch:
     image_ids: tuple[int, ...] = ()
     flips: tuple[bool, ...] = ()
     zoomed: bool = False
+    clean_dirty: bool = False
 
 
 def _apply_synthetic_arm_occlusion(
@@ -74,18 +77,76 @@ def _apply_train_lighting_jitter(frames: torch.Tensor, rng: torch.Generator | No
     return (frames * exposure * tint).clamp(0.0, 1.0)
 
 
-def _fni_training_eot(
+def _training_eot(
     frames: torch.Tensor,
     masks: torch.Tensor,
-    clean: torch.Tensor,
+    clean: torch.Tensor | None,
+    cfg: CompositeConfig,
+    eot: EotConfig,
+    rng: torch.Generator | None,
+    *,
+    fni: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, bool]:
+    if fni:
+        assert clean is not None
+        frames = _apply_synthetic_arm_occlusion(
+            frames, masks, clean, cfg.fni_synthetic_arm_occlude_prob, rng
+        )
+        frames = _apply_train_lighting_jitter(frames, rng)
+
+    return apply_training_eot_layers(frames, masks, clean, eot, rng)
+
+
+def _composite_fni_mixed(
+    patch: torch.Tensor,
+    photos: list[PreparedFniPhoto],
+    drapes: list[BakedDrape],
+    printer: PrinterConfig,
     cfg: CompositeConfig,
     rng: torch.Generator | None,
-) -> torch.Tensor:
-    frames = _apply_synthetic_arm_occlusion(
-        frames, masks, clean, cfg.fni_synthetic_arm_occlude_prob, rng
-    )
+    mix_prob: float,
+) -> tuple[torch.Tensor, torch.Tensor, list[float]]:
+    """Route each FNI photo to cloth v5 or the handheld paper poster, preserving order."""
+    batch = len(photos)
+    use_v5 = (torch.rand((batch,), generator=rng) < mix_prob).tolist()
+    poster_idx = [i for i, flag in enumerate(use_v5) if not flag]
+    v5_idx = [i for i, flag in enumerate(use_v5) if flag]
+    frames_by: list[torch.Tensor | None] = [None] * batch
+    masks_by: list[torch.Tensor | None] = [None] * batch
+    sides_by: list[float] = [0.0] * batch
+    if poster_idx:
+        poster_cfg = cfg.model_copy(update={"fni_mode": "poster_handheld", "media": "paper"})
+        poster_sides: list[float] = []
+        p_frames, p_masks = composite_fni_batch(
+            patch,
+            [photos[i] for i in poster_idx],
+            [drapes[i] for i in poster_idx],
+            printer,
+            poster_cfg,
+            rng,
+            board_side_cm_out=poster_sides,
+        )
+        if len(poster_sides) != len(poster_idx):
+            poster_sides = [poster_cfg.fni_physical_side_cm] * len(poster_idx)
+        for offset, i in enumerate(poster_idx):
+            frames_by[i] = p_frames[offset : offset + 1]
+            masks_by[i] = p_masks[offset : offset + 1]
+            sides_by[i] = poster_sides[offset]
+    for i in v5_idx:
+        side = draw_board_side_cm(cfg.fni_board_side_cm_range, cfg.fni_physical_side_cm, rng)
+        v5_cfg = cfg.model_copy(
+            update={"fni_mode": "v5", "media": "cloth", "fni_physical_side_cm": side}
+        )
+        v_frames, v_masks = composite_fni_batch(
+            patch, [photos[i]], [drapes[i]], printer, v5_cfg, rng
+        )
+        frames_by[i] = v_frames
+        masks_by[i] = v_masks
+        sides_by[i] = side
+    frames = torch.cat([f for f in frames_by if f is not None], dim=0)
+    masks = torch.cat([m for m in masks_by if m is not None], dim=0)
 
-    return _apply_train_lighting_jitter(frames, rng)
+    return frames, masks, sides_by
 
 
 def composite_batch(
@@ -99,30 +160,78 @@ def composite_batch(
     *,
     zoom_min: float = 1.0,
     zoom_prob: float = 0.0,
+    eot: EotConfig | None = None,
+    zoom_antialias: bool = False,
 ) -> PhotoBatch:
     """Composite the patch onto a photo batch, then apply the optional far-distance zoom-out."""
+    eot = eot or EotConfig()
     image_ids = tuple(photo.image_id for photo in photos)
     if objective == "fpi":
         frames, masks, _ = composite_fpi_batch(
             patch, cast(list[PreparedFpiPhoto], photos), drapes, printer, cfg, rng
         )
-        zoom = maybe_distance_zoom(
-            frames, masks, None, None, min_scale=zoom_min, prob=zoom_prob, rng=rng
+        if cfg.deterministic or not eot.has_frame_eot:
+            zoom = maybe_distance_zoom(
+                frames,
+                masks,
+                None,
+                None,
+                min_scale=zoom_min,
+                prob=zoom_prob,
+                rng=rng,
+                antialias=zoom_antialias,
+            )
+            return PhotoBatch(
+                zoom.frames, zoom.masks, None, image_ids=image_ids, zoomed=zoom.zoomed
+            )
+        clean_fpi = torch.stack([p.image_srgb.to(frames.device).float() for p in photos])
+        frames, masks, clean_fpi, clean_dirty = _training_eot(
+            frames, masks, clean_fpi, cfg, eot, rng, fni=False
         )
-        return PhotoBatch(zoom.frames, zoom.masks, None, image_ids=image_ids, zoomed=zoom.zoomed)
+        zoom = maybe_distance_zoom(
+            frames,
+            masks,
+            clean_fpi,
+            None,
+            min_scale=zoom_min,
+            prob=zoom_prob,
+            rng=rng,
+            antialias=zoom_antialias,
+        )
+        return PhotoBatch(
+            zoom.frames,
+            zoom.masks,
+            None,
+            clean=zoom.clean,
+            image_ids=image_ids,
+            zoomed=zoom.zoomed,
+            clean_dirty=clean_dirty,
+        )
 
     fni_photos = cast(list[PreparedFniPhoto], photos)
     no_flip = cfg.model_copy(update={"hflip_prob": 0.0})
-    sides_cm: list[float] = []
-    frames, masks = composite_fni_batch(
-        patch, fni_photos, drapes, printer, no_flip, rng, board_side_cm_out=sides_cm
-    )
+    if eot.fni_v5_mix_prob > 0.0 and not cfg.deterministic and drapes:
+        frames, masks, sides_cm = _composite_fni_mixed(
+            patch, fni_photos, drapes, printer, no_flip, rng, eot.fni_v5_mix_prob
+        )
+    else:
+        sides_cm = []
+        frames, masks = composite_fni_batch(
+            patch, fni_photos, drapes, printer, no_flip, rng, board_side_cm_out=sides_cm
+        )
     target_boxes = [photo.gt_person_box for photo in fni_photos]
     board_side_cm = torch.tensor(sides_cm, dtype=torch.float32) if sides_cm else None
     flips: tuple[bool, ...] = tuple(False for _ in image_ids)
     if cfg.deterministic:
         zoom = maybe_distance_zoom(
-            frames, masks, None, target_boxes, min_scale=zoom_min, prob=zoom_prob, rng=rng
+            frames,
+            masks,
+            None,
+            target_boxes,
+            min_scale=zoom_min,
+            prob=zoom_prob,
+            rng=rng,
+            antialias=zoom_antialias,
         )
         return PhotoBatch(
             zoom.frames,
@@ -146,9 +255,16 @@ def composite_batch(
             (width - x2, y1, width - x1, y2) if flip else (x1, y1, x2, y2)
             for (x1, y1, x2, y2), flip in zip(target_boxes, flips, strict=True)
         ]
-    frames = _fni_training_eot(frames, masks, clean, cfg, rng)
+    frames, masks, clean, clean_dirty = _training_eot(frames, masks, clean, cfg, eot, rng, fni=True)
     zoom = maybe_distance_zoom(
-        frames, masks, clean, target_boxes, min_scale=zoom_min, prob=zoom_prob, rng=rng
+        frames,
+        masks,
+        clean,
+        target_boxes,
+        min_scale=zoom_min,
+        prob=zoom_prob,
+        rng=rng,
+        antialias=zoom_antialias,
     )
     return PhotoBatch(
         zoom.frames,
@@ -159,6 +275,7 @@ def composite_batch(
         image_ids,
         flips,
         zoom.zoomed,
+        clean_dirty,
     )
 
 
@@ -252,6 +369,7 @@ def _step_clean_probs(
         and enabled
         and batch.clean is not None
         and not batch.zoomed
+        and not batch.clean_dirty
         and bool(batch.image_ids)
     )
     if cached:

@@ -8,6 +8,7 @@ import torch
 import torch.nn.functional as F
 
 from yolo_patch_forge.attacks.losses import Box
+from yolo_patch_forge.sim3d.physical_optics import defocus_motion_blur
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,24 @@ def zoom_affine(
     return theta
 
 
+def _antialias_for_scale(tensor: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
+    """Pre-blur zoomed-out samples before bilinear resampling to suppress aliasing."""
+    scales_dev = scales.to(device=tensor.device, dtype=torch.float32).clamp_min(1e-4)
+    sigma = torch.where(
+        scales_dev < 0.85,
+        0.45 * (1.0 / scales_dev - 1.0),
+        torch.zeros_like(scales_dev),
+    )
+    idx = (sigma > 0.0).nonzero().squeeze(1)
+    if idx.numel() == 0:
+        return tensor
+    zeros = torch.zeros_like(sigma[idx])
+    blurred = defocus_motion_blur(tensor[idx].to(torch.float32), sigma[idx], zeros, zeros)
+    out = tensor.index_copy(0, idx, blurred.to(tensor.dtype))
+
+    return out
+
+
 def apply_distance_zoom(
     frames: torch.Tensor,
     masks: torch.Tensor,
@@ -73,12 +92,15 @@ def apply_distance_zoom(
     scales: torch.Tensor,
     offsets_x: torch.Tensor,
     offsets_y: torch.Tensor,
+    *,
+    antialias: bool = False,
 ) -> ZoomResult:
     """Shrink frames, masks, and clean frames onto a canvas at per-sample scale and offset.
 
     Edge pixels are replicated into the letterbox band, so the transform stays a single bilinear
     `grid_sample` and every gradient flows back to the patch. Target boxes are mapped with the
-    same per-sample scale and offset, keeping frames, masks, and boxes 1:1.
+    same per-sample scale and offset, keeping frames, masks, and boxes 1:1. With `antialias`,
+    samples zoomed below 0.85x get a Gaussian pre-blur sized to the downsampling ratio.
     """
     batch, _, height, width = frames.shape
     if scales.shape != (batch,):
@@ -86,10 +108,11 @@ def apply_distance_zoom(
     theta = zoom_affine(scales, offsets_x, offsets_y, height, width)
 
     def sample(tensor: torch.Tensor) -> torch.Tensor:
-        grid = F.affine_grid(theta.to(tensor.dtype), tensor.shape, align_corners=True)
+        source = _antialias_for_scale(tensor, scales) if antialias else tensor
+        grid = F.affine_grid(theta.to(tensor.dtype), list(source.shape), align_corners=True)
 
         return F.grid_sample(
-            tensor, grid, mode="bilinear", padding_mode="border", align_corners=True
+            source, grid, mode="bilinear", padding_mode="border", align_corners=True
         )
 
     zoomed_boxes: list[Box] | None = None
@@ -126,6 +149,7 @@ def sample_distance_zoom(
     *,
     min_scale: float,
     rng: torch.Generator | None,
+    antialias: bool = False,
 ) -> ZoomResult:
     """Draw a uniform scale in `[min_scale, 1]` per sample and apply the zoom-out."""
     batch, _, height, width = frames.shape
@@ -136,7 +160,16 @@ def sample_distance_zoom(
     offsets_x = offsets_x.to(frames.device)
     offsets_y = offsets_y.to(frames.device)
 
-    return apply_distance_zoom(frames, masks, clean, target_boxes, scales, offsets_x, offsets_y)
+    return apply_distance_zoom(
+        frames,
+        masks,
+        clean,
+        target_boxes,
+        scales,
+        offsets_x,
+        offsets_y,
+        antialias=antialias,
+    )
 
 
 def maybe_distance_zoom(
@@ -148,6 +181,7 @@ def maybe_distance_zoom(
     min_scale: float,
     prob: float,
     rng: torch.Generator | None,
+    antialias: bool = False,
 ) -> ZoomResult:
     """Zoom the batch out with probability `prob`; deterministic or disabled runs pass through."""
     if rng is None or prob <= 0.0 or min_scale >= 1.0:
@@ -155,4 +189,12 @@ def maybe_distance_zoom(
     if float(torch.rand((), generator=rng)) >= prob:
         return ZoomResult(frames, masks, clean, target_boxes, False)
 
-    return sample_distance_zoom(frames, masks, clean, target_boxes, min_scale=min_scale, rng=rng)
+    return sample_distance_zoom(
+        frames,
+        masks,
+        clean,
+        target_boxes,
+        min_scale=min_scale,
+        rng=rng,
+        antialias=antialias,
+    )
