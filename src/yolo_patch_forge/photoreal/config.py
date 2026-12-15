@@ -226,6 +226,8 @@ class PhotorealTrainConfig(BaseModel):
     discolor_eot_prob: float = Field(default=0.0, ge=0.0, le=1.0)
     shadow_eot_prob: float = Field(default=0.0, ge=0.0, le=1.0)
     patch_cutout_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    eot_curriculum_frac: float = Field(default=0.0, ge=0.0, le=0.8)
+    eot_clean_anchor_frac: float = Field(default=0.0, ge=0.0, le=0.8)
     fni_v5_mix_prob: float = Field(default=0.0, ge=0.0, le=1.0)
     val_multi_size: bool = False
     normalize_model_grads: bool = False
@@ -275,6 +277,7 @@ class EotConfig:
     shadow_eot_prob: float = 0.0
     patch_cutout_prob: float = 0.0
     fni_v5_mix_prob: float = 0.0
+    clean_anchor_frac: float = 0.0
 
     @classmethod
     def from_train_config(cls, cfg: PhotorealTrainConfig) -> EotConfig:
@@ -286,6 +289,7 @@ class EotConfig:
             shadow_eot_prob=cfg.shadow_eot_prob,
             patch_cutout_prob=cfg.patch_cutout_prob,
             fni_v5_mix_prob=cfg.fni_v5_mix_prob,
+            clean_anchor_frac=cfg.eot_clean_anchor_frac,
         )
 
     @property

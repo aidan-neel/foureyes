@@ -150,9 +150,35 @@ def sample_distance_zoom(
     min_scale: float,
     rng: torch.Generator | None,
     antialias: bool = False,
+    unzoomed_count: int = 0,
 ) -> ZoomResult:
     """Draw a uniform scale in `[min_scale, 1]` per sample and apply the zoom-out."""
     batch, _, height, width = frames.shape
+    keep = min(max(unzoomed_count, 0), batch)
+    if keep >= batch:
+        return ZoomResult(frames, masks, clean, target_boxes, False)
+    if keep > 0:
+        tail = sample_distance_zoom(
+            frames[keep:],
+            masks[keep:],
+            None if clean is None else clean[keep:],
+            None if target_boxes is None else target_boxes[keep:],
+            min_scale=min_scale,
+            rng=rng,
+            antialias=antialias,
+        )
+        out_clean: torch.Tensor | None = None
+        if clean is not None:
+            assert tail.clean is not None
+            out_clean = torch.cat([clean[:keep], tail.clean], dim=0)
+        out_boxes: list[Box] | None = None
+        if target_boxes is not None:
+            assert tail.target_boxes is not None
+            out_boxes = [*target_boxes[:keep], *tail.target_boxes]
+        out_frames = torch.cat([frames[:keep], tail.frames], dim=0)
+        out_masks = torch.cat([masks[:keep], tail.masks], dim=0)
+
+        return ZoomResult(out_frames, out_masks, out_clean, out_boxes, True)
     scales = min_scale + (1.0 - min_scale) * torch.rand((batch,), generator=rng)
     scales = scales.clamp(max=1.0).to(frames.device)
     offsets_x = torch.rand((batch,), generator=rng) * max(width - 1, 1) * (1.0 - scales.cpu())
@@ -182,6 +208,7 @@ def maybe_distance_zoom(
     prob: float,
     rng: torch.Generator | None,
     antialias: bool = False,
+    unzoomed_count: int = 0,
 ) -> ZoomResult:
     """Zoom the batch out with probability `prob`; deterministic or disabled runs pass through."""
     if rng is None or prob <= 0.0 or min_scale >= 1.0:
@@ -197,4 +224,5 @@ def maybe_distance_zoom(
         min_scale=min_scale,
         rng=rng,
         antialias=antialias,
+        unzoomed_count=unzoomed_count,
     )

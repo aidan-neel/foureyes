@@ -15,7 +15,10 @@ from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto, PreparedFpi
 from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite_fpi_batch
 from yolo_patch_forge.photoreal.config import CompositeConfig, EotConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
-from yolo_patch_forge.photoreal.eot_degradations import apply_training_eot_layers
+from yolo_patch_forge.photoreal.eot_degradations import (
+    apply_training_eot_layers,
+    clean_anchor_count,
+)
 from yolo_patch_forge.photoreal.feature_disrupt import (
     CleanNeckCache,
     NeckFeatureCapture,
@@ -172,6 +175,7 @@ def composite_batch(
     """Composite the patch onto a photo batch, then apply the optional far-distance zoom-out."""
     eot = eot or EotConfig()
     image_ids = tuple(photo.image_id for photo in photos)
+    unzoomed = clean_anchor_count(len(photos), eot.clean_anchor_frac)
     if objective == "fpi":
         frames, masks, _ = composite_fpi_batch(
             patch, cast(list[PreparedFpiPhoto], photos), drapes, printer, cfg, rng
@@ -186,6 +190,7 @@ def composite_batch(
                 prob=zoom_prob,
                 rng=rng,
                 antialias=zoom_antialias,
+                unzoomed_count=unzoomed,
             )
             return PhotoBatch(
                 zoom.frames, zoom.masks, None, image_ids=image_ids, zoomed=zoom.zoomed
@@ -203,6 +208,7 @@ def composite_batch(
             prob=zoom_prob,
             rng=rng,
             antialias=zoom_antialias,
+            unzoomed_count=unzoomed,
         )
         return PhotoBatch(
             zoom.frames,
@@ -238,6 +244,7 @@ def composite_batch(
             prob=zoom_prob,
             rng=rng,
             antialias=zoom_antialias,
+            unzoomed_count=unzoomed,
         )
         return PhotoBatch(
             zoom.frames,
@@ -271,6 +278,7 @@ def composite_batch(
         prob=zoom_prob,
         rng=rng,
         antialias=zoom_antialias,
+        unzoomed_count=unzoomed,
     )
     return PhotoBatch(
         zoom.frames,

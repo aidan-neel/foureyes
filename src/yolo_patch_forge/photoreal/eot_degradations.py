@@ -306,14 +306,21 @@ def apply_shadow_band_eot(
     return _apply_shadow_params(frames, params)
 
 
-def apply_training_eot_layers(
+def clean_anchor_count(batch: int, frac: float) -> int:
+    """How many leading samples stay untouched by EoT layers for `clean_anchor_frac`."""
+    if frac <= 0.0 or batch <= 1:
+        return 0
+
+    return min(batch - 1, max(1, int(round(batch * frac))))
+
+
+def _apply_all_eot_layers(
     frames: torch.Tensor,
     masks: torch.Tensor,
     clean: torch.Tensor | None,
     cfg: EotConfig,
     rng: torch.Generator | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, bool]:
-    """Apply the configured degradations in physical order; clean tracks frame-level ones."""
     dirty = False
     if cfg.shadow_eot_prob > 0.0:
         shadow = _sample_shadow_params(
@@ -343,5 +350,29 @@ def apply_training_eot_layers(
         if clean is not None:
             clean = _apply_discolor_params(clean, discolor)
         dirty = True
+
+    return frames, masks, clean, dirty
+
+
+def apply_training_eot_layers(
+    frames: torch.Tensor,
+    masks: torch.Tensor,
+    clean: torch.Tensor | None,
+    cfg: EotConfig,
+    rng: torch.Generator | None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, bool]:
+    """Apply the configured degradations in physical order; clean tracks frame-level ones."""
+    n_clean = clean_anchor_count(frames.shape[0], cfg.clean_anchor_frac)
+    if n_clean <= 0:
+        return _apply_all_eot_layers(frames, masks, clean, cfg, rng)
+    tail_clean = None if clean is None else clean[n_clean:]
+    out_frames, out_masks, out_clean, dirty = _apply_all_eot_layers(
+        frames[n_clean:], masks[n_clean:], tail_clean, cfg, rng
+    )
+    frames = torch.cat([frames[:n_clean], out_frames], dim=0)
+    masks = torch.cat([masks[:n_clean], out_masks], dim=0)
+    if clean is not None:
+        assert out_clean is not None
+        clean = torch.cat([clean[:n_clean], out_clean], dim=0)
 
     return frames, masks, clean, dirty

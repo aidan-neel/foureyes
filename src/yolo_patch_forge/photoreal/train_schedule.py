@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import torch
+
+from yolo_patch_forge.photoreal.config import EotConfig
 
 
 def cosine_lr(step: int, total: int, peak: float, warmup: int, min_ratio: float) -> float:
@@ -84,3 +87,26 @@ def curriculum_size_range(
     cur_lo = start_lo + (lo - start_lo) * progress
 
     return (cur_lo, hi)
+
+
+def curriculum_eot(
+    eot: EotConfig, zoom_prob: float, step: int, steps: int, frac: float
+) -> tuple[EotConfig, float]:
+    """Ramp EoT probabilities and blur sizes from clean during the first `frac` of steps."""
+    if frac <= 0.0:
+        return eot, zoom_prob
+    progress = min(1.0, step / max(1.0, frac * steps))
+    if progress >= 1.0:
+        return eot, zoom_prob
+    blur_scale = 0.3 + 0.7 * progress
+    scaled = replace(
+        eot,
+        blur_eot_prob=eot.blur_eot_prob * progress,
+        blur_eot_max_sigma=eot.blur_eot_max_sigma * blur_scale,
+        blur_eot_max_motion_len=eot.blur_eot_max_motion_len * blur_scale,
+        discolor_eot_prob=eot.discolor_eot_prob * progress,
+        shadow_eot_prob=eot.shadow_eot_prob * progress,
+        patch_cutout_prob=eot.patch_cutout_prob * progress,
+    )
+
+    return scaled, zoom_prob * progress

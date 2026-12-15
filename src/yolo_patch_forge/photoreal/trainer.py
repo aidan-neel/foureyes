@@ -46,6 +46,7 @@ from yolo_patch_forge.photoreal.objectives import (
 from yolo_patch_forge.photoreal.train_init import REPO_ROOT, init_patch_provenance, initial_patch
 from yolo_patch_forge.photoreal.train_schedule import (
     cosine_lr,
+    curriculum_eot,
     curriculum_size_range,
     keep_refined,
     sample_photo_indices,
@@ -199,10 +200,14 @@ def _run_stage(
     photo_ema = np.full((len(ctx.train_photos),), 0.5, dtype=np.float64)
     model_ema = np.full((len(ctx.ensemble.models),), 0.3, dtype=np.float64)
     cfg = ctx.cfg
-    eot = EotConfig.from_train_config(cfg)
+    base_eot = EotConfig.from_train_config(cfg)
+    curriculum_frac = 0.0 if stage_name == "raw_refine" else cfg.eot_curriculum_frac
 
     for step in range(steps):
         lr = cosine_lr(step, steps, peak_lr, min(cfg.warmup_steps, ema_start), cfg.min_lr_ratio)
+        step_eot, zoom_prob = curriculum_eot(
+            base_eot, cfg.distance_zoom_prob, step, steps, curriculum_frac
+        )
         for group in optimizer.param_groups:
             group["lr"] = lr
         indices = sample_photo_indices(
@@ -222,8 +227,8 @@ def _run_stage(
             ctx.torch_rng,
             cfg.objective,
             zoom_min=cfg.distance_zoom_min,
-            zoom_prob=cfg.distance_zoom_prob,
-            eot=eot,
+            zoom_prob=zoom_prob,
+            eot=step_eot,
             zoom_antialias=cfg.distance_zoom_antialias,
         )
         grad, attack, peaks, image_peaks = forward_ensemble_step(
