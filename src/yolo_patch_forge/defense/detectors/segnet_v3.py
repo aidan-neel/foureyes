@@ -23,6 +23,11 @@ from yolo_patch_forge.defense.detectors.segnet import (
     load_segnet,
     topk_score,
 )
+from yolo_patch_forge.defense.detectors.v3_signals import (
+    ForensicDiscrepancyBranch,
+    GatedProjection,
+    YoloAnomalyExtractor,
+)
 
 V3SegArch = Literal[
     "lraspp_mnv3", "convnext_tiny_fpn", "convnext_small_fpn", "effnetv2_s_fpn", "swinv2_t_fpn"
@@ -111,10 +116,20 @@ class PatchSegNetV3(nn.Module):
         arch: V3SegArch = "convnext_tiny_fpn",
         pretrained_backbone: bool = True,
         use_highpass: bool = False,
+        *,
+        use_forensics: bool = False,
+        use_yolo_anomaly: bool = False,
+        aux_dropout_prob: float = 0.45,
     ) -> None:
         super().__init__()
         self.arch = arch
         self.use_highpass = use_highpass
+        self.use_forensics = use_forensics
+        self.use_yolo_anomaly = use_yolo_anomaly
+        if not 0 <= aux_dropout_prob <= 1:
+            raise ValueError("choose aux_dropout_prob between 0 and 1")
+
+        self.aux_dropout_prob = aux_dropout_prob
 
         if arch == "lraspp_mnv3":
             self.net = PatchSegNet(arch, pretrained_backbone).net
@@ -124,6 +139,15 @@ class PatchSegNetV3(nn.Module):
         self.register_buffer("mean", torch.tensor(_MEAN).view(1, 3, 1, 1), persistent=False)
         self.register_buffer("std", torch.tensor(_STD).view(1, 3, 1, 1), persistent=False)
         self.highpass = _Highpass() if use_highpass else None
+
+        self.forensics = ForensicDiscrepancyBranch() if use_forensics else None
+        self.forensic_proj = (
+            GatedProjection(ForensicDiscrepancyBranch.channels) if use_forensics else None
+        )
+        self.yolo_proj = (
+            GatedProjection(YoloAnomalyExtractor.channels) if use_yolo_anomaly else None
+        )
+        self.yolo_extractor: YoloAnomalyExtractor | None = None
 
     def backbone_parameters(self) -> Iterator[nn.Parameter]:
         return self.net.get_submodule("backbone").parameters()
@@ -140,18 +164,35 @@ class PatchSegNetV3(nn.Module):
         if self.arch == "swinv2_t_fpn":
             x = F.pad(x, (0, -w % 32, 0, -h % 32))
 
-        if self.arch == "lraspp_mnv3":
-            logits = self.net(x)["out"]
-            if self.highpass is not None:
-                logits = logits + _resize(self.highpass(x), (h, w))
-
-            return logits
-
-        logits = self.net(x)
+        logits = self.net(x)["out"] if self.arch == "lraspp_mnv3" else self.net(x)
         if self.highpass is not None:
-            logits = logits + self.highpass(x)
+            residual = self.highpass(x)
+            if residual.shape != logits.shape:
+                residual = _resize(residual, logits.shape[-2:])
 
-        return _resize(logits, x.shape[-2:])[..., :h, :w]
+            logits = logits + residual
+
+        if self.arch != "lraspp_mnv3":
+            logits = _resize(logits, x.shape[-2:])[..., :h, :w]
+
+        if self.forensics is not None and self.forensic_proj is not None:
+            logits = logits + _resize(self.forensic_proj(self.forensics(images)), (h, w))
+
+        if self.yolo_proj is not None:
+            logits = logits + _resize(self.yolo_proj(self._anomalies(images)), (h, w))
+
+        return logits
+
+    def _anomalies(self, images: Tensor) -> Tensor:
+        if self.yolo_extractor is None:
+            self.yolo_extractor = YoloAnomalyExtractor()
+
+        features = self.yolo_extractor(images)
+        if self.training and self.aux_dropout_prob:
+            keep = torch.rand((len(images), 1, 1, 1), device=images.device) >= self.aux_dropout_prob
+            features = features * keep
+
+        return features
 
 
 def save_v3_checkpoint(
@@ -162,6 +203,8 @@ def save_v3_checkpoint(
             **(extra_meta or {}),
             "arch": model.arch,
             "use_highpass": model.use_highpass,
+            "use_forensics": model.use_forensics,
+            "use_yolo_anomaly": model.use_yolo_anomaly,
             "state_dict": model.state_dict(),
         },
         path,
@@ -176,7 +219,11 @@ def load_v3_checkpoint(path: Path, device: str) -> PatchSegNetV3 | PatchSegNet:
         return load_segnet(path, device)
 
     model = PatchSegNetV3(
-        arch, pretrained_backbone=False, use_highpass=payload.get("use_highpass", False)
+        arch,
+        pretrained_backbone=False,
+        use_highpass=payload.get("use_highpass", False),
+        use_forensics=payload.get("use_forensics", False),
+        use_yolo_anomaly=payload.get("use_yolo_anomaly", False),
     )
     model.load_state_dict(payload.get("state_dict", payload))
 

@@ -23,6 +23,10 @@ from yolo_patch_forge.defense.detectors.segnet_v3 import (
     save_v3_checkpoint,
     score_logits,
 )
+from yolo_patch_forge.defense.detectors.v3_signals import (
+    ForensicDiscrepancyBranch,
+    YoloAnomalyExtractor,
+)
 from yolo_patch_forge.defense.v3_losses import V3LossConfig, compute_v3_loss
 from yolo_patch_forge.defense.v3_metrics import (
     V3SampleResult,
@@ -268,3 +272,92 @@ def test_training_saves_ema_and_caches_calibrated_validation_logits(tmp_path: Pa
     assert report.score_rule and report.score_rule.neg_mean is not None
     assert list((tmp_path / "maps").rglob("*.pt"))
     assert report == evaluate_v3(engine, cache_dir=cache, logits_cache=tmp_path / "maps")
+
+
+class _MockDetector(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.scale = nn.Parameter(torch.ones(()))
+        self.reverse = False
+
+    def forward(self, images: Tensor) -> tuple[list[Tensor], list[Tensor]]:
+        assert not self.training and not torch.is_grad_enabled()
+        pyramid = [F.avg_pool2d(images * self.scale, s) for s in (8, 16, 32)]
+        logits = [(x - 0.5) * 32 for x in pyramid]
+        scores = [x.flip(1) if self.reverse else x for x in logits]
+
+        return pyramid[:2], scores
+
+
+def test_forensics_is_local_bounded_and_differentiable() -> None:
+    branch = ForensicDiscrepancyBranch()
+    images = torch.full((2, 3, 129, 131), 0.5)
+    images[1, :, 48:72, 48:72] = torch.rand(3, 24, 24)
+    maps = branch(images.requires_grad_())
+
+    assert maps.shape == (2, branch.channels, 33, 33)
+    assert maps[0].abs().max() < 1e-4
+    assert maps[1, :, 12:18, 12:18].abs().amax((1, 2)).min() > 0.5
+    assert maps[1, :, -4:, -4:].abs().max() < 1e-4
+    assert maps.abs().max() <= 3
+
+    maps.square().mean().backward()
+    assert images.grad is not None and images.grad.isfinite().all()
+
+
+def test_anomaly_maps_ignore_class_order_and_other_images() -> None:
+    detector = _MockDetector()
+    extract = YoloAnomalyExtractor(detector=detector)
+    images = torch.rand(2, 3, 77, 65, requires_grad=True)
+    maps = extract(images)
+    assert maps.shape == (2, extract.channels, 10, 9)
+    assert not maps.requires_grad and not detector.scale.requires_grad
+    assert maps.abs().max() <= 3
+    assert maps[:, :6].std() > 0.1 and maps[:, 6:].std() > 0.1
+
+    detector.reverse = True
+    torch.testing.assert_close(extract(images[:1]), maps[:1], atol=1e-4, rtol=1e-4)
+
+
+def test_hybrid_starts_at_rgb_and_roundtrips_without_detector_weights(tmp_path: Path) -> None:
+    model = PatchSegNetV3(
+        "lraspp_mnv3", pretrained_backbone=False, use_forensics=True, use_yolo_anomaly=True
+    ).eval()
+    detector = _MockDetector()
+    model.yolo_extractor = YoloAnomalyExtractor(detector=detector)
+    assert detector.scale not in set(model.parameters())
+    images = torch.rand(2, 3, 64, 64)
+    logits = model(images)
+    baseline = model.net((images - model.mean) / model.std)["out"]
+    torch.testing.assert_close(logits, baseline, rtol=0, atol=0)
+    logits.square().mean().backward()
+
+    for projection in (model.forensic_proj, model.yolo_proj):
+        assert projection is not None
+        assert projection.gamma.grad is not None and projection.gamma.grad.abs() > 0
+        with torch.no_grad():
+            projection.gamma.fill_(1.0)
+
+    path = tmp_path / "hybrid.pt"
+    save_v3_checkpoint(path, model)
+    restored = load_v3_checkpoint(path, "cpu")
+    assert isinstance(restored, PatchSegNetV3)
+    assert restored.use_forensics and restored.use_yolo_anomaly
+    assert restored.yolo_extractor is None
+    restored.yolo_extractor = model.yolo_extractor
+    torch.testing.assert_close(restored(images), model(images))
+    assert not torch.allclose(model(images), baseline)
+
+
+def test_training_drops_entire_yolo_modality_per_sample_only() -> None:
+    model = PatchSegNetV3("lraspp_mnv3", pretrained_backbone=False, use_yolo_anomaly=True)
+    model.yolo_extractor = YoloAnomalyExtractor(detector=_MockDetector())
+    torch.manual_seed(7)
+    images = torch.rand(16, 3, 64, 64)
+    full = model.eval()._anomalies(images)
+    masked = model.train()._anomalies(images)
+    kept = masked.abs().sum((1, 2, 3)) > 0
+
+    assert 0 < kept.sum() < len(images)
+    torch.testing.assert_close(masked[kept], full[kept])
+    assert not masked[~kept].any()

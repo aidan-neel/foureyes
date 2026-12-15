@@ -62,6 +62,9 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     arch: V3SegArch = "convnext_tiny_fpn"
     pretrained_backbone: bool = True
     use_highpass: bool = False
+    use_forensics: bool = False
+    use_yolo_anomaly: bool = False
+    aux_dropout_prob: float = Field(default=0.45, ge=0, le=1)
     epochs: PositiveInt = 8
     samples_per_epoch: PositiveInt = 4096
     micro_batch_size: PositiveInt = 2
@@ -203,18 +206,23 @@ class V3TrainSet(Dataset):
 
 
 def _initial_model(cfg: V3TrainConfig, device: str) -> PatchSegNetV3:
-    if cfg.init_from is None:
-        return PatchSegNetV3(cfg.arch, cfg.pretrained_backbone, cfg.use_highpass).to(device)
+    target = PatchSegNetV3(
+        cfg.arch,
+        pretrained_backbone=cfg.init_from is None and cfg.pretrained_backbone,
+        use_highpass=cfg.use_highpass,
+        use_forensics=cfg.use_forensics,
+        use_yolo_anomaly=cfg.use_yolo_anomaly,
+        aux_dropout_prob=cfg.aux_dropout_prob,
+    )
 
-    model = load_v3_checkpoint(cfg.init_from, device)
-    if not isinstance(model, PatchSegNetV3) or model.arch != cfg.arch:
-        raise ValueError("init_from must match the configured architecture")
+    if cfg.init_from is not None:
+        model = load_v3_checkpoint(cfg.init_from, "cpu")
+        if not isinstance(model, PatchSegNetV3) or model.arch != cfg.arch:
+            raise ValueError("init_from must match the configured architecture")
 
-    if model.use_highpass == cfg.use_highpass:
-        return model
-
-    target = PatchSegNetV3(cfg.arch, pretrained_backbone=False, use_highpass=cfg.use_highpass)
-    target.net.load_state_dict(model.net.state_dict())
+        state = target.state_dict()
+        state.update({k: v for k, v in model.state_dict().items() if k in state})
+        target.load_state_dict(state)
 
     return target.to(device)
 

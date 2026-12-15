@@ -46,6 +46,8 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--domain-shares", type=json.loads, help="JSON group to weight mapping")
     train.add_argument("--zoom", type=float, nargs=2)
     train.add_argument("--use-highpass", action=argparse.BooleanOptionalAction)
+    train.add_argument("--use-forensics", action=argparse.BooleanOptionalAction)
+    train.add_argument("--use-yolo-anomaly", action=argparse.BooleanOptionalAction)
     train.add_argument("--pretrained-backbone", action=argparse.BooleanOptionalAction)
 
     for field in V3TrainConfig.model_fields:
@@ -55,6 +57,8 @@ def _parser() -> argparse.ArgumentParser:
             "domain_shares",
             "zoom",
             "use_highpass",
+            "use_forensics",
+            "use_yolo_anomaly",
             "pretrained_backbone",
         }:
             train.add_argument("--" + field.replace("_", "-"))
