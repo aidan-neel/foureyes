@@ -104,10 +104,12 @@ def _sample_spec(
     lo_y, hi_y = min(top + half, bottom - half), max(top + half, bottom - half)
     if anchor is not None:
         ax1, ay1, ax2, ay2 = anchor
-        lo_x, hi_x = max(lo_x, min(ax1, ax2)), min(hi_x, max(ax1, ax2))
-        lo_y, hi_y = max(lo_y, min(ay1, ay2)), min(hi_y, max(ay1, ay2))
-    cx = _clamp_center(rng.uniform(lo_x, hi_x), lo_x, hi_x)
-    cy = _clamp_center(rng.uniform(lo_y, hi_y), lo_y, hi_y)
+        alx, ahx = max(lo_x, min(ax1, ax2)), min(hi_x, max(ax1, ax2))
+        aly, ahy = max(lo_y, min(ay1, ay2)), min(hi_y, max(ay1, ay2))
+        lo_x, hi_x = (alx, ahx) if alx <= ahx else (min(alx, ahx), min(alx, ahx))
+        lo_y, hi_y = (aly, ahy) if aly <= ahy else (min(aly, ahy), min(aly, ahy))
+    cx = lo_x if lo_x >= hi_x else _clamp_center(rng.uniform(lo_x, hi_x), lo_x, hi_x)
+    cy = lo_y if lo_y >= hi_y else _clamp_center(rng.uniform(lo_y, hi_y), lo_y, hi_y)
     if shape_name == "quad":
         rotation = float(rng.uniform(-25.0, 25.0))
     elif shape_name == "ellipse":

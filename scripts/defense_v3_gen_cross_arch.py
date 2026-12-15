@@ -86,9 +86,11 @@ class PatchParam(torch.nn.Module):
     def forward(self):
         if self.raw is not None:
             return torch.sigmoid(self.raw)
-        tot = torch.zeros((3, 4, 4), device=self.levels[0].device)
+        tot = torch.zeros((3, self.res, self.res), device=self.levels[0].device)
         for lv, wt in zip(self.levels, (0.45, 0.35, 0.25, 0.2), strict=True):
-            tot += wt * F.interpolate(lv[None], self.res, mode="bicubic", align_corners=False)[0]
+            tot = tot + wt * F.interpolate(
+                lv[None], size=(self.res, self.res), mode="bicubic", align_corners=False
+            )[0]
         return torch.sigmoid(tot)
 
 
