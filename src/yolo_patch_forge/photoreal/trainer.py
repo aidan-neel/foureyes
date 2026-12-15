@@ -35,6 +35,7 @@ from yolo_patch_forge.photoreal.board_size import board_size_metadata
 from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto, PreparedFpiPhoto
 from yolo_patch_forge.photoreal.config import CompositeConfig, EotConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
+from yolo_patch_forge.photoreal.feature_disrupt import CleanNeckCache, NeckFeatureCapture
 from yolo_patch_forge.photoreal.frame_loss import CleanProbsCache
 from yolo_patch_forge.photoreal.objectives import (
     _objective_terms,
@@ -45,6 +46,7 @@ from yolo_patch_forge.photoreal.objectives import (
 from yolo_patch_forge.photoreal.train_init import REPO_ROOT, init_patch_provenance, initial_patch
 from yolo_patch_forge.photoreal.train_schedule import (
     cosine_lr,
+    curriculum_size_range,
     keep_refined,
     sample_photo_indices,
 )
@@ -69,6 +71,8 @@ class _TrainContext:
     started: float
     history: list[dict[str, object]]
     clean_cache: CleanProbsCache | None = None
+    neck_capture: NeckFeatureCapture | None = None
+    clean_neck_cache: CleanNeckCache | None = None
 
 
 def _regularization_loss(
@@ -156,6 +160,21 @@ def _validation_score(ctx: _TrainContext, patch: torch.Tensor) -> float:
     return total / max(count, 1)
 
 
+def _step_composite(cfg: PhotorealTrainConfig, step: int, steps: int) -> CompositeConfig:
+    frac = cfg.size_curriculum_frac
+    if frac <= 0.0:
+        return cfg.composite
+    updates: dict[str, object] = {}
+    if cfg.objective == "fni":
+        base_range = cfg.board_side_cm_range or cfg.composite.fni_board_side_cm_range
+        updates["fni_board_side_cm_range"] = curriculum_size_range(base_range, step, steps, frac)
+    else:
+        base_range = cfg.fpi_size_range_cm or cfg.composite.fpi_size_range_cm
+        updates["fpi_size_range_cm"] = curriculum_size_range(base_range, step, steps, frac)
+
+    return cfg.composite.model_copy(update=updates)
+
+
 def _run_stage(
     stage_name: str,
     init: torch.Tensor,
@@ -199,7 +218,7 @@ def _run_stage(
             photos,
             drapes,
             ctx.printer,
-            cfg.composite,
+            _step_composite(cfg, step, steps),
             ctx.torch_rng,
             cfg.objective,
             zoom_min=cfg.distance_zoom_min,
@@ -208,7 +227,15 @@ def _run_stage(
             zoom_antialias=cfg.distance_zoom_antialias,
         )
         grad, attack, peaks, image_peaks = forward_ensemble_step(
-            ctx.ensemble, batch, cfg, ctx.use_amp, step, model_ema, ctx.clean_cache
+            ctx.ensemble,
+            batch,
+            cfg,
+            ctx.use_amp,
+            step,
+            model_ema,
+            ctx.clean_cache,
+            ctx.neck_capture,
+            ctx.clean_neck_cache,
         )
         reg_loss, tv, nps, gamut, ink_cmyk, ink_luma = _regularization_loss(
             patch_now, cfg, ctx.printer, ctx.paper_white
@@ -331,6 +358,13 @@ def train_photoreal_patch(
     paper_white = epson_paper_white_ref(printer, device)
     ensemble = YOLOEnsemble(list(cfg.models), weights_dir=settings.weights_dir, device=str(device))
     clean_cache = _prepare_runtime(cfg, ensemble, device)
+    feat_disrupt = cfg.objective == "fni" and cfg.fni_feat_disrupt_weight > 0.0
+    neck_capture = NeckFeatureCapture(ensemble) if feat_disrupt else None
+    clean_neck_cache = (
+        CleanNeckCache(max_entries=cfg.clean_cache_max_entries)
+        if feat_disrupt and cfg.clean_cache_enabled
+        else None
+    )
     init_provenance = init_patch_provenance(init_patch_path, REPO_ROOT)
     init = initial_patch(cfg, device, init_patch_path)
     ctx = _TrainContext(
@@ -348,43 +382,49 @@ def train_photoreal_patch(
         time.perf_counter(),
         [],
         clean_cache,
+        neck_capture,
+        clean_neck_cache,
     )
-    stage1 = (
-        _run_stage(
-            cfg.param_style,
-            init,
-            cfg.param_style,
-            cfg.steps,
-            cfg.lr,
-            cfg.weight_decay,
-            ctx,
-            log_every,
+    try:
+        stage1 = (
+            _run_stage(
+                cfg.param_style,
+                init,
+                cfg.param_style,
+                cfg.steps,
+                cfg.lr,
+                cfg.weight_decay,
+                ctx,
+                log_every,
+            )
+            if cfg.steps > 0
+            else init.detach().clamp(0.0, 1.0)
         )
-        if cfg.steps > 0
-        else init.detach().clamp(0.0, 1.0)
-    )
-    stage1_val = _validation_score(ctx, stage1)
-    print(f"  [stage-select] stage1 mean_peak={stage1_val:.3f}", flush=True)
-    final_patch = stage1
-    if cfg.raw_refine_steps > 0:
-        stage2 = _run_stage(
-            "raw_refine",
-            stage1,
-            "raw",
-            cfg.raw_refine_steps,
-            cfg.raw_refine_lr,
-            0.0,
-            ctx,
-            log_every,
-        )
-        stage2_val = _validation_score(ctx, stage2)
-        keep_stage2 = keep_refined(cfg.keep_raw_refine, stage1_val, stage2_val)
-        print(
-            f"  [stage-select] raw_refine mean_peak={stage2_val:.3f} keep={keep_stage2}",
-            flush=True,
-        )
-        if keep_stage2:
-            final_patch = stage2
+        stage1_val = _validation_score(ctx, stage1)
+        print(f"  [stage-select] stage1 mean_peak={stage1_val:.3f}", flush=True)
+        final_patch = stage1
+        if cfg.raw_refine_steps > 0:
+            stage2 = _run_stage(
+                "raw_refine",
+                stage1,
+                "raw",
+                cfg.raw_refine_steps,
+                cfg.raw_refine_lr,
+                0.0,
+                ctx,
+                log_every,
+            )
+            stage2_val = _validation_score(ctx, stage2)
+            keep_stage2 = keep_refined(cfg.keep_raw_refine, stage1_val, stage2_val)
+            print(
+                f"  [stage-select] raw_refine mean_peak={stage2_val:.3f} keep={keep_stage2}",
+                flush=True,
+            )
+            if keep_stage2:
+                final_patch = stage2
+    finally:
+        if neck_capture is not None:
+            neck_capture.remove()
 
     raw_path = output_dir / "patch_raw.png"
     print_path = output_dir / "patch_print_ready.png"

@@ -169,6 +169,29 @@ def _build_parser() -> argparse.ArgumentParser:
         "small-patch person anchors; 0 leaves the loss unchanged",
     )
     parser.add_argument(
+        "--fni-pure-logit",
+        action="store_true",
+        help="replace the probability-hinge FNI loss with the pure logit softplus margin",
+    )
+    parser.add_argument(
+        "--fni-feat-disrupt-weight",
+        type=float,
+        default=0.0,
+        help="weight of the P3/P4/P5 neck feature disruption term inside the GT box; 0 is off",
+    )
+    parser.add_argument(
+        "--fni-box-iou-weight",
+        type=float,
+        default=0.0,
+        help="weight of the differentiable GT box/IoU disruption term; 0 is off",
+    )
+    parser.add_argument(
+        "--size-curriculum-frac",
+        type=float,
+        default=0.0,
+        help="fraction of steps over which the size range widens from the large end",
+    )
+    parser.add_argument(
         "--attack-size-power",
         type=float,
         default=0.0,
@@ -429,6 +452,10 @@ def main() -> int:
         normalize_model_grads=args.normalize_model_grads,
         grad_clip_norm=args.grad_clip_norm,
         fni_logit_loss_weight=args.fni_logit_loss_weight,
+        fni_pure_logit=args.fni_pure_logit,
+        fni_feat_disrupt_weight=args.fni_feat_disrupt_weight,
+        fni_box_iou_weight=args.fni_box_iou_weight,
+        size_curriculum_frac=args.size_curriculum_frac,
         attack_size_power=args.attack_size_power,
         distance_zoom_min=args.distance_zoom_min,
         distance_zoom_prob=args.distance_zoom_prob,

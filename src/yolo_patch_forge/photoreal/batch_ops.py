@@ -10,12 +10,18 @@ import torch
 
 from yolo_patch_forge.attacks.losses import Box
 from yolo_patch_forge.config import PrinterConfig
-from yolo_patch_forge.models.yolo_adapter import YOLOEnsemble
+from yolo_patch_forge.models.yolo_adapter import DifferentiableYOLO, YOLOEnsemble
 from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto, PreparedFpiPhoto
 from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite_fpi_batch
 from yolo_patch_forge.photoreal.config import CompositeConfig, EotConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
 from yolo_patch_forge.photoreal.eot_degradations import apply_training_eot_layers
+from yolo_patch_forge.photoreal.feature_disrupt import (
+    CleanNeckCache,
+    NeckFeatureCapture,
+    compute_neck_feature_disruption_loss,
+    forward_clean_probs_and_feats,
+)
 from yolo_patch_forge.photoreal.frame_loss import CleanProbsCache, forward_clean_probs
 from yolo_patch_forge.photoreal.guard_weight import guard_size_weight
 from yolo_patch_forge.photoreal.objectives import _objective_terms
@@ -287,6 +293,8 @@ def forward_ensemble_step(
     step: int,
     model_peak_ema: np.ndarray,
     clean_cache: CleanProbsCache | None = None,
+    neck_capture: NeckFeatureCapture | None = None,
+    clean_neck_cache: CleanNeckCache | None = None,
 ) -> tuple[torch.Tensor, float, dict[str, float], np.ndarray]:
     """Backpropagate the weighted multi-model objective into one frame-gradient tensor."""
     frames_det = batch.frames.detach().requires_grad_(True)
@@ -316,12 +324,39 @@ def forward_ensemble_step(
     peak_means: list[torch.Tensor] = []
     normalized: list[torch.Tensor] = []
     normalize = cfg.normalize_model_grads and len(active) > 1
+    feature_disrupt = (
+        cfg.objective == "fni"
+        and cfg.fni_feat_disrupt_weight > 0.0
+        and neck_capture is not None
+        and batch.target_boxes is not None
+    )
     for idx, weight in zip(active, weights.tolist(), strict=True):
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
-            boxes, probs = ensemble.models[idx].forward_raw(model_input)
-        clean_probs = _step_clean_probs(
-            ensemble, idx, batch, cfg, probs, clean_cache, use_amp=use_amp
-        )
+        patched_feats: tuple[torch.Tensor, ...] | None = None
+        if feature_disrupt:
+            assert neck_capture is not None
+            with neck_capture.capture(idx):
+                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+                    boxes, probs = ensemble.models[idx].forward_raw(model_input)
+                patched_feats = neck_capture.take(idx)
+        else:
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+                boxes, probs = ensemble.models[idx].forward_raw(model_input)
+        clean_feats: tuple[torch.Tensor, ...] | None = None
+        if feature_disrupt:
+            clean_probs, clean_feats = _step_clean_probs_and_feats(
+                ensemble.models[idx],
+                idx,
+                batch,
+                cfg,
+                probs,
+                neck_capture,
+                clean_neck_cache,
+                use_amp=use_amp,
+            )
+        else:
+            clean_probs = _step_clean_probs(
+                ensemble, idx, batch, cfg, probs, clean_cache, use_amp=use_amp
+            )
         loss, failure = _objective_terms(
             probs.float(),
             boxes.float(),
@@ -332,6 +367,15 @@ def forward_ensemble_step(
             guard_weight,
             batch.board_side_cm,
         )
+        if feature_disrupt and patched_feats is not None and clean_feats is not None:
+            assert batch.target_boxes is not None
+            img_hw = (int(batch.frames.shape[2]), int(batch.frames.shape[3]))
+            loss = loss + cfg.fni_feat_disrupt_weight * compute_neck_feature_disruption_loss(
+                patched_feats,
+                clean_feats,
+                batch.target_boxes,
+                img_hw,
+            )
         if normalize:
             normalized.append(torch.autograd.grad(loss * cfg.attack_weight, frames_det)[0])
         else:
@@ -387,6 +431,53 @@ def _step_clean_probs(
 
     return forward_clean_probs(
         ensemble.models[idx],
+        batch.clean,
+        probs,
+        use_amp=use_amp,
+        enabled=enabled,
+        chunk=cfg.clean_chunk,
+    )
+
+
+def _step_clean_probs_and_feats(
+    model: DifferentiableYOLO,
+    idx: int,
+    batch: PhotoBatch,
+    cfg: PhotorealTrainConfig,
+    probs: torch.Tensor,
+    capture: NeckFeatureCapture | None,
+    cache: CleanNeckCache | None,
+    *,
+    use_amp: bool,
+) -> tuple[torch.Tensor | None, tuple[torch.Tensor, ...] | None]:
+    """Clean probabilities and neck features from one cached or fresh forward pass."""
+    feat_enabled = cfg.objective == "fni" and cfg.fni_feat_disrupt_weight > 0.0
+    enabled = cfg.lambda_new > 0.0 or feat_enabled
+    cached = (
+        cache is not None
+        and batch.clean is not None
+        and not batch.zoomed
+        and not batch.clean_dirty
+        and bool(batch.image_ids)
+    )
+    if cached:
+        assert cache is not None
+        assert batch.clean is not None
+        return cache.probs_and_feats(
+            model,
+            idx,
+            batch.clean,
+            batch.image_ids,
+            batch.flips,
+            capture,
+            use_amp=use_amp,
+            chunk=cfg.clean_chunk,
+        )
+
+    return forward_clean_probs_and_feats(
+        model,
+        capture,
+        idx,
         batch.clean,
         probs,
         use_amp=use_amp,

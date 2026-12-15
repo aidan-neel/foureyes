@@ -212,6 +212,10 @@ class PhotorealTrainConfig(BaseModel):
     guard_size_power: float = Field(default=0.0, ge=0.0, le=4.0)
     guard_size_knee_cm: float | None = Field(default=None, gt=0.0, le=200.0)
     fni_logit_loss_weight: float = Field(default=0.0, ge=0.0)
+    fni_pure_logit: bool = False
+    fni_feat_disrupt_weight: float = Field(default=0.0, ge=0.0)
+    fni_box_iou_weight: float = Field(default=0.0, ge=0.0)
+    size_curriculum_frac: float = Field(default=0.0, ge=0.0, le=0.8)
     attack_size_power: float = Field(default=0.0, ge=0.0, le=4.0)
     distance_zoom_min: float = Field(default=1.0, gt=0.0, le=1.0)
     distance_zoom_prob: float = Field(default=0.5, ge=0.0, le=1.0)

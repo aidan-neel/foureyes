@@ -70,3 +70,17 @@ def combine_model_grads(grads: list[torch.Tensor], weights: list[float]) -> torc
 def keep_refined(keep: bool, stage1_val: float, stage2_val: float) -> bool:
     """Whether the raw-refine patch replaces the first stage, judged on the val split."""
     return keep or stage2_val < stage1_val
+
+
+def curriculum_size_range(
+    size_range: tuple[float, float] | None, step: int, steps: int, frac: float
+) -> tuple[float, float] | None:
+    """Coarse-to-fine size curriculum: start near the large end, then widen down to `lo`."""
+    if size_range is None or frac <= 0.0 or steps <= 1:
+        return size_range
+    lo, hi = size_range
+    progress = min(1.0, step / max(1.0, frac * steps))
+    start_lo = max(lo, 0.70 * hi)
+    cur_lo = start_lo + (lo - start_lo) * progress
+
+    return (cur_lo, hi)
