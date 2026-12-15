@@ -88,7 +88,7 @@ def _thresholds(negatives: dict[str, list[float]]) -> tuple[float, float]:
         # With >= decisions the first over-budget score and all its ties must be excluded.
         i = np.searchsorted(cumulative, rate + 1e-12, side="right")
 
-        return float(np.nextafter(values[order[i]], np.inf))
+        return float(np.nextafter(np.float32(values[order[i]]), np.float32(np.inf)))
 
     return threshold(0.01), threshold(0.05)
 
