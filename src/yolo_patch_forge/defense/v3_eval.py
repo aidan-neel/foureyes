@@ -113,11 +113,9 @@ def _clean_head(root: Path) -> str:
 
 
 def _audit(cache: Path) -> list:
-    from yolo_patch_forge.defense.v3_data import audit_v3, load_v3_manifest
+    from yolo_patch_forge.defense.v3_data import audit_v3
 
-    path = cache.parent / "split_manifest.json"
-
-    return audit_v3(cache, load_v3_manifest(path) if path.exists() else None)
+    return audit_v3(cache)
 
 
 @contextmanager
@@ -305,6 +303,10 @@ def _score(
     for record in records:
         sample = load_v3_sample(record, cache)
         image = torch.from_numpy(sample.image).permute(2, 0, 1)[None].float() / 255
+        if not frames and engine.device.type == "cuda":
+            engine(torch.zeros_like(image))
+            torch.cuda.synchronize(engine.device)
+
         start = time.perf_counter()
         probabilities, _, scores = engine(image)
         probability = probabilities[0, 0].cpu().numpy()

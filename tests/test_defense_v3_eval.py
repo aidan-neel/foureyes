@@ -228,3 +228,15 @@ def test_report_compares_versions_and_oracle_without_rescoring(evaluated: Path) 
         f"| test_id | {version} |" in markdown for version in ("v1", "v2", "v3", "v3 oracle")
     )
     assert json.loads((evaluated / "report.json").read_text())["detection"]["test_id"] == metrics
+
+
+def test_freeze_rejects_audit_findings_before_opening_checkpoints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ev, "_clean_head", lambda root: "abc")
+    cfg = V3InferenceConfig(checkpoints=(tmp_path / "missing.pt",))
+
+    with pytest.raises(ValueError, match="lineage overlap"):
+        ev.freeze_v3(cfg, tmp_path, tmp_path, audit=lambda _: ["lineage overlap"])
+
+    assert not (tmp_path / "frozen_operating_points.json").exists()
