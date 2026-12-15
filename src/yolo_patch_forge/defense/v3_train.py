@@ -15,7 +15,7 @@ import numpy as np
 import torch
 from pydantic import BaseModel, Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator
 from torch import Tensor, nn
-from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
+from torch.optim.swa_utils import AveragedModel
 from torch.utils.data import DataLoader, Dataset
 
 from yolo_patch_forge.defense.detectors.segnet_v3 import (
@@ -304,6 +304,16 @@ def _train_epoch(
     return {name: value / len(dataset) for name, value in totals.items()}
 
 
+def _ema_avg_fn(decay: float):
+    @torch.no_grad()
+    def update(averaged: list[Tensor], current: list[Tensor], num_averaged: Tensor | int) -> None:
+        step = int(num_averaged)
+        alpha = min(decay, (1.0 + step) / (10.0 + step))
+        torch._foreach_lerp_(averaged, current, 1.0 - alpha)
+
+    return update
+
+
 def train_v3(
     cfg: V3TrainConfig,
     cache_dir: Path = V3_CACHE_DIR,
@@ -322,7 +332,7 @@ def train_v3(
     started = time.perf_counter()
     model = _initial_model(cfg, device)
     nn.utils.convert_conv2d_weight_memory_format(model, torch.channels_last)
-    ema = AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(cfg.ema_decay))
+    ema = AveragedModel(model, multi_avg_fn=_ema_avg_fn(cfg.ema_decay))
     assert isinstance(ema.module, PatchSegNetV3)
     optimizer = torch.optim.AdamW(
         [
@@ -351,7 +361,7 @@ def train_v3(
             engine,
             "val",
             cache_dir,
-            cfg.micro_batch_size,
+            max(8, cfg.micro_batch_size * 2),
             cfg.pixel_threshold,
             num_workers=cfg.num_workers,
         )
