@@ -36,6 +36,7 @@ def client(tmp_path: Path):
     runs = tmp_path / "runs"
     (runs / SUITE).mkdir(parents=True)
     Image.new("RGB", (8, 8)).save(runs / SUITE / "chart.png")
+    (runs / SUITE / "pack.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
     (runs / SUITE / "weights.pt").write_bytes(b"secret")
     (tmp_path / "pyproject.toml").write_text("secret")
     (runs / SUITE / "escape.json").symlink_to(tmp_path / "pyproject.toml")
@@ -95,6 +96,9 @@ def test_file_routes_reject_escapes_and_unlisted_types(client, url):
 
 def test_artifacts_serve_listed_types(client):
     assert client.get(f"/api/artifacts/{SUITE}/chart.png").headers["content-type"] == "image/png"
+    zip_resp = client.get(f"/api/artifacts/{SUITE}/pack.zip")
+    assert zip_resp.status_code == 200
+    assert zip_resp.headers["content-type"] == "application/zip"
 
 
 @pytest.mark.parametrize(
