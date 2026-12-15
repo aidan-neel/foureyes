@@ -429,6 +429,7 @@ def composite_physical(
             occ_full, occ_patch, occ_alpha = occluded
             image = image * (1.0 - occ_alpha[..., None]) + occ_patch * occ_alpha[..., None]
             mask = mask & ~occ_full
+    image = np.nan_to_num(image, nan=0.0, posinf=1.0, neginf=0.0)
     image = np.clip(image, 0.0, 1.0)
     if spec.noise_std is not None:
         noise = geometry_rng.normal(0.0, spec.noise_std, size=image.shape).astype(np.float32)
@@ -445,6 +446,7 @@ def composite_physical(
     if spec.grayscale:
         gray = image @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
         image = np.repeat(gray[..., None], 3, axis=2)
+    image = np.nan_to_num(image, nan=0.0, posinf=1.0, neginf=0.0)
     result = np.clip(image * 255.0 + 0.5, 0, 255).astype(np.uint8)
 
     return result, mask
