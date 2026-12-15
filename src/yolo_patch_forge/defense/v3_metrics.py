@@ -315,7 +315,6 @@ def _calibrate(peaks: Tensor, records: list[V3SampleRecord], rule: ScoreRule) ->
     )
 
 
-@torch.inference_mode()
 def evaluate_v3(
     engine: V3DetectorEngine,
     suite: ValSuite = "val",
@@ -325,6 +324,33 @@ def evaluate_v3(
     logits_cache: Path | None = None,
     num_workers: int = 0,
 ) -> V3ValReport:
+    return evaluate_v3_grid(
+        engine, (pixel_threshold,), suite, cache_dir, batch_size, logits_cache, num_workers
+    )[0]
+
+
+def sample_result(
+    record: V3SampleRecord, pred: np.ndarray, truth: np.ndarray, score: float
+) -> V3SampleResult:
+    return V3SampleResult(
+        sample_id=record.sample_id,
+        score=score,
+        iou=mask_iou(pred, truth) if record.label and record.suite != "recorded" else None,
+        pred_pixels=int(pred.sum()),
+        fp_pixels_outside_gt=int((pred & ~truth).sum()),
+    )
+
+
+@torch.inference_mode()
+def evaluate_v3_grid(
+    engine: V3DetectorEngine,
+    thresholds: Sequence[float],
+    suite: ValSuite = "val",
+    cache_dir: Path = V3_CACHE_DIR,
+    batch_size: int = 2,
+    logits_cache: Path | None = None,
+    num_workers: int = 0,
+) -> list[V3ValReport]:
     data = _ValData(suite, cache_dir)
     loader = DataLoader(data, batch_size=batch_size, num_workers=num_workers)
     folders = _cache_dirs(engine, logits_cache, suite)
@@ -334,7 +360,7 @@ def evaluate_v3(
     if fit and suite != "val":
         raise ValueError("supply multiscale statistics fitted on val before scoring val_confirm")
 
-    results = []
+    grid: dict[float, list[V3SampleResult]] = {t: [] for t in thresholds}
     features = []
 
     for images, masks in loader:
@@ -354,21 +380,13 @@ def evaluate_v3(
         else:
             features.append(score_logits(logits, rule).cpu())
 
-        predicted = (logits.sigmoid() >= pixel_threshold).cpu().numpy()[:, 0]
+        probabilities = logits.sigmoid().cpu().numpy()[:, 0]
+        for threshold, results in grid.items():
+            for pred, truth in zip(probabilities >= threshold, masks.numpy(), strict=True):
+                record = data.records[len(results)]
+                results.append(sample_result(record, pred, truth, 0))
 
-        for pred, truth in zip(predicted, masks.numpy(), strict=True):
-            record = data.records[len(results)]
-            results.append(
-                V3SampleResult(
-                    sample_id=record.sample_id,
-                    score=0,
-                    iou=mask_iou(pred, truth) if record.label else None,
-                    pred_pixels=int(pred.sum()),
-                    fp_pixels_outside_gt=int((pred & ~truth).sum()),
-                )
-            )
-
-    if not results:
+    if not features:
         raise ValueError(f"empty {suite} index")
 
     scores = torch.cat(features)
@@ -376,10 +394,13 @@ def evaluate_v3(
         rule = _calibrate(scores, data.records, rule)
         scores = fuse_peaks(scores, rule)
 
-    for result, score in zip(results, scores.tolist(), strict=True):
-        result.score = score
+    reports = []
+    for threshold, results in grid.items():
+        for result, score in zip(results, scores.tolist(), strict=True):
+            result.score = score
 
-    report = v3_val_report(data.records, results, pixel_threshold)
-    report.score_rule = rule
+        report = v3_val_report(data.records, results, threshold)
+        report.score_rule = rule
+        reports.append(report)
 
-    return report
+    return reports
