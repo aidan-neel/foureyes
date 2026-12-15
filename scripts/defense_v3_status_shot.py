@@ -187,8 +187,8 @@ def _render_progress_chart(defense_dir: Path, out_path: Path) -> None:
         )
         v2_j = pick["report"]["J"]
         for dom in POSITIVE_VAL_DOMAINS:
-            if dom in pick["report"]["groups"]:
-                v2_domains[dom] = pick["report"]["groups"][dom]["Q"]
+            if dom in pick["report"].get("q", {}):
+                v2_domains[dom] = pick["report"]["q"][dom]
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.6))
     fig.patch.set_facecolor("#0f1117")
@@ -228,7 +228,7 @@ def _render_progress_chart(defense_dir: Path, out_path: Path) -> None:
     v2_vals = [v2_domains.get(d, 0.0) for d in doms]
     ax2.bar(x - w / 2, v2_vals, width=w, color="#ff7b72", alpha=0.85, label="v2 baseline (pool16)")
     if best_row is not None:
-        v3_vals = [best_row["val"]["groups"].get(d, {}).get("Q", 0.0) for d in doms]
+        v3_vals = [best_row["val"].get("q", {}).get(d, 0.0) for d in doms]
         ax2.bar(
             x + w / 2,
             v3_vals,
