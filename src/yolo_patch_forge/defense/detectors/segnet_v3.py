@@ -23,6 +23,7 @@ from yolo_patch_forge.defense.detectors.segnet import (
     load_segnet,
     topk_score,
 )
+from yolo_patch_forge.defense.detectors.v3_roi_refine import RoiRefineConfig, refine_logits_roi
 from yolo_patch_forge.defense.detectors.v3_signals import (
     ForensicDiscrepancyBranch,
     GatedProjection,
@@ -317,6 +318,7 @@ class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     weights: tuple[float, ...] | None = None
     scales: tuple[PositiveFloat, ...] = Field(default=(1.0,), min_length=1)
     hflip: bool = False
+    roi_refine: RoiRefineConfig | None = None
     score_rule: ScoreRule = ScoreRule()
 
     @model_validator(mode="after")
@@ -382,7 +384,20 @@ class V3DetectorEngine:
 
                 total.add_(output if size == (h, w) else _resize(output, (h, w)))
 
-        return total / (len(flips) * len(self.config.scales))
+        coarse = total / (len(flips) * len(self.config.scales))
+        if self.config.roi_refine is None:
+            return coarse
+
+        return refine_logits_roi(self, images, coarse, self.config.roi_refine, model=model)
+
+    @torch.inference_mode()
+    def zoom_logits(self, crops: Tensor, model: nn.Module | None = None) -> Tensor:
+        crops = crops.contiguous(memory_format=torch.channels_last)
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
+            if model is not None:
+                return model(crops).float()
+
+            return self.combine_logits(m(crops).float() for m in self.models)
 
     @torch.inference_mode()
     def combine_logits(self, maps: Iterable[Tensor]) -> Tensor:

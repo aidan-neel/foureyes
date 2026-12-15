@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
+import time
 from itertools import product
 from pathlib import Path
 
+import torch
 from pydantic import TypeAdapter
 
 from yolo_patch_forge.defense.detectors.segnet_v3 import (
@@ -15,8 +18,11 @@ from yolo_patch_forge.defense.detectors.segnet_v3 import (
     V3DetectorEngine,
     V3InferenceConfig,
 )
+from yolo_patch_forge.defense.detectors.v3_roi_refine import RoiRefineConfig
+from yolo_patch_forge.defense.detectors.v3_signals import YOLO_WEIGHTS
+from yolo_patch_forge.defense.lineage import sha256_file
 from yolo_patch_forge.defense.v3_metrics import evaluate_v3, format_v3_val_report
-from yolo_patch_forge.defense.v3_schema import V3_CACHE_DIR
+from yolo_patch_forge.defense.v3_schema import V3_CACHE_DIR, load_v3_sample, read_v3_fit_index
 from yolo_patch_forge.defense.v3_train import V3TrainConfig, train_v3
 
 
@@ -79,6 +85,15 @@ def _parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--scales", type=float, nargs="+", action="append", help="repeat to sweep"
     )
+    roi = evaluate.add_mutually_exclusive_group()
+    roi.add_argument("--roi-refine", action="store_true", help="zoom into coarse proposals")
+    roi.add_argument("--sweep-roi", action="store_true", help="compare coarse and refined maps")
+    for field in RoiRefineConfig.model_fields:
+        evaluate.add_argument("--roi-" + field.removeprefix("roi_").replace("_", "-"), dest=field)
+
+    evaluate.add_argument(
+        "--benchmark", action="store_true", help="time 30 uncached single frames after 10 warmups"
+    )
     flips = evaluate.add_mutually_exclusive_group()
     flips.add_argument("--hflip", action="store_true")
     flips.add_argument("--sweep-hflip", action="store_true")
@@ -101,34 +116,98 @@ def _train(args: argparse.Namespace) -> None:
     print(folder)
 
 
+def _roi_options(args: argparse.Namespace) -> list[RoiRefineConfig | None]:
+    values = {
+        k: getattr(args, k) for k in RoiRefineConfig.model_fields if getattr(args, k) is not None
+    }
+    if not (args.roi_refine or args.sweep_roi or values):
+        return [None]
+
+    config = RoiRefineConfig.model_validate(values)
+
+    return [None, config] if args.sweep_roi else [config]
+
+
+def _logits_cache(engine: V3DetectorEngine, root: Path | None) -> Path | None:
+    if root is None:
+        return None
+
+    roi = engine.config.roi_refine
+    yolo = any(getattr(model, "use_yolo_anomaly", False) for model in engine.models)
+    if roi is None and not yolo:
+        return root
+
+    key = (roi.model_dump_json() if roi else "", sha256_file(YOLO_WEIGHTS) if yolo else "")
+
+    return root / hashlib.sha256(repr(key).encode()).hexdigest()
+
+
+@torch.inference_mode()
+def _benchmark(engine: V3DetectorEngine, args: argparse.Namespace) -> dict[str, float]:
+    records = read_v3_fit_index(args.suite, args.cache_dir)
+    frames = []
+    for i in range(30):
+        record = records[i * len(records) // 30]
+        sample = load_v3_sample(record, args.cache_dir)
+        frame = torch.from_numpy(sample.image).permute(2, 0, 1).unsqueeze(0)
+        frames.append(frame.to(engine.device).float() / 255)
+
+    for frame in frames[:10]:
+        engine(frame)
+
+    cuda = engine.device.type == "cuda"
+    if cuda:
+        torch.cuda.synchronize(engine.device)
+        torch.cuda.reset_peak_memory_stats(engine.device)
+
+    start = time.perf_counter()
+    for frame in frames:
+        engine(frame)
+
+    if cuda:
+        torch.cuda.synchronize(engine.device)
+
+    seconds = time.perf_counter() - start
+    result = {"ms_per_image": seconds * 1000 / len(frames), "fps": len(frames) / seconds}
+    if cuda:
+        result["peak_vram_mib"] = torch.cuda.max_memory_allocated(engine.device) / 2**20
+
+    return result
+
+
 def _evaluate(args: argparse.Namespace) -> None:
     if not 0 < args.pixel_threshold < 1:
         raise ValueError("choose a pixel threshold between 0 and 1")
 
     flips = [False, True] if args.sweep_hflip else [args.hflip]
     settings = product(
-        args.scales or [(1.0,)], flips, args.weights or [None], args.score_rule or [ScoreRule()]
+        args.scales or [(1.0,)],
+        flips,
+        args.weights or [None],
+        args.score_rule or [ScoreRule()],
+        _roi_options(args),
     )
     reports = []
     options = {
         "cache_dir": args.cache_dir,
         "batch_size": args.batch_size,
         "pixel_threshold": args.pixel_threshold,
-        "logits_cache": args.logits_cache,
         "num_workers": args.num_workers,
     }
     models = None
 
-    for scales, flip, weights, rule in settings:
+    for scales, flip, weights, rule, roi in settings:
         config = V3InferenceConfig(
             checkpoints=tuple(args.checkpoints),
             scales=scales,
             hflip=flip,
             weights=weights,
             score_rule=rule,
+            roi_refine=roi,
         )
         engine = V3DetectorEngine(config, args.device, models=models)
         models = engine.models
+        options["logits_cache"] = _logits_cache(engine, args.logits_cache)
 
         if args.suite == "val_confirm" and rule.kind == "multiscale_pool" and rule.neg_mean is None:
             calibration = evaluate_v3(engine, "val", **options)
@@ -147,6 +226,11 @@ def _evaluate(args: argparse.Namespace) -> None:
                 "report": report.model_dump(),
             }
         )
+
+        if args.benchmark:
+            timing = _benchmark(engine, args)
+            reports[-1]["benchmark"] = timing
+            print(json.dumps(timing), flush=True)
 
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

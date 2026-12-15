@@ -23,6 +23,7 @@ from yolo_patch_forge.defense.detectors.segnet_v3 import (
     save_v3_checkpoint,
     score_logits,
 )
+from yolo_patch_forge.defense.detectors.v3_roi_refine import RoiRefineConfig, refine_logits_roi
 from yolo_patch_forge.defense.detectors.v3_signals import (
     ForensicDiscrepancyBranch,
     YoloAnomalyExtractor,
@@ -297,7 +298,8 @@ def test_forensics_is_local_bounded_and_differentiable() -> None:
 
     assert maps.shape == (2, branch.channels, 33, 33)
     assert maps[0].abs().max() < 1e-4
-    assert maps[1, :, 12:18, 12:18].abs().amax((1, 2)).min() > 0.5
+    patch_peaks = maps[1, :, 12:18, 12:18].abs().amax((1, 2))
+    assert patch_peaks.min() > 0.5
     assert maps[1, :, -4:, -4:].abs().max() < 1e-4
     assert maps.abs().max() <= 3
 
@@ -361,3 +363,71 @@ def test_training_drops_entire_yolo_modality_per_sample_only() -> None:
     assert 0 < kept.sum() < len(images)
     torch.testing.assert_close(masked[kept], full[kept])
     assert not masked[~kept].any()
+
+
+class _ZoomModel(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.shapes: list[torch.Size] = []
+
+    def forward(self, images: Tensor) -> Tensor:
+        self.shapes.append(images.shape)
+        if images.shape[-1] == 64:
+            return images[:, 1:2]
+
+        return images[:, :1]
+
+
+def test_roi_skips_clean_frames_and_batches_disjoint_peaks_with_hann_blending() -> None:
+    model = _ZoomModel()
+    roi = RoiRefineConfig(crop_size=32, roi_input_size=64)
+    engine = V3DetectorEngine(V3InferenceConfig(roi_refine=roi), "cpu", models=[model])
+    images = torch.full((2, 3, 96, 128), -10.0)
+    clean = engine(images)[1]
+    torch.testing.assert_close(clean, images[:, :1])
+    assert model.shapes == [(2, 3, 96, 128)]
+
+    images[1, 0, 20:28, 20:28] = 6
+    images[1, 0, 20:28, 36:44] = 5
+    images[1, 0, 68:76, 92:100] = 4
+    images[1, 0, 68:76, 20:28] = 3
+    images[1, 1] = -5
+    images[1, 1, 56:, 80:] = 10
+    probs, logits, scores = engine(images)
+
+    assert model.shapes[1:] == [(2, 3, 96, 128), (2, 3, 64, 64)]
+    torch.testing.assert_close(logits[0], clean[0])
+    assert logits[1, 0, 24, 24] < 0
+    assert logits[1, 0, 72, 96] > 7
+    assert logits[1, 0, 72, 24] == 3
+    assert logits[1, 0, 24, 40] == 5
+    assert logits[1, 0, 8, 24] == -10
+    assert -10 < logits[1, 0, 9, 24] < -9
+    torch.testing.assert_close(probs, logits.sigmoid())
+    torch.testing.assert_close(scores, score_logits(logits, engine.config.score_rule))
+
+
+def test_roi_expands_wide_blobs_clamps_edges_and_preserves_coarse_input() -> None:
+    cfg = RoiRefineConfig(crop_size=16, roi_input_size=64, max_rois=1)
+    engine = V3DetectorEngine(
+        V3InferenceConfig(weights=(1, 3)), "cpu", models=[_Channel(0), _Channel(1)]
+    )
+    images = torch.zeros(1, 3, 81, 107)
+    images[:, 1] = 8
+    coarse = torch.full_like(images[:, :1], -10)
+    coarse[:, :, :12, :48] = 2
+    coarse[:, :, 70:, 96:] = 1
+    original = coarse.clone()
+    refined = refine_logits_roi(engine, images, coarse, cfg)
+
+    torch.testing.assert_close(coarse, original)
+    assert refined[0, 0, 30, 30] == pytest.approx(0.4, abs=0.03)
+    assert refined[0, 0, 75, 102] == 1
+    assert refined[0, 0, 0, 15] == 2
+    assert refined[0, 0, 30, 59] == -10
+
+
+def test_roi_config_rejects_invalid_screen_and_blend_parameters() -> None:
+    for field, value in (("max_rois", 0), ("trigger_prob", 1), ("blend_alpha", -0.1)):
+        with pytest.raises(ValueError, match=field):
+            RoiRefineConfig.model_validate({field: value})
