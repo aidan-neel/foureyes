@@ -306,7 +306,30 @@ def _objective_terms(
         raise ValueError("FNI objective needs target person boxes")
     failure = _fni_failure_scores(probs, boxes, target_boxes, cfg)
     attack_weight = _combined_attack_weight(cfg, masks, board_side_cm, failure)
-    if cfg.fni_pure_logit:
+    if cfg.fni_hybrid_loss:
+        vanish, _ = compute_pre_nms_vanishing_fni_loss(
+            probs,
+            boxes,
+            target_boxes,
+            cfg.target_class_id,
+            iou_thresh=cfg.fni_pre_nms_iou_thresh,
+            hinge_thresh=cfg.fni_vanish_hinge_thresh,
+            topk=cfg.fni_vanish_topk,
+            sample_weight=attack_weight,
+        )
+        logit_loss, _ = compute_logit_margin_fni_loss(
+            probs,
+            boxes,
+            target_boxes,
+            cfg.target_class_id,
+            iou_thresh=cfg.fni_pre_nms_iou_thresh,
+            hinge_thresh=cfg.fni_vanish_hinge_thresh,
+            topk=cfg.fni_vanish_topk,
+            sample_weight=attack_weight,
+        )
+        logit_weight = cfg.fni_logit_loss_weight if cfg.fni_logit_loss_weight > 0.0 else 0.45
+        loss = vanish + logit_weight * logit_loss
+    elif cfg.fni_pure_logit:
         logit_loss, _ = compute_logit_margin_fni_loss(
             probs,
             boxes,

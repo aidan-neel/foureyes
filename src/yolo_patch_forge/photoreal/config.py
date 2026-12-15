@@ -213,7 +213,9 @@ class PhotorealTrainConfig(BaseModel):
     guard_size_knee_cm: float | None = Field(default=None, gt=0.0, le=200.0)
     fni_logit_loss_weight: float = Field(default=0.0, ge=0.0)
     fni_pure_logit: bool = False
+    fni_hybrid_loss: bool = False
     fni_feat_disrupt_weight: float = Field(default=0.0, ge=0.0)
+    feat_disrupt_anneal: bool = False
     fni_box_iou_weight: float = Field(default=0.0, ge=0.0)
     size_curriculum_frac: float = Field(default=0.0, ge=0.0, le=0.8)
     attack_size_power: float = Field(default=0.0, ge=0.0, le=4.0)
@@ -231,8 +233,13 @@ class PhotorealTrainConfig(BaseModel):
     fni_v5_mix_prob: float = Field(default=0.0, ge=0.0, le=1.0)
     val_multi_size: bool = False
     normalize_model_grads: bool = False
+    pcgrad: bool = False
+    surrogate_shake_std: float = Field(default=0.0, ge=0.0, le=0.5)
+    patch_noise_std: float = Field(default=0.0, ge=0.0, le=0.2)
     grad_clip_norm: float = Field(default=2.5, gt=0.0)
     pyramid_include_8px: bool = False
+    pyramid_include_4px: bool = False
+    multi_res_sizes: tuple[int, ...] | None = None
     param_style: PhotorealParamStyle = "pyramid"
     fpi_spatial_seed_bias: float = Field(default=0.0, ge=0.0, le=1.0)
     clean_cache_enabled: bool = True
@@ -263,6 +270,15 @@ class PhotorealTrainConfig(BaseModel):
             lo, hi = self.board_side_cm_range
             if not 5.0 < lo < hi <= 200.0:
                 raise ValueError("board_side_cm_range must satisfy 5 < min < max <= 200")
+        if self.multi_res_sizes is not None:
+            if not self.multi_res_sizes:
+                raise ValueError("multi_res_sizes must not be empty")
+            for size in self.multi_res_sizes:
+                if size % 32 != 0 or not 320 <= size <= 1024:
+                    raise ValueError(
+                        "multi_res_sizes entries must be multiples of 32 in [320, 1024], "
+                        f"got {size}"
+                    )
         return self
 
 

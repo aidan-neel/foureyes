@@ -12,6 +12,16 @@ from yolo_patch_forge.photoreal.config import (
 )
 
 
+def _parse_csv_ints(raw: str) -> tuple[int, ...]:
+    try:
+        values = tuple(int(part.strip()) for part in raw.split(",") if part.strip())
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected comma-separated ints, got {raw!r}") from exc
+    if not values:
+        raise argparse.ArgumentTypeError("expected at least one integer")
+    return values
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Train an FNI/FPI photoreal cloth-drape patch")
     parser.add_argument("--objective", choices=("fni", "fpi"), default="fni")
@@ -40,6 +50,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--media", choices=("paper", "cloth"), default="paper")
     parser.add_argument("--target-class-id", type=int, default=0)
     parser.add_argument("--img-size", type=int, default=640)
+    parser.add_argument(
+        "--multi-res-sizes",
+        type=_parse_csv_ints,
+        default=None,
+        help="comma-separated training resolutions (multiples of 32 in [320, 1024])",
+    )
     parser.add_argument("--patch-resolution", type=int, default=256)
 
     parser.add_argument("--steps", type=int, default=500)
@@ -149,6 +165,23 @@ def build_parser() -> argparse.ArgumentParser:
         "no single model's gradient magnitude drowns the others",
     )
     parser.add_argument(
+        "--pcgrad",
+        action="store_true",
+        help="project each model gradient away from conflicting model gradients before combining",
+    )
+    parser.add_argument(
+        "--surrogate-shake-std",
+        type=float,
+        default=0.0,
+        help="T-SEA model-level feature shake std entering each detection head; 0 is off",
+    )
+    parser.add_argument(
+        "--patch-noise-std",
+        type=float,
+        default=0.0,
+        help="Gaussian noise std added to the rendered patch before compositing; 0 is off",
+    )
+    parser.add_argument(
         "--fni-logit-loss-weight",
         type=float,
         default=0.0,
@@ -161,10 +194,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="replace the probability-hinge FNI loss with the pure logit softplus margin",
     )
     parser.add_argument(
+        "--fni-hybrid-loss",
+        action="store_true",
+        help="combine pre-NMS quadratic vanishing loss with the logit softplus margin",
+    )
+    parser.add_argument(
         "--fni-feat-disrupt-weight",
         type=float,
         default=0.0,
         help="weight of the P3/P4/P5 neck feature disruption term inside the GT box; 0 is off",
+    )
+    parser.add_argument(
+        "--feat-disrupt-anneal",
+        action="store_true",
+        help="cosine-anneal feature disruption weight from 1x to 0.25x over the stage",
     )
     parser.add_argument(
         "--fni-box-iou-weight",
@@ -222,6 +265,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--pyramid-include-8px",
         action="store_true",
         help="add an 8x8 ultra-low-frequency octave to the pyramid for small/far runs",
+    )
+    parser.add_argument(
+        "--pyramid-include-4px",
+        action="store_true",
+        help="add 4x4 and 8x8 ultra-low-frequency octaves to the pyramid",
     )
     parser.add_argument(
         "--param-style",

@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import nullcontext
 from typing import cast
 
 import numpy as np
 import torch
 
-from yolo_patch_forge.attacks.losses import Box
 from yolo_patch_forge.config import PrinterConfig
 from yolo_patch_forge.models.yolo_adapter import DifferentiableYOLO, YOLOEnsemble
 from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto, PreparedFpiPhoto
 from yolo_patch_forge.photoreal.compositor import composite_fni_batch, composite_fpi_batch
 from yolo_patch_forge.photoreal.config import CompositeConfig, EotConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
-from yolo_patch_forge.photoreal.eot_degradations import (
-    apply_training_eot_layers,
-    clean_anchor_count,
-)
+from yolo_patch_forge.photoreal.eot_degradations import clean_anchor_count
 from yolo_patch_forge.photoreal.feature_disrupt import (
     CleanNeckCache,
     NeckFeatureCapture,
@@ -29,81 +25,18 @@ from yolo_patch_forge.photoreal.frame_loss import CleanProbsCache, forward_clean
 from yolo_patch_forge.photoreal.guard_weight import guard_size_weight
 from yolo_patch_forge.photoreal.objectives import _objective_terms
 from yolo_patch_forge.photoreal.paper_geometry import draw_board_side_cm
+from yolo_patch_forge.photoreal.surrogate_shake import SurrogateShakeHooks
 from yolo_patch_forge.photoreal.train_schedule import active_model_indices, combine_model_grads
-from yolo_patch_forge.photoreal.train_transforms import maybe_distance_zoom
+from yolo_patch_forge.photoreal.train_transforms import (
+    PhotoBatch,
+    apply_training_eot,
+    maybe_distance_zoom,
+)
+from yolo_patch_forge.photoreal.train_transforms import (
+    resize_batch_for_yolo as resize_batch_for_yolo,
+)
 
 PreparedPhoto = PreparedFniPhoto | PreparedFpiPhoto
-
-
-@dataclass(frozen=True)
-class PhotoBatch:
-    """One composited batch plus the geometry and clean pass its loss needs."""
-
-    frames: torch.Tensor
-    masks: torch.Tensor
-    target_boxes: list[Box] | None
-    clean: torch.Tensor | None = None
-    board_side_cm: torch.Tensor | None = None
-    image_ids: tuple[int, ...] = ()
-    flips: tuple[bool, ...] = ()
-    zoomed: bool = False
-    clean_dirty: bool = False
-
-
-def _apply_synthetic_arm_occlusion(
-    frames: torch.Tensor,
-    masks: torch.Tensor,
-    clean: torch.Tensor,
-    occlude_prob: float,
-    rng: torch.Generator | None,
-) -> torch.Tensor:
-    if occlude_prob <= 0.0:
-        return frames
-
-    b, _, h, w = frames.shape
-    device = frames.device
-    chosen = (torch.rand((b,), generator=rng) < occlude_prob).to(device)
-    xs = torch.linspace(-1.0, 1.0, w, device=device)
-    ys = torch.linspace(-1.0, 1.0, h, device=device)
-    angle = (torch.rand((b,), generator=rng).to(device) - 0.5) * 1.4
-    offset = (torch.rand((b,), generator=rng).to(device) - 0.5) * 1.3
-    width = 0.04 + 0.10 * torch.rand((b,), generator=rng).to(device)
-    coord = xs.view(1, 1, w) * angle.cos().view(b, 1, 1) + ys.view(1, h, 1) * angle.sin().view(
-        b, 1, 1
-    )
-    stripe = ((coord - offset.view(b, 1, 1)).abs() <= width.view(b, 1, 1)).to(frames.dtype)
-    stripe = stripe.unsqueeze(1) * masks * chosen.view(b, 1, 1, 1).to(frames.dtype)
-
-    return frames * (1.0 - stripe) + clean.to(frames.dtype) * stripe
-
-
-def _apply_train_lighting_jitter(frames: torch.Tensor, rng: torch.Generator | None) -> torch.Tensor:
-    exposure = (0.92 + 0.16 * torch.rand((), generator=rng)).to(frames.device)
-    contrast = (0.92 + 0.16 * torch.rand((), generator=rng)).to(frames.device)
-    tint = (0.96 + 0.08 * torch.rand((1, 3, 1, 1), generator=rng)).to(frames.device)
-    frames = (frames - 0.5) * contrast + 0.5
-
-    return (frames * exposure * tint).clamp(0.0, 1.0)
-
-
-def _training_eot(
-    frames: torch.Tensor,
-    masks: torch.Tensor,
-    clean: torch.Tensor | None,
-    cfg: CompositeConfig,
-    eot: EotConfig,
-    rng: torch.Generator | None,
-    *,
-    fni: bool,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, bool]:
-    if fni:
-        assert clean is not None
-        frames = _apply_synthetic_arm_occlusion(
-            frames, masks, clean, cfg.fni_synthetic_arm_occlude_prob, rng
-        )
-        frames = _apply_train_lighting_jitter(frames, rng)
-
-    return apply_training_eot_layers(frames, masks, clean, eot, rng)
 
 
 def _composite_fni_mixed(
@@ -196,7 +129,7 @@ def composite_batch(
                 zoom.frames, zoom.masks, None, image_ids=image_ids, zoomed=zoom.zoomed
             )
         clean_fpi = torch.stack([p.image_srgb.to(frames.device).float() for p in photos])
-        frames, masks, clean_fpi, clean_dirty = _training_eot(
+        frames, masks, clean_fpi, clean_dirty = apply_training_eot(
             frames, masks, clean_fpi, cfg, eot, rng, fni=False
         )
         zoom = maybe_distance_zoom(
@@ -268,7 +201,9 @@ def composite_batch(
             (width - x2, y1, width - x1, y2) if flip else (x1, y1, x2, y2)
             for (x1, y1, x2, y2), flip in zip(target_boxes, flips, strict=True)
         ]
-    frames, masks, clean, clean_dirty = _training_eot(frames, masks, clean, cfg, eot, rng, fni=True)
+    frames, masks, clean, clean_dirty = apply_training_eot(
+        frames, masks, clean, cfg, eot, rng, fni=True
+    )
     zoom = maybe_distance_zoom(
         frames,
         masks,
@@ -303,6 +238,8 @@ def forward_ensemble_step(
     clean_cache: CleanProbsCache | None = None,
     neck_capture: NeckFeatureCapture | None = None,
     clean_neck_cache: CleanNeckCache | None = None,
+    surrogate_shake: SurrogateShakeHooks | None = None,
+    feat_disrupt_weight: float | None = None,
 ) -> tuple[torch.Tensor, float, dict[str, float], np.ndarray]:
     """Backpropagate the weighted multi-model objective into one frame-gradient tensor."""
     frames_det = batch.frames.detach().requires_grad_(True)
@@ -331,23 +268,31 @@ def forward_ensemble_step(
     image_peak_sum = torch.zeros((batch.frames.shape[0],), device=frames_det.device)
     peak_means: list[torch.Tensor] = []
     normalized: list[torch.Tensor] = []
-    normalize = cfg.normalize_model_grads and len(active) > 1
+    normalize = (cfg.normalize_model_grads or cfg.pcgrad) and len(active) > 1
+    disrupt_weight = (
+        cfg.fni_feat_disrupt_weight if feat_disrupt_weight is None else feat_disrupt_weight
+    )
     feature_disrupt = (
         cfg.objective == "fni"
-        and cfg.fni_feat_disrupt_weight > 0.0
+        and disrupt_weight > 0.0
         and neck_capture is not None
         and batch.target_boxes is not None
     )
     for idx, weight in zip(active, weights.tolist(), strict=True):
         patched_feats: tuple[torch.Tensor, ...] | None = None
+        shake_ctx = (
+            surrogate_shake.active(idx)
+            if surrogate_shake is not None and surrogate_shake.std > 0.0
+            else nullcontext()
+        )
         if feature_disrupt:
             assert neck_capture is not None
-            with neck_capture.capture(idx):
+            with neck_capture.capture(idx), shake_ctx:
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
                     boxes, probs = ensemble.models[idx].forward_raw(model_input)
                 patched_feats = neck_capture.take(idx)
         else:
-            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+            with shake_ctx, torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
                 boxes, probs = ensemble.models[idx].forward_raw(model_input)
         clean_feats: tuple[torch.Tensor, ...] | None = None
         if feature_disrupt:
@@ -378,7 +323,7 @@ def forward_ensemble_step(
         if feature_disrupt and patched_feats is not None and clean_feats is not None:
             assert batch.target_boxes is not None
             img_hw = (int(batch.frames.shape[2]), int(batch.frames.shape[3]))
-            loss = loss + cfg.fni_feat_disrupt_weight * compute_neck_feature_disruption_loss(
+            loss = loss + disrupt_weight * compute_neck_feature_disruption_loss(
                 patched_feats,
                 clean_feats,
                 batch.target_boxes,
@@ -392,7 +337,7 @@ def forward_ensemble_step(
         image_peak_sum = image_peak_sum + failure.detach()
         peak_means.append(failure.detach().mean())
     if normalized:
-        frames_det.grad = combine_model_grads(normalized, weights.tolist())
+        frames_det.grad = combine_model_grads(normalized, weights.tolist(), pcgrad=cfg.pcgrad)
     assert frames_det.grad is not None
     peak_values = torch.stack(peak_means).cpu().numpy()
     peaks: dict[str, float] = {}

@@ -8,7 +8,24 @@ import torch
 import torch.nn.functional as F
 
 from yolo_patch_forge.attacks.losses import Box
+from yolo_patch_forge.photoreal.config import CompositeConfig, EotConfig
+from yolo_patch_forge.photoreal.eot_degradations import apply_training_eot_layers
 from yolo_patch_forge.sim3d.physical_optics import defocus_motion_blur
+
+
+@dataclass(frozen=True)
+class PhotoBatch:
+    """One composited batch plus the geometry and clean pass its loss needs."""
+
+    frames: torch.Tensor
+    masks: torch.Tensor
+    target_boxes: list[Box] | None
+    clean: torch.Tensor | None = None
+    board_side_cm: torch.Tensor | None = None
+    image_ids: tuple[int, ...] = ()
+    flips: tuple[bool, ...] = ()
+    zoomed: bool = False
+    clean_dirty: bool = False
 
 
 @dataclass(frozen=True)
@@ -20,6 +37,96 @@ class ZoomResult:
     clean: torch.Tensor | None
     target_boxes: list[Box] | None
     zoomed: bool
+
+
+def apply_synthetic_arm_occlusion(
+    frames: torch.Tensor,
+    masks: torch.Tensor,
+    clean: torch.Tensor,
+    occlude_prob: float,
+    rng: torch.Generator | None,
+) -> torch.Tensor:
+    if occlude_prob <= 0.0:
+        return frames
+
+    b, _, h, w = frames.shape
+    device = frames.device
+    chosen = (torch.rand((b,), generator=rng) < occlude_prob).to(device)
+    xs = torch.linspace(-1.0, 1.0, w, device=device)
+    ys = torch.linspace(-1.0, 1.0, h, device=device)
+    angle = (torch.rand((b,), generator=rng).to(device) - 0.5) * 1.4
+    offset = (torch.rand((b,), generator=rng).to(device) - 0.5) * 1.3
+    width = 0.04 + 0.10 * torch.rand((b,), generator=rng).to(device)
+    coord = xs.view(1, 1, w) * angle.cos().view(b, 1, 1) + ys.view(1, h, 1) * angle.sin().view(
+        b, 1, 1
+    )
+    stripe = ((coord - offset.view(b, 1, 1)).abs() <= width.view(b, 1, 1)).to(frames.dtype)
+    stripe = stripe.unsqueeze(1) * masks * chosen.view(b, 1, 1, 1).to(frames.dtype)
+
+    return frames * (1.0 - stripe) + clean.to(frames.dtype) * stripe
+
+
+def apply_train_lighting_jitter(frames: torch.Tensor, rng: torch.Generator | None) -> torch.Tensor:
+    exposure = (0.92 + 0.16 * torch.rand((), generator=rng)).to(frames.device)
+    contrast = (0.92 + 0.16 * torch.rand((), generator=rng)).to(frames.device)
+    tint = (0.96 + 0.08 * torch.rand((1, 3, 1, 1), generator=rng)).to(frames.device)
+    frames = (frames - 0.5) * contrast + 0.5
+
+    return (frames * exposure * tint).clamp(0.0, 1.0)
+
+
+def apply_training_eot(
+    frames: torch.Tensor,
+    masks: torch.Tensor,
+    clean: torch.Tensor | None,
+    cfg: CompositeConfig,
+    eot: EotConfig,
+    rng: torch.Generator | None,
+    *,
+    fni: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, bool]:
+    if fni:
+        assert clean is not None
+        frames = apply_synthetic_arm_occlusion(
+            frames, masks, clean, cfg.fni_synthetic_arm_occlude_prob, rng
+        )
+        frames = apply_train_lighting_jitter(frames, rng)
+
+    return apply_training_eot_layers(frames, masks, clean, eot, rng)
+
+
+def resize_batch_for_yolo(batch: PhotoBatch, target_size: int) -> PhotoBatch:
+    """Resize a batch's frames, masks, and clean images to a square YOLO input size."""
+    _, _, orig_h, orig_w = batch.frames.shape
+    if target_size == orig_w and target_size == orig_h:
+        return batch
+    size = (target_size, target_size)
+
+    def resize(tensor: torch.Tensor) -> torch.Tensor:
+        return F.interpolate(
+            tensor, size=size, mode="bilinear", align_corners=False, antialias=True
+        )
+
+    scale_x = target_size / float(orig_w)
+    scale_y = target_size / float(orig_h)
+    boxes = None
+    if batch.target_boxes is not None:
+        boxes = [
+            (x1 * scale_x, y1 * scale_y, x2 * scale_x, y2 * scale_y)
+            for x1, y1, x2, y2 in batch.target_boxes
+        ]
+
+    return PhotoBatch(
+        frames=resize(batch.frames),
+        masks=resize(batch.masks),
+        target_boxes=boxes,
+        clean=None if batch.clean is None else resize(batch.clean),
+        board_side_cm=batch.board_side_cm,
+        image_ids=batch.image_ids,
+        flips=batch.flips,
+        zoomed=batch.zoomed,
+        clean_dirty=True,
+    )
 
 
 def inverse_size_weights(
