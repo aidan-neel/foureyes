@@ -1,10 +1,15 @@
 """Offline checks for the reconstruction signal and final evaluation."""
 
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
+from PIL import Image
 
+from yolo_patch_forge.defense import v3_eval as ev
+from yolo_patch_forge.defense import v3_mitigation as mit
 from yolo_patch_forge.defense.detectors.segnet_v3 import (
     PatchSegNetV3,
     V3DetectorEngine,
@@ -17,6 +22,8 @@ from yolo_patch_forge.defense.detectors.v3_recon_ae import (
     mask_blocks,
     reconstruction_loss,
 )
+from yolo_patch_forge.defense.v3_schema import V3SampleRecord, write_v3_index
+from yolo_patch_forge.models.yolo_adapter import Detection
 
 
 def test_clean_reconstruction_preserves_odd_shape_and_learns_from_block_means() -> None:
@@ -90,3 +97,94 @@ def test_ae_cuda_bf16_frame_latency() -> None:
     end.synchronize()
     assert output.dtype == torch.bfloat16 and output.shape == x.shape
     assert start.elapsed_time(end) / 30 > 0
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _threads() -> Iterator[None]:
+    previous = torch.get_num_threads()
+    torch.set_num_threads(2)
+    try:
+        yield
+    finally:
+        torch.set_num_threads(previous)
+
+
+class _OfflineBank:
+    def __init__(self, names: Sequence[str], weights: Path, device: str) -> None:
+        self.models = dict.fromkeys(names)
+
+    def detect(self, name: str, images: Sequence[np.ndarray]) -> list[list[Detection]]:
+        return [[] for image in images]
+
+
+@pytest.fixture
+def evaluated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(ev, "_clean_head", lambda root: "abc")
+    monkeypatch.setattr(ev, "YoloBank", _OfflineBank)
+    monkeypatch.setattr(mit, "_ValBank", _OfflineBank)
+    monkeypatch.setattr(ev, "YOLO_WEIGHTS", tmp_path / "yolo11n.pt")
+    for name in ev.EVAL_MODELS:
+        (tmp_path / name).write_bytes(b"offline")
+
+    for suite in ("val", "test_id"):
+        folder = tmp_path / suite
+        folder.mkdir()
+        records = []
+        for i in range(3):
+            positive = i == 2
+            mask = np.zeros((64, 64), dtype=np.uint8)
+            mask[15:35, 12:24] = 255
+            Image.fromarray(mask).save(folder / "m.png")
+            Image.fromarray(mask if positive else mask * 0).save(folder / f"{i}.png")
+            records.append(
+                V3SampleRecord(
+                    sample_id=str(i),
+                    suite=suite,
+                    domain="v1_render",
+                    label=1 if positive else 0,
+                    kind="patch" if positive else "benign",
+                    image_path=f"{i}.png",
+                    mask_path="m.png",
+                    background_id="b",
+                    reference_id="0" if positive else None,
+                    texture_id=None if positive else "test:print:0",
+                    is_unseen_benign=i == 1,
+                    attack_mode="fni" if positive else None,
+                    target_class_id=0 if positive else None,
+                )
+            )
+        write_v3_index(records, folder)
+
+    model = tmp_path / "seg.pt"
+    save_v3_checkpoint(model, PatchSegNetV3("lraspp_mnv3", False))
+    cfg = V3InferenceConfig(checkpoints=(model,))
+    ev.freeze_v3(cfg, tmp_path, tmp_path, "cpu", weights_dir=tmp_path, audit=lambda _: [])
+    ev.evaluate_v3_suite("test_id", tmp_path, tmp_path, "cpu", audit=lambda _: [])
+
+    return tmp_path
+
+
+def test_frozen_reports_refuse_reselection_and_rescoring(evaluated: Path) -> None:
+    report = ev.read_report(evaluated, "test_id")
+    assert report.metrics["negatives"] == report.metrics["unseen_benign_count"] == 1
+    assert report.metrics["groups"]["benign:print"]["count"] == 2
+    assert report.frames[0].result.fp_pixels_outside_gt == report.frames[0].result.pred_pixels
+    assert report.frames[0].maps(evaluated)[1].dtype == np.bool_
+    assert report.ms_per_image > 0
+
+    with pytest.raises(PermissionError, match="re-freeze"):
+        ev.freeze_v3(V3InferenceConfig(), defense_dir=evaluated)
+    with pytest.raises(PermissionError, match="rescore"):
+        ev.evaluate_v3_suite("test_id", defense_dir=evaluated)
+    with pytest.raises(ValueError, match="held-out"):
+        ev.evaluate_v3_suite("val", defense_dir=evaluated)
+
+    data = ev.mitigate_v3_suite("test_id", evaluated, evaluated, "cpu")
+    assert [r["recipe"]["oracle"] for r in data["results"]] == [False, True]
+    assert data["results"][0]["fni"][0]["positives"] == 1
+    with pytest.raises(PermissionError, match="rescore"):
+        ev.mitigate_v3_suite("test_id", evaluated, evaluated)
+
+    (evaluated / "seg.pt").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="restore"):
+        ev.load_frozen_v3(evaluated)
