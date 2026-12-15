@@ -27,6 +27,9 @@ _WALL_PITCH_CLAMP_DEG = 12.0
 _SMALL_BOARD_SIDE_CM = 65.0
 _TORSO_ROLL_DAMPING = 0.65
 _TORSO_ROLL_CLAMP_DEG = 24.0
+_DET_YAW_CLAMP_DEG = 35.0
+_DET_PITCH_CLAMP_DEG = 25.0
+_DET_ROLL_CLAMP_DEG = 25.0
 
 
 def _uniform(lo: float, hi: float, rng: torch.Generator | None) -> float:
@@ -214,10 +217,28 @@ def compute_handheld_poster_quad(
     torso_h = _torso_height_px(photo, span)
     if cfg is None or cfg.deterministic:
         local = np.random.default_rng((int(photo.image_id) * 2654435761) & 0xFFFFFFFF)
-        pose_scale = min(tilt_deg / 8.0, 1.0)
-        yaw = float(local.uniform(-2.5, 2.5)) * pose_scale
-        pitch = float(local.uniform(-1.8, 1.8)) * pose_scale
-        roll = float(local.uniform(-1.3, 1.3)) * pose_scale
+        pose_scale = max(tilt_deg, 0.0) / 8.0
+        yaw = float(
+            np.clip(
+                local.uniform(-2.5, 2.5) * pose_scale,
+                -_DET_YAW_CLAMP_DEG,
+                _DET_YAW_CLAMP_DEG,
+            )
+        )
+        pitch = float(
+            np.clip(
+                local.uniform(-1.8, 1.8) * pose_scale,
+                -_DET_PITCH_CLAMP_DEG,
+                _DET_PITCH_CLAMP_DEG,
+            )
+        )
+        roll = float(
+            np.clip(
+                local.uniform(-1.3, 1.3) * pose_scale,
+                -_DET_ROLL_CLAMP_DEG,
+                _DET_ROLL_CLAMP_DEG,
+            )
+        )
         bow_x, bow_y, dx, dy = bow_cm, 0.34 * bow_cm, 0.0, 0.0
     else:
         side_px = side_px * _uniform(0.86, 1.14, rng)
