@@ -1,0 +1,384 @@
+"""Pre-registered v3 validation objective and streaming evaluation."""
+
+from __future__ import annotations
+
+import hashlib
+from collections import defaultdict
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+import torch
+from pydantic import BaseModel, Field, NonNegativeInt
+from torch import Tensor
+from torch.utils.data import DataLoader, Dataset
+
+from yolo_patch_forge.defense.detectors.segnet_v3 import (
+    ScoreRule,
+    V3DetectorEngine,
+    fuse_peaks,
+    pool_peaks,
+    score_logits,
+)
+from yolo_patch_forge.defense.lineage import sha256_file
+from yolo_patch_forge.defense.metrics import auroc, mask_iou, rate_at_threshold
+from yolo_patch_forge.defense.v3_schema import (
+    POSITIVE_VAL_DOMAINS,
+    V3_CACHE_DIR,
+    V3SampleRecord,
+    load_v3_sample,
+    read_v3_fit_index,
+)
+
+ValSuite = Literal["val", "val_confirm"]
+
+
+class V3SampleResult(BaseModel, allow_inf_nan=False, validate_assignment=True):
+    sample_id: str
+    score: float
+    iou: float | None = Field(ge=0, le=1)
+    pred_pixels: NonNegativeInt
+    fp_pixels_outside_gt: NonNegativeInt
+
+
+class NegativeRates(BaseModel):
+    negatives: int
+    fpr_at_1: float
+    fpr_at_5: float
+
+
+class DomainMetrics(NegativeRates):
+    positives: int
+    auroc: float
+    tpr_at_1: float
+    tpr_at_5: float
+    mean_iou: float
+
+
+class V3ValReport(BaseModel):
+    thr_at_1: float
+    thr_at_5: float
+    lineage_balanced: dict[str, DomainMetrics]
+    sample_weighted: dict[str, DomainMetrics]
+    negative_domains: dict[str, NegativeRates]
+    pooled: NegativeRates
+    val_unseen_benign: NegativeRates | None
+    clean_coco: NegativeRates | None
+    mean_neg_pred_pixels: float
+    q: dict[str, float]
+    tpr_1_tiny: float
+    C: float
+    P: float
+    J: float
+    score_rule: ScoreRule | None = None
+    pixel_threshold: float = 0.5
+
+
+def _thresholds(negatives: dict[str, list[float]]) -> tuple[float, float]:
+    if not negatives:
+        raise ValueError("calibration needs at least one validation negative")
+
+    values = np.concatenate(list(negatives.values()))
+    mass = np.concatenate([np.full(len(v), 1 / len(v)) for v in negatives.values()])
+    order = np.argsort(values)[::-1]
+    cumulative = np.cumsum(mass[order], dtype=np.longdouble) / len(negatives)
+
+    def threshold(rate: float) -> float:
+        # With >= decisions the first over-budget score and all its ties must be excluded.
+        i = np.searchsorted(cumulative, rate + 1e-12, side="right")
+
+        return float(np.nextafter(values[order[i]], np.inf))
+
+    return threshold(0.01), threshold(0.05)
+
+
+def _rates(scores: list[float], thresholds: tuple[float, float]) -> NegativeRates:
+    return NegativeRates(
+        negatives=len(scores),
+        fpr_at_1=rate_at_threshold(scores, thresholds[0]) or 0.0,
+        fpr_at_5=rate_at_threshold(scores, thresholds[1]) or 0.0,
+    )
+
+
+def _domain(
+    lineages: dict[str, list[V3SampleResult]],
+    negatives: list[float],
+    thresholds: tuple[float, float],
+    balanced: bool,
+) -> DomainMetrics:
+    samples = [s for group in lineages.values() for s in group]
+    groups = list(lineages.values()) if balanced else [samples]
+    metrics = []
+
+    for group in groups:
+        scores = [s.score for s in group]
+        labels = [1] * len(scores) + [0] * len(negatives)
+        metrics.append(
+            (
+                auroc(scores + negatives, labels),
+                rate_at_threshold(scores, thresholds[0]),
+                rate_at_threshold(scores, thresholds[1]),
+                np.mean([s.iou for s in group if s.iou is not None]),
+            )
+        )
+
+    auc, tpr1, tpr5, iou = np.mean(np.asarray(metrics, dtype=float), axis=0)
+
+    return DomainMetrics(
+        **_rates(negatives, thresholds).model_dump(),
+        positives=len(samples),
+        auroc=auc,
+        tpr_at_1=tpr1,
+        tpr_at_5=tpr5,
+        mean_iou=iou,
+    )
+
+
+def v3_val_report(
+    records: Sequence[V3SampleRecord],
+    results: Sequence[V3SampleResult],
+    pixel_threshold: float = 0.5,
+) -> V3ValReport:
+    by_id = {s.sample_id: s for s in results}
+    ids = {r.sample_id for r in records}
+
+    if len(ids) != len(records) or len(by_id) != len(results) or ids != by_id.keys():
+        raise ValueError("provide exactly one result per unique validation sample")
+
+    positives: dict[str, dict[str, list[V3SampleResult]]] = defaultdict(lambda: defaultdict(list))
+    negatives: dict[str, list[float]] = defaultdict(list)
+    tiny, unseen, pixels = [], [], []
+
+    for record in records:
+        sample = by_id[record.sample_id]
+
+        if not record.label:
+            negatives[record.domain].append(sample.score)
+            pixels.append(sample.pred_pixels)
+            if record.is_unseen_benign:
+                unseen.append(sample.score)
+
+            continue
+
+        if sample.iou is None:
+            raise ValueError(f"missing positive mask IoU for {record.sample_id}")
+
+        positives[record.domain][record.lineage_id or record.sample_id].append(sample)
+        if 0 < record.visible_pixels < 1024:
+            tiny.append(sample.score)
+
+    thresholds = _thresholds(negatives)
+    domains = {d: _rates(v, thresholds) for d, v in negatives.items()}
+    pooled = [score for scores in negatives.values() for score in scores]
+    balanced, weighted, quality = {}, {}, {}
+
+    for domain in POSITIVE_VAL_DOMAINS:
+        if domain not in positives:
+            continue
+
+        reference = negatives.get(domain) or negatives.get("clean_coco")
+        if not reference:
+            raise ValueError(f"{domain} needs matching negatives or clean_coco negatives")
+
+        groups = positives[domain]
+        m = _domain(groups, reference, thresholds, balanced=True)
+        balanced[domain] = m
+        weighted[domain] = _domain(groups, reference, thresholds, balanced=False)
+        quality[domain] = 0.15 * m.auroc + 0.35 * m.tpr_at_1 + 0.25 * m.tpr_at_5 + 0.25 * m.mean_iou
+
+    if not quality:
+        raise ValueError("selection requires positive validation samples")
+
+    tiny_tpr = rate_at_threshold(tiny, thresholds[0]) or 0.0
+    clean = float(np.mean(np.asarray(pixels) < 64))
+    excess5 = max(0.0, max(m.fpr_at_5 for m in domains.values()) - 0.05)
+    excess1 = max(0.0, max(m.fpr_at_1 for m in domains.values()) - 0.01)
+    penalty = 2 * excess5 + 3 * excess1
+    q = list(quality.values())
+    selection = 0.65 * np.mean(q) + 0.20 * min(q) + 0.10 * tiny_tpr + 0.05 * clean - penalty
+
+    return V3ValReport(
+        thr_at_1=thresholds[0],
+        thr_at_5=thresholds[1],
+        lineage_balanced=balanced,
+        sample_weighted=weighted,
+        negative_domains=domains,
+        pooled=_rates(pooled, thresholds),
+        val_unseen_benign=_rates(unseen, thresholds) if unseen else None,
+        clean_coco=domains.get("clean_coco"),
+        mean_neg_pred_pixels=float(np.mean(pixels)),
+        q=quality,
+        tpr_1_tiny=tiny_tpr,
+        C=clean,
+        P=penalty,
+        J=float(selection),
+        pixel_threshold=pixel_threshold,
+    )
+
+
+def format_v3_val_report(report: V3ValReport) -> str:
+    lines = [
+        f"J={report.J:.5f} P={report.P:.4f} C={report.C:.4f} tiny@1={report.tpr_1_tiny:.4f} "
+        f"thresholds={report.thr_at_1:.6g}/{report.thr_at_5:.6g} "
+        f"mean neg pixels={report.mean_neg_pred_pixels:.1f}",
+        "domain          weighting   AUROC TPR@1 TPR@5   IoU FPR@1 FPR@5     Q",
+    ]
+
+    for d, m in report.lineage_balanced.items():
+        for name, group in (("lineage", m), ("sample", report.sample_weighted[d])):
+            lines.append(
+                f"{d:15} {name:10} {group.auroc:.3f} {group.tpr_at_1:.3f} {group.tpr_at_5:.3f} "
+                f"{group.mean_iou:.3f} {group.fpr_at_1:.3f} {group.fpr_at_5:.3f}"
+                + (f" {report.q[d]:.3f}" if name == "lineage" else "")
+            )
+
+    for name, rates in (
+        ("pooled", report.pooled),
+        ("clean_coco", report.clean_coco),
+        ("val_unseen_benign", report.val_unseen_benign),
+    ):
+        if rates:
+            lines.append(
+                f"{name} n={rates.negatives} FPR@1/5={rates.fpr_at_1:.3f}/{rates.fpr_at_5:.3f}"
+            )
+
+    return "\n".join(lines)
+
+
+class _ValData(Dataset):
+    def __init__(self, suite: ValSuite, cache_dir: Path) -> None:
+        if suite not in ("val", "val_confirm"):
+            raise ValueError("validation requires val or val_confirm")
+
+        self.records = read_v3_fit_index(suite, cache_dir)
+        self.cache_dir = cache_dir
+
+        if any(r.suite != suite for r in self.records):
+            raise ValueError(f"unexpected suite in {suite} index")
+
+    def __len__(self) -> int:
+        return len(self.records)
+
+    def __getitem__(self, index: int) -> tuple[Tensor, Tensor]:
+        sample = load_v3_sample(self.records[index], self.cache_dir)
+        image = torch.from_numpy(sample.image).permute(2, 0, 1)
+
+        return image, torch.from_numpy(sample.mask & bool(sample.record.label))
+
+
+def _cached_logits(
+    engine: V3DetectorEngine, index: int, images: Tensor, path: Path | None
+) -> Tensor:
+    if path is not None and path.exists():
+        return torch.load(path, weights_only=True, map_location=engine.device)
+
+    logits = engine.model_logits(engine.models[index], images.float() / 255)
+
+    if path is not None:
+        torch.save(logits.cpu(), path)
+
+    return logits
+
+
+def _cache_dirs(engine: V3DetectorEngine, cache: Path | None, suite: ValSuite) -> list[Path]:
+    if cache is None:
+        return []
+
+    cfg = engine.config
+    if len(cfg.checkpoints) != len(engine.models):
+        raise ValueError("logit caching requires checkpoint paths")
+
+    folders = []
+
+    for path in cfg.checkpoints:
+        key = (sha256_file(path), cfg.scales, cfg.hflip, engine.device.type)
+        folder = cache / suite / hashlib.sha256(repr(key).encode()).hexdigest()
+        folder.mkdir(parents=True, exist_ok=True)
+        folders.append(folder)
+
+    return folders
+
+
+def _calibrate(peaks: Tensor, records: list[V3SampleRecord], rule: ScoreRule) -> ScoreRule:
+    negatives = peaks[[i for i, r in enumerate(records) if not r.label]]
+
+    if not len(negatives):
+        raise ValueError("multiscale calibration requires validation negatives")
+
+    return rule.model_copy(
+        update={
+            "neg_mean": negatives.mean(0).tolist(),
+            "neg_std": negatives.std(0, correction=0).clamp_min(1e-6).tolist(),
+        }
+    )
+
+
+@torch.inference_mode()
+def evaluate_v3(
+    engine: V3DetectorEngine,
+    suite: ValSuite = "val",
+    cache_dir: Path = V3_CACHE_DIR,
+    batch_size: int = 2,
+    pixel_threshold: float = 0.5,
+    logits_cache: Path | None = None,
+    num_workers: int = 0,
+) -> V3ValReport:
+    data = _ValData(suite, cache_dir)
+    loader = DataLoader(data, batch_size=batch_size, num_workers=num_workers)
+    folders = _cache_dirs(engine, logits_cache, suite)
+    rule = engine.config.score_rule
+    fit = rule.kind == "multiscale_pool" and rule.neg_mean is None
+
+    if fit and suite != "val":
+        raise ValueError("supply multiscale statistics fitted on val before scoring val_confirm")
+
+    results = []
+    features = []
+
+    for images, masks in loader:
+        paths = []
+        if folders:
+            digest = hashlib.sha256(str(images.shape).encode())
+            digest.update(images.contiguous().numpy())
+            key = digest.hexdigest()
+            paths = [folder / f"{key}.pt" for folder in folders]
+
+        logits = engine.combine_logits(
+            _cached_logits(engine, i, images, paths[i] if paths else None)
+            for i in range(len(engine.models))
+        )
+        if fit:
+            features.append(pool_peaks(logits, rule.pool_sizes).cpu())
+        else:
+            features.append(score_logits(logits, rule).cpu())
+
+        predicted = (logits.sigmoid() >= pixel_threshold).cpu().numpy()[:, 0]
+
+        for pred, truth in zip(predicted, masks.numpy(), strict=True):
+            record = data.records[len(results)]
+            results.append(
+                V3SampleResult(
+                    sample_id=record.sample_id,
+                    score=0,
+                    iou=mask_iou(pred, truth) if record.label else None,
+                    pred_pixels=int(pred.sum()),
+                    fp_pixels_outside_gt=int((pred & ~truth).sum()),
+                )
+            )
+
+    if not results:
+        raise ValueError(f"empty {suite} index")
+
+    scores = torch.cat(features)
+    if fit:
+        rule = _calibrate(scores, data.records, rule)
+        scores = fuse_peaks(scores, rule)
+
+    for result, score in zip(results, scores.tolist(), strict=True):
+        result.score = score
+
+    report = v3_val_report(data.records, results, pixel_threshold)
+    report.score_rule = rule
+
+    return report
