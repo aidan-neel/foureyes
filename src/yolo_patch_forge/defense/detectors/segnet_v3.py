@@ -1,0 +1,355 @@
+"""V3 patch segmentation, spatial scoring and shared logit-space inference."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Iterator, Sequence
+from pathlib import Path
+from typing import Literal, Self, get_args
+
+import cv2
+import numpy as np
+import torch
+import torch.nn.functional as F
+from pydantic import BaseModel, Field, PositiveFloat, PositiveInt, model_validator
+from torch import Tensor, nn
+from torchvision import models
+from torchvision.models._utils import IntermediateLayerGetter
+
+from yolo_patch_forge.defense.detectors.segnet import (
+    _MEAN,
+    _STD,
+    PatchSegNet,
+    load_segnet,
+    topk_score,
+)
+
+V3SegArch = Literal[
+    "lraspp_mnv3", "convnext_tiny_fpn", "convnext_small_fpn", "effnetv2_s_fpn", "swinv2_t_fpn"
+]
+_BUILDERS = {
+    "convnext_tiny_fpn": models.convnext_tiny,
+    "convnext_small_fpn": models.convnext_small,
+    "effnetv2_s_fpn": models.efficientnet_v2_s,
+    "swinv2_t_fpn": models.swin_v2_t,
+}
+
+
+def _resize(x: Tensor, size: Sequence[int]) -> Tensor:
+    return F.interpolate(x, size=list(size), mode="bilinear", align_corners=False)
+
+
+def _block(inputs: int, channels: int, stride: int = 1) -> nn.Sequential:
+    return nn.Sequential(
+        nn.Conv2d(inputs, channels, 3, stride, 1, bias=False),
+        nn.GroupNorm(8, channels),
+        nn.GELU(),
+    )
+
+
+class _FPN(nn.Module):
+    def __init__(self, arch: V3SegArch, pretrained: bool) -> None:
+        super().__init__()
+        features = _BUILDERS[arch](weights="DEFAULT" if pretrained else None).features
+        self.swin = arch == "swinv2_t_fpn"
+        taps, channels = (1, 3, 5, 7), (96, 192, 384, 768)
+
+        if arch == "effnetv2_s_fpn":
+            taps, channels = (2, 3, 5, 6), (48, 64, 160, 256)
+
+        self.backbone = IntermediateLayerGetter(features, {str(i): str(i) for i in taps})
+        width = 128 if arch == "convnext_small_fpn" else 96
+        self.lateral = nn.ModuleList(nn.Conv2d(c, width, 1) for c in reversed(channels))
+        self.smooth = nn.ModuleList(_block(width, width) for _ in taps)
+        self.project = nn.Conv2d(4 * width, 32, 1)
+        self.rgb = nn.Sequential(_block(3, 16, 2), _block(16, 16))
+        self.head = nn.Conv2d(48, 1, 1)
+
+    def forward(self, x: Tensor) -> Tensor:
+        stages = list(self.backbone(x).values())
+        pyramid = []
+        top = None
+
+        for stage, lateral, smooth in zip(reversed(stages), self.lateral, self.smooth, strict=True):
+            feature = lateral(stage.permute(0, 3, 1, 2) if self.swin else stage)
+            top = feature if top is None else feature + _resize(top, feature.shape[-2:])
+            pyramid.append(smooth(top))
+
+        size = pyramid[-1].shape[-2:]
+        fused = self.project(torch.cat([_resize(p, size) for p in pyramid], dim=1))
+        rgb = self.rgb(x)
+
+        return self.head(torch.cat([_resize(fused, rgb.shape[-2:]), rgb], dim=1))
+
+
+class _Highpass(nn.Module):
+    filters: Tensor
+
+    def __init__(self) -> None:
+        super().__init__()
+        sobel = torch.tensor([[-1.0, 0.0, 1.0], [-2.0, 0.0, 2.0], [-1.0, 0.0, 1.0]])
+        laplace = torch.tensor([[0.0, 1.0, 0.0], [1.0, -4.0, 1.0], [0.0, 1.0, 0.0]])
+        self.register_buffer("filters", torch.stack([sobel, sobel.T, laplace])[:, None])
+        projection = nn.Conv2d(16, 1, 1, bias=False)
+        nn.init.zeros_(projection.weight)
+        self.stem = nn.Sequential(_block(3, 16), projection)
+
+    def forward(self, x: Tensor) -> Tensor:
+        edges = F.conv2d(x.mean(1, keepdim=True), self.filters, stride=2, padding=1)
+
+        return self.stem(edges)
+
+
+class PatchSegNetV3(nn.Module):
+    """RGB in [0, 1] to full-resolution patch logits."""
+
+    mean: Tensor
+    std: Tensor
+
+    def __init__(
+        self,
+        arch: V3SegArch = "convnext_tiny_fpn",
+        pretrained_backbone: bool = True,
+        use_highpass: bool = False,
+    ) -> None:
+        super().__init__()
+        self.arch = arch
+        self.use_highpass = use_highpass
+
+        if arch == "lraspp_mnv3":
+            self.net = PatchSegNet(arch, pretrained_backbone).net
+        else:
+            self.net = _FPN(arch, pretrained_backbone)
+
+        self.register_buffer("mean", torch.tensor(_MEAN).view(1, 3, 1, 1), persistent=False)
+        self.register_buffer("std", torch.tensor(_STD).view(1, 3, 1, 1), persistent=False)
+        self.highpass = _Highpass() if use_highpass else None
+
+    def backbone_parameters(self) -> Iterator[nn.Parameter]:
+        return self.net.get_submodule("backbone").parameters()
+
+    def decoder_parameters(self) -> Iterator[nn.Parameter]:
+        backbone = set(self.backbone_parameters())
+
+        return (p for p in self.parameters() if p not in backbone)
+
+    def forward(self, images: Tensor) -> Tensor:
+        h, w = images.shape[-2:]
+        x = (images - self.mean) / self.std
+
+        if self.arch == "swinv2_t_fpn":
+            x = F.pad(x, (0, -w % 32, 0, -h % 32))
+
+        if self.arch == "lraspp_mnv3":
+            logits = self.net(x)["out"]
+            if self.highpass is not None:
+                logits = logits + _resize(self.highpass(x), (h, w))
+
+            return logits
+
+        logits = self.net(x)
+        if self.highpass is not None:
+            logits = logits + self.highpass(x)
+
+        return _resize(logits, x.shape[-2:])[..., :h, :w]
+
+
+def save_v3_checkpoint(
+    path: Path, model: PatchSegNetV3, extra_meta: dict[str, object] | None = None
+) -> None:
+    torch.save(
+        {
+            **(extra_meta or {}),
+            "arch": model.arch,
+            "use_highpass": model.use_highpass,
+            "state_dict": model.state_dict(),
+        },
+        path,
+    )
+
+
+def load_v3_checkpoint(path: Path, device: str) -> PatchSegNetV3 | PatchSegNet:
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    arch = payload.get("arch", "lraspp_mnv3")
+
+    if arch not in get_args(V3SegArch):
+        return load_segnet(path, device)
+
+    model = PatchSegNetV3(
+        arch, pretrained_backbone=False, use_highpass=payload.get("use_highpass", False)
+    )
+    model.load_state_dict(payload.get("state_dict", payload))
+
+    return model.to(device).eval()
+
+
+class ScoreRule(BaseModel, extra="forbid", allow_inf_nan=False):
+    kind: Literal["topk", "pool16", "multiscale_pool", "cc_topk"] = "pool16"
+    topk: PositiveInt = 256
+    pool_sizes: tuple[PositiveInt, ...] = Field(default=(8, 16, 32), min_length=1)
+    neg_mean: list[float] | None = None
+    neg_std: list[PositiveFloat] | None = None
+    cc_min_area: PositiveInt = 16
+    cc_prob_thr: float = Field(default=0.25, gt=0, lt=1)
+    cc_top_frac: float = Field(default=0.25, gt=0, le=1)
+
+    @model_validator(mode="after")
+    def check_stats(self) -> Self:
+        if self.neg_mean is None and self.neg_std is None:
+            return self
+
+        if len(self.neg_mean or []) != len(self.pool_sizes) or len(self.neg_std or []) != len(
+            self.pool_sizes
+        ):
+            raise ValueError("supply a negative mean and standard deviation per pool size")
+
+        return self
+
+
+def pool_peaks(logits: Tensor, sizes: Sequence[int]) -> Tensor:
+    peaks = []
+
+    for size in sizes:
+        width = min(size, *logits.shape[-2:])
+        rows = F.avg_pool2d(logits, (1, width), stride=1)
+        pooled = F.avg_pool2d(rows, (width, 1), stride=1)
+        peaks.append(pooled.flatten(1).amax(1))
+
+    return torch.stack(peaks, dim=1)
+
+
+def differentiable_image_logit(logits: Tensor) -> Tensor:
+    return pool_peaks(logits.float(), (8, 16)).amax(1)
+
+
+def _component_peak(values: np.ndarray, rule: ScoreRule) -> float:
+    threshold = math.log(rule.cc_prob_thr / (1 - rule.cc_prob_thr))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats((values >= threshold).astype(np.uint8))
+    best = threshold
+
+    for label, (x, y, w, h, area) in enumerate(stats[1:], start=1):
+        if area < rule.cc_min_area:
+            continue
+
+        region = np.s_[y : y + h, x : x + w]
+        pixels = values[region][labels[region] == label]
+        k = math.ceil(area * rule.cc_top_frac)
+        best = max(best, float(np.partition(pixels, -k)[-k:].mean()))
+
+    return best
+
+
+def score_logits(logits: Tensor, rule: ScoreRule) -> Tensor:
+    logits = logits.float()
+
+    if rule.kind == "topk":
+        return topk_score(logits, rule.topk)
+
+    if rule.kind == "pool16":
+        return pool_peaks(logits, (16,))[:, 0]
+
+    if rule.kind == "cc_topk":
+        maps = logits.detach().cpu().numpy()[:, 0]
+
+        return logits.new_tensor([_component_peak(m, rule) for m in maps])
+
+    peaks = pool_peaks(logits, rule.pool_sizes)
+
+    return fuse_peaks(peaks, rule)
+
+
+def fuse_peaks(peaks: Tensor, rule: ScoreRule) -> Tensor:
+    if rule.neg_mean is not None and rule.neg_std is not None:
+        peaks = (peaks - peaks.new_tensor(rule.neg_mean)) / peaks.new_tensor(rule.neg_std)
+
+    return peaks.amax(1)
+
+
+class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
+    checkpoints: tuple[Path, ...] = ()
+    weights: tuple[float, ...] | None = None
+    scales: tuple[PositiveFloat, ...] = Field(default=(1.0,), min_length=1)
+    hflip: bool = False
+    score_rule: ScoreRule = ScoreRule()
+
+    @model_validator(mode="after")
+    def check_weights(self) -> Self:
+        if self.weights is None:
+            return self
+
+        if not self.weights or min(self.weights) < 0 or sum(self.weights) <= 0:
+            raise ValueError("ensemble weights must be nonnegative with a positive sum")
+
+        if self.checkpoints and len(self.weights) != len(self.checkpoints):
+            raise ValueError("supply one weight per checkpoint")
+
+        return self
+
+
+class V3DetectorEngine:
+    """Average aligned logits across transforms, then across models."""
+
+    def __init__(
+        self,
+        config: V3InferenceConfig,
+        device: str = "cuda",
+        *,
+        models: Sequence[nn.Module] | None = None,
+    ) -> None:
+        self.config = config
+        self.device = torch.device(device)
+        if models is None:
+            models = [load_v3_checkpoint(path, device) for path in config.checkpoints]
+
+        weights = config.weights or (1.0,) * len(models)
+        if not models or len(weights) != len(models):
+            raise ValueError("supply at least one model and a matching number of weights")
+
+        self.weights = tuple(w / sum(weights) for w in weights)
+        self.models = [
+            nn.utils.convert_conv2d_weight_memory_format(
+                m.to(self.device), torch.channels_last
+            ).eval()
+            for m in models
+        ]
+
+    @torch.inference_mode()
+    def model_logits(self, model: nn.Module, images: Tensor) -> Tensor:
+        images = images.to(self.device, memory_format=torch.channels_last)
+        h, w = images.shape[-2:]
+        total = images.new_zeros((len(images), 1, h, w), dtype=torch.float32)
+        flips = (False, True) if self.config.hflip else (False,)
+
+        for scale in self.config.scales:
+            size = (max(1, round(h * scale)), max(1, round(w * scale)))
+            batch = images if size == (h, w) else _resize(images, size)
+
+            for flip in flips:
+                with torch.autocast(
+                    "cuda", dtype=torch.bfloat16, enabled=self.device.type == "cuda"
+                ):
+                    output = model(batch.flip(-1) if flip else batch).float()
+
+                if flip:
+                    output = output.flip(-1)
+
+                total.add_(output if size == (h, w) else _resize(output, (h, w)))
+
+        return total / (len(flips) * len(self.config.scales))
+
+    @torch.inference_mode()
+    def combine_logits(self, maps: Iterable[Tensor]) -> Tensor:
+        pairs = zip(maps, self.weights, strict=True)
+        first, weight = next(pairs)
+        logits = first * weight
+
+        for output, weight in pairs:
+            logits.add_(output, alpha=weight)
+
+        return logits
+
+    @torch.inference_mode()
+    def __call__(self, images: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        logits = self.combine_logits(self.model_logits(m, images) for m in self.models)
+
+        return logits.sigmoid(), logits, score_logits(logits, self.config.score_rule)
