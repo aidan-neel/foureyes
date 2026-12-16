@@ -221,11 +221,32 @@ def v3_val_report(
     )
 
 
+def _headline_f1(report: V3ValReport) -> tuple[float, float, float, float, float, float]:
+    sw = report.sample_weighted.values()
+    pos = sum(m.positives for m in sw)
+    tp1 = sum(m.positives * m.tpr_at_1 for m in sw)
+    tp5 = sum(m.positives * m.tpr_at_5 for m in sw)
+    fp1 = report.pooled.negatives * report.pooled.fpr_at_1
+    fp5 = report.pooled.negatives * report.pooled.fpr_at_5
+    f1_1 = 2 * tp1 / max(1e-9, 2 * tp1 + fp1 + (pos - tp1))
+    f1_5 = 2 * tp5 / max(1e-9, 2 * tp5 + fp5 + (pos - tp5))
+    lb = list(report.lineage_balanced.values())
+    mauroc = float(np.mean([m.auroc for m in lb])) if lb else 0.0
+    miou = float(np.mean([m.mean_iou for m in lb])) if lb else 0.0
+    r1 = tp1 / max(1e-9, pos)
+    r5 = tp5 / max(1e-9, pos)
+    return f1_1, f1_5, r1, r5, mauroc, miou
+
+
 def format_v3_val_report(report: V3ValReport) -> str:
+    f1_1, f1_5, r1, r5, mauroc, miou = _headline_f1(report)
     lines = [
         f"J={report.J:.5f} preP={report.J + report.P:.5f} P={report.P:.4f} C={report.C:.4f} "
         f"tiny@1={report.tpr_1_tiny:.4f} thresholds={report.thr_at_1:.6g}/{report.thr_at_5:.6g} "
         f"mean neg pixels={report.mean_neg_pred_pixels:.1f}",
+        f"Summary: F1@1={f1_1 * 100:.1f}% (R={r1 * 100:.1f}%) | "
+        f"F1@5={f1_5 * 100:.1f}% (R={r5 * 100:.1f}%) | "
+        f"mAUROC={mauroc * 100:.1f}% | mIoU={miou * 100:.1f}%",
         "domain          weighting   AUROC TPR@1 TPR@5   IoU FPR@1 FPR@5     Q",
     ]
 
