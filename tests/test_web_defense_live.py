@@ -1,0 +1,193 @@
+import io
+import json
+from pathlib import Path
+
+import pytest
+import torch
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from yolo_patch_forge.config import ForgeSettings
+from yolo_patch_forge.models.yolo_adapter import Detection
+from yolo_patch_forge.web.app import WebSettings, create_app
+from yolo_patch_forge.web.defense_live import LiveDefenseEngine
+from yolo_patch_forge.web.defense_live_render import LiveModels
+
+
+def _jpeg() -> bytes:
+    image = Image.frombytes("RGB", (96, 64), bytes(range(256)) * 72)
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=90)
+    return buffer.getvalue()
+
+
+class FakeSegmenter:
+    def __init__(self, score: float) -> None:
+        self.score = score
+        self.calls = 0
+
+    def __call__(self, images: torch.Tensor):
+        self.calls += 1
+        batch, _, height, width = images.shape
+        probs = torch.full((batch, 1, height, width), 0.05)
+        probs[:, :, 200:320, 200:360] = 0.9
+        logits = torch.logit(probs.clamp(1e-4, 1 - 1e-4))
+        return probs, logits, torch.full((batch,), self.score)
+
+
+class FakeYolo:
+    def detect(self, _rgb):
+        box = dict(x1=100, y1=120, x2=220, y2=360, confidence=0.9, class_id=0, class_name="cat")
+        return [Detection(**box)]
+
+
+class IdleBackend:
+    loaded = False
+
+    def unload(self) -> bool:
+        return False
+
+
+def _write_frozen(runs: Path, weights: Path) -> None:
+    defense = runs / "defense_v3"
+    defense.mkdir(parents=True, exist_ok=True)
+    weights.mkdir(parents=True, exist_ok=True)
+    for name in ("ckpt_a.pt", "ckpt_b.pt"):
+        (defense / name).write_bytes(b"fake")
+    (weights / "yolo11n.pt").write_bytes(b"fake")
+    ckpts = ["runs/defense_v3/ckpt_a.pt", "runs/defense_v3/ckpt_b.pt"]
+    frozen = {
+        "frozen_utc": "2026-12-16T10:53:13+00:00",
+        "git_head": "f489f95",
+        "inference": {
+            "checkpoints": ckpts,
+            "weights": [0.5, 0.5],
+            "scales": [1.0],
+            "score_rule": {"kind": "pool12"},
+            "fusion_mode": "prob",
+            "cascade_gray_zone": [-6.0, 4.0],
+        },
+        "val": {"thr_at_1": 0.4, "thr_at_5": -2.0},
+    }
+    (defense / "frozen_operating_points.json").write_text(json.dumps(frozen))
+
+
+@pytest.fixture
+def setup(tmp_path: Path):
+    runs, weights = tmp_path / "runs", tmp_path / "weights"
+    _write_frozen(runs, weights)
+    loads: list[str] = []
+
+    def loader(config, _weights_dir, device):
+        loads.append(device)
+        return LiveModels(cascade=FakeSegmenter(0.0), fast=FakeSegmenter(0.0), yolo=FakeYolo())
+
+    engine = LiveDefenseEngine(runs, weights, device="cpu", loader=loader)
+    forge = ForgeSettings(
+        runs_dir=runs, weights_dir=weights, coco_dir=tmp_path / "coco", device="cpu"
+    )
+    web = WebSettings(
+        web_dist_dir=tmp_path / "dist",
+        tester_cache_dir=tmp_path / "cache",
+        patch_dataset_dir=tmp_path / "v1",
+    )
+    with TestClient(create_app(web, forge, IdleBackend(), engine)) as client:
+        yield client, loads
+
+
+def _frame(c: TestClient, q: str = "", data: bytes | None = None, mime: str = "image/jpeg"):
+    return c.post(
+        f"/api/defense/live/frame{q}", content=data or _jpeg(), headers={"Content-Type": mime}
+    )
+
+
+def test_live_status_ready_reports_frozen_thresholds_and_defaults(setup):
+    client, loads = setup
+    body = client.get("/api/defense/live/status").json()
+
+    assert body["ready"] is True and body["error"] is None
+    assert body["thr_at_1"] == pytest.approx(0.4)
+    assert body["thr_at_5"] == pytest.approx(-2.0)
+    assert body["default_gate"] == "recall" and body["default_fill"] == "gray"
+    assert body["default_dilation_px"] == 12 and body["default_pixel_threshold"] == 0.15
+    assert body["models_loaded"] is False and body["device"] == "cpu"
+    assert loads == []
+
+
+def test_live_status_missing_frozen_is_not_ready_and_frame_is_503(tmp_path: Path):
+    engine = LiveDefenseEngine(tmp_path / "runs", tmp_path / "weights", device="cpu")
+    forge = ForgeSettings(
+        runs_dir=tmp_path / "runs", weights_dir=tmp_path / "weights", device="cpu"
+    )
+    web = WebSettings(
+        web_dist_dir=tmp_path / "dist",
+        tester_cache_dir=tmp_path / "cache",
+        patch_dataset_dir=tmp_path / "v1",
+    )
+    with TestClient(create_app(web, forge, IdleBackend(), engine)) as client:
+        status = client.get("/api/defense/live/status").json()
+        response = _frame(client)
+
+    assert status["ready"] is False and "missing frozen operating points" in status["error"]
+    assert response.status_code == 503
+
+
+def test_live_frame_recall_flags_and_applies_gray_and_svd80(setup):
+    client, loads = setup
+    gray = _frame(client, "?fill=gray").json()
+    svd = _frame(client, "?fill=svd80").json()
+
+    assert len(loads) == 1
+    assert gray["flagged"] is True and gray["mode"] == "cascade"
+    assert gray["threshold"] == pytest.approx(-2.0) and gray["gate"] == "recall"
+    assert gray["fill"] == "gray" and gray["mask_pixels"] > 0 and 0 < gray["mask_frac"] < 1
+    assert gray["latency_ms"] >= 0
+    for key in ("before_jpeg_b64", "heatmap_jpeg_b64", "after_jpeg_b64"):
+        assert gray[key].startswith("data:image/jpeg;base64,") and len(gray[key]) > 100
+    assert len(gray["before_detections"]) == 1
+    assert gray["before_detections"][0]["class_name"] == "cat"
+    assert len(gray["after_detections"]) == 1
+    assert svd["flagged"] is True and svd["fill"] == "svd80"
+    assert svd["after_jpeg_b64"] != gray["after_jpeg_b64"]
+
+
+def test_live_strict_gate_clears_mid_score_and_fast_mode_skips_yolo(setup):
+    client, _ = setup
+    strict = _frame(client, "?gate=strict&fill=telea").json()
+    fast = _frame(
+        client, "?mode=fast&run_yolo=false&fill=blur&dilation_px=0&pixel_threshold=0.2"
+    ).json()
+
+    assert strict["flagged"] is False and strict["threshold"] == pytest.approx(0.4)
+    assert strict["pixel_threshold"] == 0.5 and strict["mask_pixels"] == 0
+    assert fast["mode"] == "fast" and fast["flagged"] is True
+    assert fast["dilation_px"] == 0 and fast["pixel_threshold"] == pytest.approx(0.2)
+    assert fast["before_detections"] == [] and fast["after_detections"] == []
+
+
+@pytest.mark.parametrize(
+    ("query", "data", "mime", "status"),
+    [
+        ("?fill=median", None, "image/jpeg", 422),
+        ("?gate=loose", None, "image/jpeg", 422),
+        ("?mode=turbo", None, "image/jpeg", 422),
+        ("?pixel_threshold=1.5", None, "image/jpeg", 422),
+        ("?dilation_px=-1", None, "image/jpeg", 422),
+        ("", b"GIF89a", "image/gif", 415),
+        ("", b"not an image", "image/png", 400),
+    ],
+)
+def test_live_frame_validates_options_and_media(setup, query, data, mime, status):
+    client, _ = setup
+    assert _frame(client, query, data, mime).status_code == status
+
+
+def test_live_unload_releases_models_and_reloads_on_next_frame(setup):
+    client, loads = setup
+    assert _frame(client).status_code == 200
+    assert client.get("/api/defense/live/status").json()["models_loaded"] is True
+    assert client.post("/api/defense/live/unload").json() == {"unloaded": True}
+    assert client.get("/api/defense/live/status").json()["models_loaded"] is False
+    assert client.post("/api/defense/live/unload").json() == {"unloaded": False}
+    assert _frame(client).status_code == 200
+    assert len(loads) == 2

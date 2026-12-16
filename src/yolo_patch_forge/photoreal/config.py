@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -130,7 +131,7 @@ class CompositeConfig(BaseModel):
     fni_mode: FniMode = "poster_handheld"
     fpi_mode: FpiMode = "poster_wall"
     poster_bow_cm: float = Field(default=1.8, ge=0.0, le=6.0)
-    poster_tilt_deg: float = Field(default=8.0, ge=0.0, le=25.0)
+    poster_tilt_deg: float = Field(default=8.0, ge=0.0, le=35.0)
     poster_mount_style: Literal["tape", "pins", "auto"] = "auto"
     fni_use_garment_parser: bool = True
     fni_use_depth_surface: bool = True
@@ -211,12 +212,34 @@ class PhotorealTrainConfig(BaseModel):
     guard_size_power: float = Field(default=0.0, ge=0.0, le=4.0)
     guard_size_knee_cm: float | None = Field(default=None, gt=0.0, le=200.0)
     fni_logit_loss_weight: float = Field(default=0.0, ge=0.0)
+    fni_pure_logit: bool = False
+    fni_hybrid_loss: bool = False
+    fni_feat_disrupt_weight: float = Field(default=0.0, ge=0.0)
+    feat_disrupt_anneal: bool = False
+    fni_box_iou_weight: float = Field(default=0.0, ge=0.0)
+    size_curriculum_frac: float = Field(default=0.0, ge=0.0, le=0.8)
     attack_size_power: float = Field(default=0.0, ge=0.0, le=4.0)
     distance_zoom_min: float = Field(default=1.0, gt=0.0, le=1.0)
     distance_zoom_prob: float = Field(default=0.5, ge=0.0, le=1.0)
+    distance_zoom_antialias: bool = False
+    blur_eot_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    blur_eot_max_sigma: float = Field(default=2.2, ge=0.0, le=5.0)
+    blur_eot_max_motion_len: float = Field(default=11.0, ge=0.0, le=25.0)
+    discolor_eot_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    shadow_eot_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    patch_cutout_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    eot_curriculum_frac: float = Field(default=0.0, ge=0.0, le=0.8)
+    eot_clean_anchor_frac: float = Field(default=0.0, ge=0.0, le=0.8)
+    fni_v5_mix_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    val_multi_size: bool = False
     normalize_model_grads: bool = False
+    pcgrad: bool = False
+    surrogate_shake_std: float = Field(default=0.0, ge=0.0, le=0.5)
+    patch_noise_std: float = Field(default=0.0, ge=0.0, le=0.2)
     grad_clip_norm: float = Field(default=2.5, gt=0.0)
     pyramid_include_8px: bool = False
+    pyramid_include_4px: bool = False
+    multi_res_sizes: tuple[int, ...] | None = None
     param_style: PhotorealParamStyle = "pyramid"
     fpi_spatial_seed_bias: float = Field(default=0.0, ge=0.0, le=1.0)
     clean_cache_enabled: bool = True
@@ -247,7 +270,55 @@ class PhotorealTrainConfig(BaseModel):
             lo, hi = self.board_side_cm_range
             if not 5.0 < lo < hi <= 200.0:
                 raise ValueError("board_side_cm_range must satisfy 5 < min < max <= 200")
+        if self.multi_res_sizes is not None:
+            if not self.multi_res_sizes:
+                raise ValueError("multi_res_sizes must not be empty")
+            for size in self.multi_res_sizes:
+                if size % 32 != 0 or not 320 <= size <= 1024:
+                    raise ValueError(
+                        "multi_res_sizes entries must be multiples of 32 in [320, 1024], "
+                        f"got {size}"
+                    )
         return self
+
+
+@dataclass(frozen=True)
+class EotConfig:
+    """Opt-in training degradations; every field defaults off for exact back-compat."""
+
+    blur_eot_prob: float = 0.0
+    blur_eot_max_sigma: float = 2.2
+    blur_eot_max_motion_len: float = 11.0
+    discolor_eot_prob: float = 0.0
+    shadow_eot_prob: float = 0.0
+    patch_cutout_prob: float = 0.0
+    fni_v5_mix_prob: float = 0.0
+    clean_anchor_frac: float = 0.0
+
+    @classmethod
+    def from_train_config(cls, cfg: PhotorealTrainConfig) -> EotConfig:
+        return cls(
+            blur_eot_prob=cfg.blur_eot_prob,
+            blur_eot_max_sigma=cfg.blur_eot_max_sigma,
+            blur_eot_max_motion_len=cfg.blur_eot_max_motion_len,
+            discolor_eot_prob=cfg.discolor_eot_prob,
+            shadow_eot_prob=cfg.shadow_eot_prob,
+            patch_cutout_prob=cfg.patch_cutout_prob,
+            fni_v5_mix_prob=cfg.fni_v5_mix_prob,
+            clean_anchor_frac=cfg.eot_clean_anchor_frac,
+        )
+
+    @property
+    def has_frame_eot(self) -> bool:
+        return (
+            max(
+                self.blur_eot_prob,
+                self.discolor_eot_prob,
+                self.shadow_eot_prob,
+                self.patch_cutout_prob,
+            )
+            > 0.0
+        )
 
 
 class PhotorealBenchConfig(BaseModel):

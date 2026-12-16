@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 
-ARTIFACT_SUFFIXES = frozenset({".png", ".pdf", ".json", ".md", ".tsv"})
+ARTIFACT_SUFFIXES = frozenset({".png", ".pdf", ".json", ".md", ".tsv", ".zip"})
 
 _SUITE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 

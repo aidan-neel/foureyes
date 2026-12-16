@@ -13,6 +13,11 @@ from yolo_patch_forge.attacks.losses import Box
 from yolo_patch_forge.config import PrinterConfig
 from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
 from yolo_patch_forge.photoreal.board_loss import compute_board_cross_class_loss
+from yolo_patch_forge.photoreal.box_disrupt import (
+    _fni_target_anchor_mask,
+    _gt_matched_anchor_mask,
+    compute_box_iou_disruption_loss,
+)
 from yolo_patch_forge.photoreal.config import PhotorealBenchConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.frame_loss import compute_clean_relative_new_loss
 from yolo_patch_forge.photoreal.guard_weight import weighted_mean
@@ -68,39 +73,6 @@ def compute_ink_budget_loss(
     excess = F.relu(coverage - budget)
     loss = weight * (excess + 4.0 * excess.pow(2))
     return loss, cmyk_value, luma_value
-
-
-def _fni_target_anchor_mask(boxes: torch.Tensor, target_boxes: list[Box]) -> torch.Tensor:
-    gt = boxes.new_tensor(target_boxes)
-    size = (gt[:, 2:] - gt[:, :2]).clamp_min(1.0)
-    grown = torch.cat((gt[:, :2] - 0.15 * size, gt[:, 2:] + 0.15 * size), dim=1)
-    centers = 0.5 * (boxes[..., 0:2] + boxes[..., 2:4]).detach()
-    inside = ((centers >= grown[:, None, :2]) & (centers <= grown[:, None, 2:])).all(dim=2)
-    inside[~inside.any(dim=1)] = True
-
-    return inside
-
-
-def _gt_box_iou(boxes: torch.Tensor, target_boxes: list[Box]) -> torch.Tensor:
-    """Per-anchor IoU with each image's GT person box."""
-    candidate = boxes.detach()
-    gt = boxes.new_tensor(target_boxes)
-    inter = (
-        torch.minimum(candidate[..., 2:], gt[:, None, 2:])
-        - torch.maximum(candidate[..., :2], gt[:, None, :2])
-    ).clamp_min(0.0)
-    inter_area = inter[..., 0] * inter[..., 1]
-    candidate_area = ((candidate[..., 2:] - candidate[..., :2]).clamp_min(0.0)).prod(dim=-1)
-    gt_area = ((gt[:, 2:] - gt[:, :2]).clamp_min(0.0)).prod(dim=-1)[:, None]
-
-    return inter_area / (candidate_area + gt_area - inter_area).clamp_min(1e-6)
-
-
-def _gt_matched_anchor_mask(
-    boxes: torch.Tensor, target_boxes: list[Box], iou_thresh: float
-) -> torch.Tensor:
-    """Anchors whose box matches the GT person at `iou_thresh`, the person term's matching rule."""
-    return _gt_box_iou(boxes, target_boxes) >= iou_thresh
 
 
 def compute_pre_nms_vanishing_fni_loss(
@@ -334,8 +306,8 @@ def _objective_terms(
         raise ValueError("FNI objective needs target person boxes")
     failure = _fni_failure_scores(probs, boxes, target_boxes, cfg)
     attack_weight = _combined_attack_weight(cfg, masks, board_side_cm, failure)
-    if cfg.fni_use_pre_nms_vanish:
-        loss, _ = compute_pre_nms_vanishing_fni_loss(
+    if cfg.fni_hybrid_loss:
+        vanish, _ = compute_pre_nms_vanishing_fni_loss(
             probs,
             boxes,
             target_boxes,
@@ -345,38 +317,6 @@ def _objective_terms(
             topk=cfg.fni_vanish_topk,
             sample_weight=attack_weight,
         )
-    elif cfg.fni_use_vanish_loss:
-        loss, _ = compute_vanishing_fni_loss(
-            probs,
-            boxes,
-            target_boxes,
-            cfg.target_class_id,
-            hinge_thresh=cfg.fni_vanish_hinge_thresh,
-            topk=cfg.fni_vanish_topk,
-            sample_weight=attack_weight,
-        )
-    else:
-        inside = _fni_target_anchor_mask(boxes, target_boxes)
-        focused = torch.zeros_like(probs)
-        focused[:, :, cfg.target_class_id] = probs[:, :, cfg.target_class_id].masked_fill(
-            ~inside, 0.0
-        )
-        if cfg.decoy_class_id is not None and cfg.decoy_weight > 0.0:
-            focused[..., cfg.decoy_class_id] = probs[..., cfg.decoy_class_id].masked_fill(
-                ~inside, 0.0
-            )
-        loss = gobj.compute_all_anchor_fni_loss(
-            focused,
-            cfg.target_class_id,
-            lse_beta=cfg.lse_beta,
-            topk=cfg.topk_anchors,
-            fni_margin=cfg.fni_margin,
-            decoy_class_id=cfg.decoy_class_id,
-            decoy_weight=cfg.decoy_weight,
-            sample_weight=attack_weight,
-        )
-
-    if cfg.fni_logit_loss_weight > 0.0:
         logit_loss, _ = compute_logit_margin_fni_loss(
             probs,
             boxes,
@@ -387,7 +327,84 @@ def _objective_terms(
             topk=cfg.fni_vanish_topk,
             sample_weight=attack_weight,
         )
-        loss = loss + cfg.fni_logit_loss_weight * logit_loss
+        logit_weight = cfg.fni_logit_loss_weight if cfg.fni_logit_loss_weight > 0.0 else 0.45
+        loss = vanish + logit_weight * logit_loss
+    elif cfg.fni_pure_logit:
+        logit_loss, _ = compute_logit_margin_fni_loss(
+            probs,
+            boxes,
+            target_boxes,
+            cfg.target_class_id,
+            iou_thresh=cfg.fni_pre_nms_iou_thresh,
+            hinge_thresh=cfg.fni_vanish_hinge_thresh,
+            topk=cfg.fni_vanish_topk,
+            sample_weight=attack_weight,
+        )
+        logit_weight = cfg.fni_logit_loss_weight if cfg.fni_logit_loss_weight > 0.0 else 1.0
+        loss = logit_weight * logit_loss
+    else:
+        if cfg.fni_use_pre_nms_vanish:
+            loss, _ = compute_pre_nms_vanishing_fni_loss(
+                probs,
+                boxes,
+                target_boxes,
+                cfg.target_class_id,
+                iou_thresh=cfg.fni_pre_nms_iou_thresh,
+                hinge_thresh=cfg.fni_vanish_hinge_thresh,
+                topk=cfg.fni_vanish_topk,
+                sample_weight=attack_weight,
+            )
+        elif cfg.fni_use_vanish_loss:
+            loss, _ = compute_vanishing_fni_loss(
+                probs,
+                boxes,
+                target_boxes,
+                cfg.target_class_id,
+                hinge_thresh=cfg.fni_vanish_hinge_thresh,
+                topk=cfg.fni_vanish_topk,
+                sample_weight=attack_weight,
+            )
+        else:
+            inside = _fni_target_anchor_mask(boxes, target_boxes)
+            focused = torch.zeros_like(probs)
+            focused[:, :, cfg.target_class_id] = probs[:, :, cfg.target_class_id].masked_fill(
+                ~inside, 0.0
+            )
+            if cfg.decoy_class_id is not None and cfg.decoy_weight > 0.0:
+                focused[..., cfg.decoy_class_id] = probs[..., cfg.decoy_class_id].masked_fill(
+                    ~inside, 0.0
+                )
+            loss = gobj.compute_all_anchor_fni_loss(
+                focused,
+                cfg.target_class_id,
+                lse_beta=cfg.lse_beta,
+                topk=cfg.topk_anchors,
+                fni_margin=cfg.fni_margin,
+                decoy_class_id=cfg.decoy_class_id,
+                decoy_weight=cfg.decoy_weight,
+                sample_weight=attack_weight,
+            )
+        if cfg.fni_logit_loss_weight > 0.0:
+            logit_loss, _ = compute_logit_margin_fni_loss(
+                probs,
+                boxes,
+                target_boxes,
+                cfg.target_class_id,
+                iou_thresh=cfg.fni_pre_nms_iou_thresh,
+                hinge_thresh=cfg.fni_vanish_hinge_thresh,
+                topk=cfg.fni_vanish_topk,
+                sample_weight=attack_weight,
+            )
+            loss = loss + cfg.fni_logit_loss_weight * logit_loss
+
+    if cfg.fni_box_iou_weight > 0.0:
+        loss = loss + cfg.fni_box_iou_weight * compute_box_iou_disruption_loss(
+            boxes,
+            probs,
+            target_boxes,
+            cfg.target_class_id,
+            sample_weight=attack_weight,
+        )
 
     if cfg.lambda_xcls > 0.0:
         person_matched = (

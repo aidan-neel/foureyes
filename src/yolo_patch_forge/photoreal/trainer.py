@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
-import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 from yolo_patch_forge.attacks.losses import compute_nps_loss, compute_tv_loss
 from yolo_patch_forge.attacks.patch_io import (
@@ -32,23 +31,37 @@ from yolo_patch_forge.photoreal.batch_ops import (
 )
 from yolo_patch_forge.photoreal.board_size import board_size_metadata
 from yolo_patch_forge.photoreal.coco_photos import PreparedFniPhoto, PreparedFpiPhoto
-from yolo_patch_forge.photoreal.config import CompositeConfig, PhotorealTrainConfig
+from yolo_patch_forge.photoreal.config import EotConfig, PhotorealTrainConfig
 from yolo_patch_forge.photoreal.drape_render import BakedDrape
+from yolo_patch_forge.photoreal.feature_disrupt import CleanNeckCache, NeckFeatureCapture
 from yolo_patch_forge.photoreal.frame_loss import CleanProbsCache
 from yolo_patch_forge.photoreal.objectives import (
     _objective_terms,
-    compute_ink_budget_loss,
     compute_ink_coverage,
     epson_paper_white_ref,
 )
+from yolo_patch_forge.photoreal.surrogate_shake import SurrogateShakeHooks
 from yolo_patch_forge.photoreal.train_init import REPO_ROOT, init_patch_provenance, initial_patch
+from yolo_patch_forge.photoreal.train_regularization import regularization_loss
 from yolo_patch_forge.photoreal.train_schedule import (
+    annealed_feat_disrupt_weight,
     cosine_lr,
+    curriculum_eot,
+    eot_curriculum_progress,
     keep_refined,
+    sample_multi_res_size,
     sample_photo_indices,
 )
+from yolo_patch_forge.photoreal.train_schedule import (
+    step_composite as _step_composite,
+)
+from yolo_patch_forge.photoreal.train_schedule import (
+    validation_composites as _validation_composites,
+)
+from yolo_patch_forge.photoreal.train_transforms import resize_batch_for_yolo
 from yolo_patch_forge.sim3d.epson_matte import compute_epson_gamut_loss, epson_soft_proof_srgb
 from yolo_patch_forge.sim3d.isp import apply_printer_model
+from yolo_patch_forge.sim3d.physical_optics import defocus_motion_blur
 
 
 @dataclass(frozen=True)
@@ -67,75 +80,47 @@ class _TrainContext:
     started: float
     history: list[dict[str, object]]
     clean_cache: CleanProbsCache | None = None
+    neck_capture: NeckFeatureCapture | None = None
+    clean_neck_cache: CleanNeckCache | None = None
+    surrogate_shake: SurrogateShakeHooks | None = None
 
 
-def _regularization_loss(
-    patch: torch.Tensor,
-    cfg: PhotorealTrainConfig,
-    printer: PrinterConfig,
-    paper_white: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float, float]:
-    tv, nps = compute_tv_loss(patch), compute_nps_loss(patch)
-    gamut = compute_epson_gamut_loss(patch)
-    printed = apply_printer_model(patch, printer, None, deterministic=True)
-    ink_loss, ink_cmyk, ink_luma = compute_ink_budget_loss(
-        printed,
-        cfg.ink_budget,
-        cfg.ink_budget_weight,
-        metric=cfg.ink_metric,
-        paper_white=paper_white,
-    )
-    tv_term = (
-        cfg.tv_weight * F.relu(tv - cfg.tv_ceiling) + 0.02 * tv
-        if cfg.tv_ceiling is not None
-        else cfg.tv_weight * tv
-    )
-    nps_term = (
-        cfg.nps_weight * F.relu(nps - cfg.nps_ceiling) + 0.01 * nps
-        if cfg.nps_ceiling is not None
-        else cfg.nps_weight * nps
-    )
-    total = tv_term + nps_term + cfg.gamut_weight * gamut + ink_loss
+def _validation_blur(frames: torch.Tensor, sigma: float) -> torch.Tensor:
+    batch = frames.shape[0]
+    sigmas = torch.full((batch,), sigma, device=frames.device, dtype=torch.float32)
+    zeros = torch.zeros_like(sigmas)
+    blurred = defocus_motion_blur(frames.float(), sigmas, zeros, zeros).clamp(0.0, 1.0)
 
-    return total, tv, nps, gamut, ink_cmyk, ink_luma
-
-
-def _validation_composite(cfg: PhotorealTrainConfig) -> CompositeConfig:
-    """Deterministic composite config for validation, scored at the trained size range's centre.
-
-    Training samples the printed side across a range, so scoring checkpoints only at the configured
-    101.6 cm rewards a patch that fails the small and mid sizes the run trains on. Validation scores
-    the geometric midpoint of that range instead, which costs no extra pass and pulls checkpoint
-    selection toward both ends of the range.
-    """
-    det_cfg = cfg.composite.model_copy(update={"deterministic": True})
-    side_range = cfg.board_side_cm_range if cfg.objective == "fni" else cfg.fpi_size_range_cm
-    if side_range is None:
-        return det_cfg
-    mid_cm = math.sqrt(side_range[0] * side_range[1])
-    key = "fni_physical_side_cm" if cfg.objective == "fni" else "fpi_physical_side_cm"
-
-    return det_cfg.model_copy(update={key: mid_cm})
+    return blurred.to(frames.dtype)
 
 
 def _validation_score(ctx: _TrainContext, patch: torch.Tensor) -> float:
-    det_cfg = _validation_composite(ctx.cfg)
+    composites = _validation_composites(ctx.cfg)
+    blur_sigmas: tuple[float | None, ...] = (None,)
+    if ctx.cfg.val_multi_size and ctx.cfg.blur_eot_prob > 0.0:
+        blur_sigmas = (None, 1.8)
     total, count = 0.0, 0
     with torch.no_grad():
-        for start in range(0, len(ctx.val_photos), ctx.cfg.batch_size):
-            photos = ctx.val_photos[start : start + ctx.cfg.batch_size]
-            drapes = [ctx.drapes[(start + i) % len(ctx.drapes)] for i in range(len(photos))]
-            batch = composite_batch(
-                patch, photos, drapes, ctx.printer, det_cfg, None, ctx.cfg.objective
-            )
-            for model in ctx.ensemble.models:
-                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=ctx.use_amp):
-                    boxes, probs = model.forward_raw(batch.frames)
-                _, failure = _objective_terms(
-                    probs.float(), boxes.float(), batch.masks, batch.target_boxes, ctx.cfg
+        for det_cfg in composites:
+            for start in range(0, len(ctx.val_photos), ctx.cfg.batch_size):
+                photos = ctx.val_photos[start : start + ctx.cfg.batch_size]
+                drapes = [ctx.drapes[(start + i) % len(ctx.drapes)] for i in range(len(photos))]
+                batch = composite_batch(
+                    patch, photos, drapes, ctx.printer, det_cfg, None, ctx.cfg.objective
                 )
-                total += float(failure.sum().item())
-                count += int(failure.numel())
+                variants = [
+                    batch.frames if sigma is None else _validation_blur(batch.frames, sigma)
+                    for sigma in blur_sigmas
+                ]
+                for frames in variants:
+                    for model in ctx.ensemble.models:
+                        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=ctx.use_amp):
+                            boxes, probs = model.forward_raw(frames)
+                        _, failure = _objective_terms(
+                            probs.float(), boxes.float(), batch.masks, batch.target_boxes, ctx.cfg
+                        )
+                        total += float(failure.sum().item())
+                        count += int(failure.numel())
 
     return total / max(count, 1)
 
@@ -153,7 +138,7 @@ def _run_stage(
     param = PatchParameterization(
         init,
         param_style=param_style,
-        coarse_sizes=patch_coarse_sizes(ctx.cfg.pyramid_include_8px),
+        coarse_sizes=patch_coarse_sizes(ctx.cfg.pyramid_include_8px, ctx.cfg.pyramid_include_4px),
     ).to(ctx.device)
     optimizer = torch.optim.AdamW(
         param.parameters(), lr=peak_lr, betas=(ctx.cfg.adam_beta1, 0.999), weight_decay=weight_decay
@@ -164,9 +149,14 @@ def _run_stage(
     photo_ema = np.full((len(ctx.train_photos),), 0.5, dtype=np.float64)
     model_ema = np.full((len(ctx.ensemble.models),), 0.3, dtype=np.float64)
     cfg = ctx.cfg
+    base_eot = EotConfig.from_train_config(cfg)
+    curriculum_frac = 0.0 if stage_name == "raw_refine" else cfg.eot_curriculum_frac
 
     for step in range(steps):
         lr = cosine_lr(step, steps, peak_lr, min(cfg.warmup_steps, ema_start), cfg.min_lr_ratio)
+        step_eot, zoom_prob = curriculum_eot(
+            base_eot, cfg.distance_zoom_prob, step, steps, curriculum_frac
+        )
         for group in optimizer.param_groups:
             group["lr"] = lr
         indices = sample_photo_indices(
@@ -177,21 +167,51 @@ def _run_stage(
 
         optimizer.zero_grad(set_to_none=True)
         patch_now = param.render()
+        patch_in = patch_now
+        if cfg.patch_noise_std > 0.0:
+            eff_noise = cfg.patch_noise_std * eot_curriculum_progress(step, steps, curriculum_frac)
+            if eff_noise > 0.0:
+                noisy = patch_now + torch.randn_like(patch_now) * eff_noise
+                patch_in = noisy + (noisy.clamp(0.0, 1.0) - noisy).detach()
         batch = composite_batch(
-            patch_now,
+            patch_in,
             photos,
             drapes,
             ctx.printer,
-            cfg.composite,
+            _step_composite(cfg, step, steps),
             ctx.torch_rng,
             cfg.objective,
             zoom_min=cfg.distance_zoom_min,
-            zoom_prob=cfg.distance_zoom_prob,
+            zoom_prob=zoom_prob,
+            eot=step_eot,
+            zoom_antialias=cfg.distance_zoom_antialias,
+        )
+        target_size = sample_multi_res_size(
+            cfg.img_size, cfg.multi_res_sizes, step, cfg.warmup_steps, ctx.np_rng
+        )
+        if target_size != batch.frames.shape[-1]:
+            batch = resize_batch_for_yolo(batch, target_size)
+        disrupt_weight = annealed_feat_disrupt_weight(
+            cfg.fni_feat_disrupt_weight,
+            step,
+            steps,
+            anneal=cfg.feat_disrupt_anneal,
+            raw_refine=stage_name == "raw_refine",
         )
         grad, attack, peaks, image_peaks = forward_ensemble_step(
-            ctx.ensemble, batch, cfg, ctx.use_amp, step, model_ema, ctx.clean_cache
+            ctx.ensemble,
+            batch,
+            cfg,
+            ctx.use_amp,
+            step,
+            model_ema,
+            ctx.clean_cache,
+            ctx.neck_capture,
+            ctx.clean_neck_cache,
+            surrogate_shake=ctx.surrogate_shake,
+            feat_disrupt_weight=disrupt_weight,
         )
-        reg_loss, tv, nps, gamut, ink_cmyk, ink_luma = _regularization_loss(
+        reg_loss, tv, nps, gamut, ink_cmyk, ink_luma = regularization_loss(
             patch_now, cfg, ctx.printer, ctx.paper_white
         )
         torch.autograd.backward((batch.frames, reg_loss), (grad, None))
@@ -259,7 +279,7 @@ def _prepare_runtime(
         torch.backends.cudnn.benchmark = True
         if cfg.channels_last:
             for model in ensemble.models:
-                model.net.to(memory_format=torch.channels_last)
+                model.net.to(memory_format=torch.channels_last)  # ty: ignore[no-matching-overload]
     if not cfg.clean_cache_enabled:
         return None
 
@@ -302,7 +322,7 @@ def train_photoreal_patch(
         }
     )
     cfg = cfg.model_copy(update={"composite": composite})
-    board_size_meta = board_size_metadata(train_photos, cfg)
+    board_size_meta = board_size_metadata(cast(list[PreparedFniPhoto], train_photos), cfg)
     printer = PrinterConfig(
         profile="epson_enhanced_matte",
         physical_width_cm=w_cm,
@@ -312,6 +332,18 @@ def train_photoreal_patch(
     paper_white = epson_paper_white_ref(printer, device)
     ensemble = YOLOEnsemble(list(cfg.models), weights_dir=settings.weights_dir, device=str(device))
     clean_cache = _prepare_runtime(cfg, ensemble, device)
+    feat_disrupt = cfg.objective == "fni" and cfg.fni_feat_disrupt_weight > 0.0
+    neck_capture = NeckFeatureCapture(ensemble) if feat_disrupt else None
+    clean_neck_cache = (
+        CleanNeckCache(max_entries=cfg.clean_cache_max_entries)
+        if feat_disrupt and cfg.clean_cache_enabled
+        else None
+    )
+    surrogate_shake = (
+        SurrogateShakeHooks(ensemble, cfg.surrogate_shake_std)
+        if cfg.surrogate_shake_std > 0.0
+        else None
+    )
     init_provenance = init_patch_provenance(init_patch_path, REPO_ROOT)
     init = initial_patch(cfg, device, init_patch_path)
     ctx = _TrainContext(
@@ -329,43 +361,52 @@ def train_photoreal_patch(
         time.perf_counter(),
         [],
         clean_cache,
+        neck_capture,
+        clean_neck_cache,
+        surrogate_shake,
     )
-    stage1 = (
-        _run_stage(
-            cfg.param_style,
-            init,
-            cfg.param_style,
-            cfg.steps,
-            cfg.lr,
-            cfg.weight_decay,
-            ctx,
-            log_every,
+    try:
+        stage1 = (
+            _run_stage(
+                cfg.param_style,
+                init,
+                cfg.param_style,
+                cfg.steps,
+                cfg.lr,
+                cfg.weight_decay,
+                ctx,
+                log_every,
+            )
+            if cfg.steps > 0
+            else init.detach().clamp(0.0, 1.0)
         )
-        if cfg.steps > 0
-        else init.detach().clamp(0.0, 1.0)
-    )
-    stage1_val = _validation_score(ctx, stage1)
-    print(f"  [stage-select] stage1 mean_peak={stage1_val:.3f}", flush=True)
-    final_patch = stage1
-    if cfg.raw_refine_steps > 0:
-        stage2 = _run_stage(
-            "raw_refine",
-            stage1,
-            "raw",
-            cfg.raw_refine_steps,
-            cfg.raw_refine_lr,
-            0.0,
-            ctx,
-            log_every,
-        )
-        stage2_val = _validation_score(ctx, stage2)
-        keep_stage2 = keep_refined(cfg.keep_raw_refine, stage1_val, stage2_val)
-        print(
-            f"  [stage-select] raw_refine mean_peak={stage2_val:.3f} keep={keep_stage2}",
-            flush=True,
-        )
-        if keep_stage2:
-            final_patch = stage2
+        stage1_val = _validation_score(ctx, stage1)
+        print(f"  [stage-select] stage1 mean_peak={stage1_val:.3f}", flush=True)
+        final_patch = stage1
+        if cfg.raw_refine_steps > 0:
+            stage2 = _run_stage(
+                "raw_refine",
+                stage1,
+                "raw",
+                cfg.raw_refine_steps,
+                cfg.raw_refine_lr,
+                0.0,
+                ctx,
+                log_every,
+            )
+            stage2_val = _validation_score(ctx, stage2)
+            keep_stage2 = keep_refined(cfg.keep_raw_refine, stage1_val, stage2_val)
+            print(
+                f"  [stage-select] raw_refine mean_peak={stage2_val:.3f} keep={keep_stage2}",
+                flush=True,
+            )
+            if keep_stage2:
+                final_patch = stage2
+    finally:
+        if neck_capture is not None:
+            neck_capture.remove()
+        if surrogate_shake is not None:
+            surrogate_shake.remove()
 
     raw_path = output_dir / "patch_raw.png"
     print_path = output_dir / "patch_print_ready.png"

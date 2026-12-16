@@ -7,18 +7,27 @@ import contextlib
 import ipaddress
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from yolo_patch_forge.config import ForgeSettings
+from yolo_patch_forge.defense.mitigate import FillMethod
 from yolo_patch_forge.photoreal.config import DEFAULT_EVAL_MODELS, HELD_OUT_MODEL
 from yolo_patch_forge.web import catalog, uploads
 from yolo_patch_forge.web.defense import DefenseResponse, list_defense_runs
+from yolo_patch_forge.web.defense_live import (
+    LiveDefenseEngine,
+    LiveDefenseStatus,
+    LiveFrameOptions,
+    LiveFrameResponse,
+    LiveGate,
+    LiveMode,
+)
 from yolo_patch_forge.web.gpu import (
     BusyError,
     GpuQueue,
@@ -119,6 +128,8 @@ def _add_api_routes(
     gallery: PatchGallery,
     engine: TesterEngine,
     queue: GpuQueue,
+    live: LiveDefenseEngine,
+    live_queue: GpuQueue,
 ) -> None:
     runs_dir = forge.runs_dir
 
@@ -186,6 +197,36 @@ def _add_api_routes(
     def defense() -> DefenseResponse:
         return list_defense_runs(runs_dir)
 
+    @app.get("/api/defense/live/status")
+    def defense_live_status() -> LiveDefenseStatus:
+        return live.status()
+
+    @app.post("/api/defense/live/frame")
+    async def defense_live_frame(
+        request: Request,
+        mode: Annotated[LiveMode, Query()] = "cascade",
+        gate: Annotated[LiveGate, Query()] = "recall",
+        fill: Annotated[FillMethod, Query()] = "gray",
+        dilation_px: Annotated[int, Query(ge=0, le=64)] = 12,
+        pixel_threshold: Annotated[float | None, Query(gt=0, lt=1)] = None,
+        run_yolo: Annotated[bool, Query()] = True,
+    ) -> LiveFrameResponse:
+        data = await _read_upload(request)
+        opts = LiveFrameOptions(
+            mode=mode,
+            gate=gate,
+            fill=fill,
+            dilation_px=dilation_px,
+            pixel_threshold=pixel_threshold,
+            run_yolo=run_yolo,
+        )
+
+        return await live_queue.submit(lambda: live.analyze_frame(data, opts))
+
+    @app.post("/api/defense/live/unload")
+    async def defense_live_unload() -> dict[str, bool]:
+        return {"unloaded": await live_queue.unload()}
+
 
 def _add_spa_routes(app: FastAPI, dist: Path) -> None:
     """Serve the built frontend, answering unknown client-side routes with its index page."""
@@ -221,6 +262,7 @@ def create_app(
     web: WebSettings | None = None,
     forge: ForgeSettings | None = None,
     backend: TesterBackend | None = None,
+    live_engine: LiveDefenseEngine | None = None,
 ) -> FastAPI:
     web = web or WebSettings()
     forge = forge or ForgeSettings()
@@ -234,24 +276,33 @@ def create_app(
         backend or _default_backend(web, forge),
         web.render_timeout_seconds,
     )
+    live = live_engine or LiveDefenseEngine(forge.runs_dir, forge.weights_dir, forge.device)
     queue = GpuQueue(engine, web.idle_unload_seconds, web.render_timeout_seconds)
+    live_queue = GpuQueue(live, web.idle_unload_seconds, web.render_timeout_seconds)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        unloader = asyncio.create_task(queue.unload_when_idle_forever())
+        unloaders = [
+            asyncio.create_task(queue.unload_when_idle_forever()),
+            asyncio.create_task(live_queue.unload_when_idle_forever()),
+        ]
         try:
             yield
         finally:
-            unloader.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await unloader
+            for task in unloaders:
+                task.cancel()
+            for task in unloaders:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
     app = FastAPI(title="yolo-patch-forge", lifespan=lifespan)
     app.state.gpu_queue = queue
+    app.state.live_queue = live_queue
+    app.state.live_engine = live
     for error_type in _ERROR_STATUS:
         app.add_exception_handler(error_type, _handle_known_error)
 
-    _add_api_routes(app, forge, photoreal, gallery, engine, queue)
+    _add_api_routes(app, forge, photoreal, gallery, engine, queue, live, live_queue)
     _add_spa_routes(app, web.web_dist_dir)
 
     return app

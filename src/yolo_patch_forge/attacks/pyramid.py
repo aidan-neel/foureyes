@@ -20,18 +20,22 @@ PYRAMID_COARSE_SIZES_WITH_8PX = (8, *PYRAMID_COARSE_SIZES)
 _INIT_RANGE = (0.05, 0.95)
 _SPECTRAL_OCTAVES = ((4, 1.0), (8, 0.7), (16, 0.45), (32, 0.25))
 _COLOR_BLOCK_CELLS = 8
-_COARSE_WEIGHT_BY_SIZE = {8: 1.2, 16: 1.0, 32: 0.8, 64: 0.6, 128: 0.45}
+_COARSE_WEIGHT_BY_SIZE = {4: 1.35, 8: 1.2, 16: 1.0, 32: 0.8, 64: 0.6, 128: 0.45}
 _FINE_WEIGHT = 0.3
 _LOGIT_EPS = 1e-4
 _CURRICULUM_RAMP_FRAC = 0.45
 
 
-def patch_coarse_sizes(include_8px: bool) -> tuple[int, ...] | None:
-    """Pyramid octave sizes for a run: the default four, or those plus an 8x8 octave.
+def patch_coarse_sizes(include_8px: bool, include_4px: bool = False) -> tuple[int, ...] | None:
+    """Pyramid octave sizes for a run: the default four, or those plus 8x8 and 4x4 octaves.
 
     The 8x8 octave carries ultra-low-frequency structure that survives downsampling to the
-    16-32 px a poster occupies at far distances. `None` keeps `PatchParameterization`'s default.
+    16-32 px a poster occupies at far distances; 4x4 adds even coarser structure and implies
+    8x8. `None` keeps `PatchParameterization`'s default.
     """
+    if include_4px:
+        return (4, 8, *PYRAMID_COARSE_SIZES)
+
     return PYRAMID_COARSE_SIZES_WITH_8PX if include_8px else None
 
 

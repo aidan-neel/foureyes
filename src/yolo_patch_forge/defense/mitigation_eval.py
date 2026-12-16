@@ -24,6 +24,7 @@ from yolo_patch_forge.defense.mitigate import (
 )
 from yolo_patch_forge.defense.records import DefenseSample, SampleRecord
 from yolo_patch_forge.defense.scoring import Detector, PixelRule, batches
+from yolo_patch_forge.defense.v3_schema import V3SampleRecord
 from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
 
 EVAL_MODELS: tuple[str, ...] = ("yolo11n.pt", "yolov8n.pt", "yolo11m.pt")
@@ -193,17 +194,18 @@ class AttackMetrics(BaseModel):
     effective_fixed: float | None
 
 
-Outcome = Callable[[list[Detection], SampleRecord], bool]
+type AttackRecord = SampleRecord | V3SampleRecord
+Outcome = Callable[[list[Detection], AttackRecord], bool]
 
 
-def _fni_hit(detections: list[Detection], record: SampleRecord) -> bool:
+def _fni_hit(detections: list[Detection], record: AttackRecord) -> bool:
     class_id = record.target_class_id if record.target_class_id is not None else PERSON
     box = record.target_box_xyxy if record.attack_mode == "fni" and record.view_id else None
 
     return object_found(detections, class_id, box)
 
 
-def _fpi_hit(detections: list[Detection], record: SampleRecord) -> bool:
+def _fpi_hit(detections: list[Detection], record: AttackRecord) -> bool:
     if record.target_box_xyxy is None or record.target_class_id is None:
         raise ValueError(f"FPI sample {record.sample_id} needs a target class and patch box")
 
@@ -211,7 +213,7 @@ def _fpi_hit(detections: list[Detection], record: SampleRecord) -> bool:
 
 
 def attack_metrics(
-    records: Sequence[SampleRecord], outcomes: dict[str, SampleOutcome], model: str, fni: bool
+    records: Sequence[AttackRecord], outcomes: dict[str, SampleOutcome], model: str, fni: bool
 ) -> AttackMetrics:
     """FNI recall recovery or FPI hallucination removal for one model.
 
