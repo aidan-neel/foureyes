@@ -9,7 +9,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
 import numpy as np
 import torch
@@ -25,6 +25,7 @@ from yolo_patch_forge.defense.detectors.segnet_v3 import (
     V3InferenceConfig,
     V3SegArch,
     load_v3_checkpoint,
+    pool_peaks,
     save_v3_checkpoint,
 )
 from yolo_patch_forge.defense.train_data import augment
@@ -56,6 +57,8 @@ DEFAULT_SHARES = {
     "clean_coco:0": 0.09,
 }
 
+_LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+
 
 class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     name: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$")
@@ -85,6 +88,11 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     loss: V3LossConfig = V3LossConfig()
     domain_shares: dict[str, NonNegativeFloat] = DEFAULT_SHARES
     hard_neg_replay_frac: float = Field(default=0.20, ge=0, le=0.25)
+    hard_neg_mining: Literal["pixel", "spatial"] = "spatial"
+    hard_neg_max_repeats: PositiveInt = 4
+    grayscale_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    tiny_neg_boost: float = Field(default=1.0, ge=1.0)
+    tiny_pos_boost: float = Field(default=1.0, ge=1.0)
     score_rule: ScoreRule = ScoreRule()
     pixel_threshold: float = Field(default=0.5, gt=0, lt=1)
     init_from: Path | None = None
@@ -107,7 +115,12 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
         return self
 
 
-def sample_weights(records: Sequence[V3SampleRecord], shares: Mapping[str, float]) -> np.ndarray:
+def sample_weights(
+    records: Sequence[V3SampleRecord],
+    shares: Mapping[str, float],
+    tiny_pos_boost: float = 1.0,
+    tiny_neg_boost: float = 1.0,
+) -> np.ndarray:
     if any(r.suite != "train" for r in records):
         raise ValueError("training sampler accepts train records only")
 
@@ -117,6 +130,13 @@ def sample_weights(records: Sequence[V3SampleRecord], shares: Mapping[str, float
     weights = np.array(
         [1.0 / counts.get(k, 1) if r.label else 1.0 for k, r in zip(keys, records, strict=True)]
     )
+    for i, record in enumerate(records):
+        if not 0 < record.visible_pixels < 1024:
+            continue
+        if record.label:
+            weights[i] *= tiny_pos_boost
+        elif record.kind == "benign":
+            weights[i] *= tiny_neg_boost
     totals: dict[str, float] = defaultdict(float)
 
     for group, weight in zip(groups, weights, strict=True):
@@ -131,19 +151,54 @@ def sample_weights(records: Sequence[V3SampleRecord], shares: Mapping[str, float
     return weights / weights.sum()
 
 
+def _cap_negative_repeats(
+    draws: np.ndarray,
+    records: Sequence[V3SampleRecord],
+    weights: np.ndarray,
+    max_repeats: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    counts = np.bincount(draws, minlength=len(records))
+    negative = np.array([not record.label for record in records])
+    excess = np.flatnonzero(negative & (counts > max_repeats))
+    if not excess.size:
+        return draws
+
+    draws = draws.copy()
+    slots: dict[int, list[int]] = defaultdict(list)
+    for slot, index in enumerate(draws.tolist()):
+        slots[index].append(slot)
+
+    for index in excess.tolist():
+        for slot in slots[index][max_repeats:]:
+            available = negative & (counts < max_repeats)
+            if not available.any():
+                return draws
+            probability = weights * available
+            total = probability.sum()
+            if total <= 0:
+                return draws
+            replacement = int(rng.choice(len(records), p=probability / total))
+            draws[slot] = replacement
+            counts[index] -= 1
+            counts[replacement] += 1
+
+    return draws
+
+
 def draw_epoch(
     records: Sequence[V3SampleRecord],
     cfg: V3TrainConfig,
     hardness: Mapping[int, float],
     rng: np.random.Generator,
 ) -> np.ndarray:
-    weights = sample_weights(records, cfg.domain_shares)
+    weights = sample_weights(records, cfg.domain_shares, cfg.tiny_pos_boost, cfg.tiny_neg_boost)
     draws = rng.choice(len(records), size=cfg.samples_per_epoch, p=weights)
     slots = [i for i, index in enumerate(draws) if not records[int(index)].label]
     quota = int(len(slots) * cfg.hard_neg_replay_frac)
 
     if not hardness or not quota:
-        return draws
+        return _cap_negative_repeats(draws, records, weights, cfg.hard_neg_max_repeats, rng)
 
     hardest: dict[str, list[int]] = defaultdict(list)
     for i in sorted(hardness, key=hardness.__getitem__, reverse=True):
@@ -157,7 +212,7 @@ def draw_epoch(
             draws[slot] = hardest[domain][used[domain]]
             used[domain] += 1
 
-    return draws
+    return _cap_negative_repeats(draws, records, weights, cfg.hard_neg_max_repeats, rng)
 
 
 class V3TrainSet(Dataset):
@@ -206,6 +261,11 @@ class V3TrainSet(Dataset):
             positive=bool(record.label) and not full,
             strength=0.0 if pristine else cfg.photometric,
         )
+        if cfg.grayscale_prob > 0:
+            gray_rng = np.random.default_rng([cfg.seed, self.epoch, slot, 1])
+            if gray_rng.random() < cfg.grayscale_prob:
+                luma = image @ _LUMA
+                image = np.ascontiguousarray(np.repeat(luma[:, :, None], 3, axis=2))
 
         return torch.from_numpy(image).permute(2, 0, 1), torch.from_numpy(mask)[None], index
 
@@ -296,7 +356,11 @@ def _train_epoch(
         for name, value in components.items():
             totals[name] += value * len(images)
 
-        peaks = logits.detach().amax((1, 2, 3))
+        detached = logits.detach()
+        if cfg.hard_neg_mining == "spatial":
+            peaks = pool_peaks(detached, (8, 16)).amax(dim=1)
+        else:
+            peaks = detached.amax((1, 2, 3))
         for index, peak in zip(indices.tolist(), peaks.tolist(), strict=True):
             if not dataset.records[index].label:
                 hardness[index] = peak

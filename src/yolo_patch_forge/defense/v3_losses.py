@@ -4,7 +4,7 @@ from typing import Literal
 
 import torch
 import torch.nn.functional as F
-from pydantic import BaseModel, NonNegativeFloat, PositiveFloat, PositiveInt
+from pydantic import BaseModel, Field, NonNegativeFloat, PositiveFloat, PositiveInt
 from torch import Tensor
 
 from yolo_patch_forge.defense.detectors.segnet_v3 import differentiable_image_logit
@@ -20,6 +20,8 @@ class V3LossConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     hard_neg_topk: PositiveInt = 1024
     image_weight: NonNegativeFloat = 0.15
     min_visible_pixels: PositiveInt = 8
+    tiny_image_weight: float = Field(default=1.0, ge=1.0)
+    boundary_weight: float = Field(default=0.0, ge=0.0)
 
 
 def _overlap_loss(probs: Tensor, truth: Tensor, visible: Tensor, cfg: V3LossConfig) -> Tensor:
@@ -50,15 +52,28 @@ def compute_v3_loss(
 ) -> tuple[Tensor, dict[str, float]]:
     with torch.autocast(logits.device.type, enabled=False):
         logits = logits.float()
+        target = masks.float()
         flat = logits.flatten(1)
-        truth = masks.float().flatten(1)
-        visible = (truth.sum(1) >= cfg.min_visible_pixels).float()
-        bce = F.binary_cross_entropy_with_logits(
-            flat, truth, pos_weight=flat.new_tensor(cfg.pos_weight)
+        truth = target.flatten(1)
+        visible_pixels = truth.sum(1)
+        visible = (visible_pixels >= cfg.min_visible_pixels).float()
+        pixel_bce = F.binary_cross_entropy_with_logits(
+            flat, truth, pos_weight=flat.new_tensor(cfg.pos_weight), reduction="none"
         )
+        if cfg.boundary_weight > 0:
+            eroded = -F.max_pool2d(-target, kernel_size=5, stride=1, padding=2)
+            boundary = (target - eroded).clamp(0.0, 1.0).flatten(1)
+            pixel_bce = pixel_bce * (1.0 + cfg.boundary_weight * boundary)
+        bce = pixel_bce.mean()
         seg = _overlap_loss(flat.sigmoid(), truth, visible, cfg)
         hard_neg = _hard_negative(flat, truth, cfg.hard_neg_topk)
-        image = F.binary_cross_entropy_with_logits(differentiable_image_logit(logits), visible)
+        image_logit = differentiable_image_logit(logits)
+        per_image = F.binary_cross_entropy_with_logits(image_logit, visible, reduction="none")
+        tiny_pos = (visible_pixels >= cfg.min_visible_pixels) & (visible_pixels < 1024)
+        image_weights = torch.where(
+            tiny_pos, per_image.new_tensor(cfg.tiny_image_weight), per_image.new_tensor(1.0)
+        )
+        image = (per_image * image_weights).mean()
         total = (
             bce + cfg.dice_weight * seg + cfg.hard_neg_weight * hard_neg + cfg.image_weight * image
         )
