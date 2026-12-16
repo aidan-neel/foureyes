@@ -108,9 +108,16 @@ def _render_heatmap_sheet(
     v3_probs_np = None
     v3_scores_l = None
     if v3_ckpt is not None and v3_ckpt.is_file():
+        payload = torch.load(v3_ckpt, map_location="cpu", weights_only=True)
+        needs_ae = bool(isinstance(payload, dict) and payload.get("use_recon_ae", False))
+        ae_path = Path("runs/defense_v3/recon_ae/best_ae.pt") if needs_ae else None
         v3_engine = V3DetectorEngine(
             V3InferenceConfig(
-                checkpoints=(v3_ckpt,), scales=(1.0,), score_rule=ScoreRule(kind="pool16")
+                checkpoints=(v3_ckpt,),
+                use_recon_ae=needs_ae,
+                recon_ae_checkpoint=ae_path,
+                scales=(1.0,),
+                score_rule=ScoreRule(kind="pool16"),
             ),
             device,
         )
