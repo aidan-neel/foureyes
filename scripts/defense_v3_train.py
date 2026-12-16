@@ -24,7 +24,12 @@ from yolo_patch_forge.defense.detectors.v3_signals import YOLO_WEIGHTS
 from yolo_patch_forge.defense.lineage import sha256_file
 from yolo_patch_forge.defense.v3_metrics import evaluate_v3, format_v3_val_report
 from yolo_patch_forge.defense.v3_photoreal_bridge import read_photoreal_index
-from yolo_patch_forge.defense.v3_schema import V3_CACHE_DIR, load_v3_sample, read_v3_fit_index
+from yolo_patch_forge.defense.v3_schema import (
+    DEFENSE_V3_DIR,
+    V3_CACHE_DIR,
+    load_v3_sample,
+    read_v3_fit_index,
+)
 from yolo_patch_forge.defense.v3_train import V3TrainConfig, train_v3
 
 
@@ -51,6 +56,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--cache-dir", type=Path, default=V3_CACHE_DIR)
 
     train.add_argument("--config", type=Path, help="JSON config, overridden by explicit flags")
+    train.add_argument("--defense-dir", type=Path, default=DEFENSE_V3_DIR)
     train.add_argument("--score-rule", type=_rule)
     train.add_argument("--loss", type=json.loads, help="JSON V3LossConfig object")
     train.add_argument("--domain-shares", type=json.loads, help="JSON group to weight mapping")
@@ -142,7 +148,7 @@ def _train(args: argparse.Namespace) -> None:
             values[field] = value
 
     cfg = V3TrainConfig.model_validate(values)
-    folder = train_v3(cfg, args.cache_dir, args.device)
+    folder = train_v3(cfg, args.cache_dir, args.device, defense_dir=args.defense_dir)
     print(folder)
 
 
