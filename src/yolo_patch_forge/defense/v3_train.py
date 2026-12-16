@@ -442,6 +442,7 @@ def train_v3(
             best = report.J
             save_v3_checkpoint(folder / "best_ema.pt", ema.module, metadata)
 
+        save_v3_checkpoint(folder / "last_ema.pt", ema.module, metadata)
         save_v3_checkpoint(folder / "last.pt", model, {"epoch": epoch})
         entry = {"epoch": epoch, "loss": losses, "val": report.model_dump()}
         with (folder / "history.jsonl").open("a") as history:
