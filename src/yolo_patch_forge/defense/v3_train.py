@@ -7,13 +7,14 @@ import logging
 import math
 import time
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal, Self
 
 import cv2
 import numpy as np
 import torch
+import torch.nn.functional as F
 from pydantic import BaseModel, Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator
 from torch import Tensor, nn
 from torch.optim.swa_utils import AveragedModel
@@ -90,6 +91,9 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     photoreal_real_v5_frac: float = Field(default=0.5, ge=0.0, le=1.0)
     score_rule: ScoreRule = ScoreRule()
     pixel_threshold: float = Field(default=0.5, gt=0, lt=1)
+    distill_teachers: str = ""
+    distill_weight: NonNegativeFloat = 0.0
+    distill_temp: PositiveFloat = 2.0
     init_from: Path | None = None
     extra_train_index: Path | str | None = None
     seed: int = Field(default=7, ge=0)
@@ -196,6 +200,59 @@ def _initial_model(cfg: V3TrainConfig, device: str) -> PatchSegNetV3:
     return target.to(device)
 
 
+def _load_distill_teachers(cfg: V3TrainConfig, device: str) -> list[nn.Module]:
+    if not cfg.distill_teachers or cfg.distill_weight <= 0:
+        return []
+
+    teachers: list[nn.Module] = []
+    for raw in cfg.distill_teachers.split(","):
+        name = raw.strip()
+        if not name:
+            continue
+
+        teacher = load_v3_checkpoint(Path(name), device).to(device)
+        teachers.append(teacher.eval().requires_grad_(False))
+    if not teachers:
+        raise ValueError("distill_teachers must name at least one checkpoint")
+
+    return teachers
+
+
+def teacher_probability(
+    teachers: Sequence[nn.Module],
+    images: Tensor,
+    temp: float,
+    size: Sequence[int],
+) -> Tensor:
+    with torch.inference_mode():
+        probs = []
+        for teacher in teachers:
+            logits = teacher(images).float()
+            if logits.shape[-2:] != tuple(size):
+                logits = F.interpolate(
+                    logits, size=list(size), mode="bilinear", align_corners=False
+                )
+            probs.append((logits / temp).sigmoid())
+
+    return torch.stack(probs).mean(0)
+
+
+def distillation_loss(
+    student_logits: Tensor,
+    teachers: Sequence[nn.Module],
+    images: Tensor,
+    weight: float,
+    temp: float,
+) -> Tensor:
+    if not teachers or weight <= 0:
+        return student_logits.new_zeros(())
+
+    target = teacher_probability(teachers, images, temp, student_logits.shape[-2:])
+    loss = F.binary_cross_entropy_with_logits(student_logits.float() / temp, target)
+
+    return weight * (temp * temp) * loss
+
+
 def _schedule(
     cfg: V3TrainConfig, optimizer: torch.optim.Optimizer
 ) -> torch.optim.lr_scheduler.LambdaLR:
@@ -220,6 +277,7 @@ def _train_epoch(
     dataset: V3TrainSet,
     hardness: dict[int, float],
     device: str,
+    teachers: Sequence[nn.Module] = (),
 ) -> dict[str, float]:
     model.train()
     cfg = dataset.cfg
@@ -232,12 +290,20 @@ def _train_epoch(
     step_size = cfg.micro_batch_size * cfg.grad_accum_steps
 
     for batch, (images, masks, indices) in enumerate(loader):
-        images = images.to(device, memory_format=torch.channels_last, non_blocking=True)
+        memory = torch.channels_last if cuda else torch.contiguous_format
+        images = images.to(device, memory_format=memory, non_blocking=True)
         masks = masks.to(device, non_blocking=True)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=cuda):
             logits = model(images)
 
         loss, components = compute_v3_loss(logits, masks, cfg.loss)
+        if teachers and cfg.distill_weight > 0:
+            distill = distillation_loss(
+                logits, teachers, images, cfg.distill_weight, cfg.distill_temp
+            )
+            loss = loss + distill
+            components["distill"] = float(distill.detach())
+            components["total"] += components["distill"]
         start = (batch // cfg.grad_accum_steps) * step_size
         count = min(step_size, len(dataset) - start)
         (loss * (len(images) / count)).backward()
@@ -291,7 +357,9 @@ def train_v3(
 
     started = time.perf_counter()
     model = _initial_model(cfg, device)
-    nn.utils.convert_conv2d_weight_memory_format(model, torch.channels_last)
+    if cuda:
+        nn.utils.convert_conv2d_weight_memory_format(model, torch.channels_last)
+    teachers = _load_distill_teachers(cfg, device)
     ema = AveragedModel(model, multi_avg_fn=_ema_avg_fn(cfg.ema_decay))
     assert isinstance(ema.module, PatchSegNetV3)
     param_groups = [
@@ -310,7 +378,9 @@ def train_v3(
     best = -math.inf
     for epoch in range(1, cfg.epochs + 1):
         dataset = V3TrainSet(records, cfg, cache_dir, epoch, hardness)
-        losses = _train_epoch(model, ema, optimizer, schedule, dataset, hardness, device)
+        losses = _train_epoch(
+            model, ema, optimizer, schedule, dataset, hardness, device, teachers=teachers
+        )
         report = evaluate_v3(
             engine,
             "val",

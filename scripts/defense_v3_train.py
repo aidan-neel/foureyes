@@ -58,7 +58,13 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--use-highpass", action=argparse.BooleanOptionalAction)
     train.add_argument("--use-forensics", action=argparse.BooleanOptionalAction)
     train.add_argument("--use-yolo-anomaly", action=argparse.BooleanOptionalAction)
+    train.add_argument(
+        "--no-yolo-anomaly", dest="use_yolo_anomaly", action="store_false", default=None
+    )
     train.add_argument("--pretrained-backbone", action=argparse.BooleanOptionalAction)
+    train.add_argument("--distill-teachers", help="comma-separated frozen teacher checkpoints")
+    train.add_argument("--distill-weight", type=float, help="soft logit distillation weight")
+    train.add_argument("--distill-temp", type=float, help="distillation temperature")
     train.add_argument(
         "--extra-train-index", type=str, help="JSONL index path or comma-separated paths"
     )
@@ -74,6 +80,9 @@ def _parser() -> argparse.ArgumentParser:
             "recon_ae_checkpoint",
             "use_forensics",
             "use_yolo_anomaly",
+            "distill_teachers",
+            "distill_weight",
+            "distill_temp",
             "pretrained_backbone",
             "extra_train_index",
         }:

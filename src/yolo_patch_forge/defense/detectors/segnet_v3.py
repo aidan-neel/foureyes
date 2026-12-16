@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Literal, Self, get_args
@@ -30,9 +31,15 @@ from yolo_patch_forge.defense.detectors.v3_signals import (
     pool_peaks,  # noqa: F401
     share_yolo_extractors,
 )
+from yolo_patch_forge.defense.detectors.v4_dinov2 import DinoV2FPN
 
 V3SegArch = Literal[
-    "lraspp_mnv3", "convnext_tiny_fpn", "convnext_small_fpn", "effnetv2_s_fpn", "swinv2_t_fpn"
+    "lraspp_mnv3",
+    "convnext_tiny_fpn",
+    "convnext_small_fpn",
+    "effnetv2_s_fpn",
+    "swinv2_t_fpn",
+    "dinov2_s_fpn",
 ]
 _BUILDERS = {
     "convnext_tiny_fpn": models.convnext_tiny,
@@ -143,6 +150,8 @@ class PatchSegNetV3(nn.Module):
 
         if arch == "lraspp_mnv3":
             self.net = PatchSegNet(arch, pretrained_backbone).net
+        elif arch == "dinov2_s_fpn":
+            self.net = DinoV2FPN(pretrained_backbone)
         else:
             self.net = _FPN(arch, pretrained_backbone)
 
@@ -268,6 +277,9 @@ class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     score_rule: ScoreRule = ScoreRule()
     fusion_mode: Literal["logit", "prob"] = "logit"
     cascade_gray_zone: tuple[float | None, float | None] | None = None
+    input_size: int | None = Field(default=None, ge=32)
+    mps_fp16: bool = True
+    compile_models: bool = False
 
     @model_validator(mode="after")
     def check_weights(self) -> Self:
@@ -328,29 +340,46 @@ class V3DetectorEngine:
                 raise ValueError("supply recon_ae_checkpoint for the reconstruction branch")
 
         self.weights = tuple(w / sum(weights) for w in weights)
+        cuda = self.device.type == "cuda"
+        self.memory_format = torch.channels_last if cuda else torch.contiguous_format
         self.models = []
         for m in models:
-            m = nn.utils.convert_conv2d_weight_memory_format(m.to(self.device), torch.channels_last)
+            m = m.to(self.device)
+            if cuda:
+                m = nn.utils.convert_conv2d_weight_memory_format(m, torch.channels_last)
+            if self.config.compile_models and cuda:
+                m = torch.compile(m, mode="reduce-overhead")
             self.models.append(m.eval())
         share_yolo_extractors(self.models)
 
+    def _autocast(self) -> contextlib.AbstractContextManager:
+        if self.device.type == "cuda":
+            return torch.autocast("cuda", dtype=torch.bfloat16)
+        if self.device.type == "mps" and self.config.mps_fp16:
+            return torch.autocast("mps", dtype=torch.float16)
+
+        return contextlib.nullcontext()
+
     @torch.inference_mode()
     def model_logits(self, model: nn.Module, images: Tensor) -> Tensor:
-        images = images.to(self.device, memory_format=torch.channels_last)
+        images = images.to(self.device, memory_format=self.memory_format)
         h, w = images.shape[-2:]
         total = images.new_zeros((len(images), 1, h, w), dtype=torch.float32)
         flips = (False, True) if self.config.hflip else (False,)
+        target = self.config.input_size
 
         for scale in self.config.scales:
             size = (max(1, round(h * scale)), max(1, round(w * scale)))
             batch = images if size == (h, w) else _resize(images, size)
+            resized = target is not None and batch.shape[-2:] != (target, target)
+            feed = _resize(batch, (target, target)) if resized else batch
 
             for flip in flips:
-                with torch.autocast(
-                    "cuda", dtype=torch.bfloat16, enabled=self.device.type == "cuda"
-                ):
-                    output = model(batch.flip(-1) if flip else batch).float()
+                with self._autocast():
+                    output = model(feed.flip(-1) if flip else feed).float()
 
+                if resized:
+                    output = _resize(output, batch.shape[-2:])
                 if flip:
                     output = output.flip(-1)
 
@@ -366,8 +395,8 @@ class V3DetectorEngine:
     def zoom_logits(
         self, crops: Tensor, model: nn.Module | None = None, *, skip_yolo: bool = False
     ) -> Tensor:
-        crops = crops.contiguous(memory_format=torch.channels_last)
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
+        crops = crops.contiguous(memory_format=self.memory_format)
+        with self._autocast():
             if model is not None:
                 if skip_yolo and isinstance(model, PatchSegNetV3):
                     return model(crops, skip_yolo=True).float()
