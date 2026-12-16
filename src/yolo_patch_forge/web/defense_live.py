@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from yolo_patch_forge.defense.detectors.segnet_v3 import V3InferenceConfig
 from yolo_patch_forge.defense.mitigate import FillMethod
+from yolo_patch_forge.web import catalog
 from yolo_patch_forge.web import defense_live_render as render
 from yolo_patch_forge.web.defense_live_render import LiveDetection, LiveModels, load_live_models
 from yolo_patch_forge.web.gpu import UnavailableError
@@ -35,6 +36,14 @@ class LiveFrameOptions(BaseModel):
     run_yolo: bool = True
 
 
+class LiveDownloadFile(BaseModel):
+    id: str
+    filename: str
+    label: str
+    size_bytes: int
+    url: str
+
+
 class LiveDefenseStatus(BaseModel):
     ready: bool
     frozen_utc: str | None = None
@@ -48,6 +57,7 @@ class LiveDefenseStatus(BaseModel):
     models_loaded: bool = False
     device: str = "cpu"
     error: str | None = None
+    downloads: list[LiveDownloadFile] = Field(default_factory=list)
 
 
 class LiveFrameResponse(BaseModel):
@@ -91,6 +101,7 @@ class LiveDefenseEngine:
         self._thr_at_1: float | None = None
         self._thr_at_5: float | None = None
         self._error: str | None = None
+        self._downloads: dict[str, tuple[Path, str, str]] = {}
         self._read_frozen()
 
     def _resolve(self, raw: Path) -> Path:
@@ -130,6 +141,67 @@ class LiveDefenseEngine:
         self._config = config
         self._thr_at_1, self._thr_at_5 = thr_at_1, thr_at_5
         self._frozen_utc, self._git_head = frozen.get("frozen_utc"), frozen.get("git_head")
+        self._downloads = self._build_downloads(resolved, path)
+
+    def _build_downloads(
+        self, checkpoints: tuple[Path, ...], config_path: Path
+    ) -> dict[str, tuple[Path, str, str]]:
+        entries: dict[str, tuple[Path, str, str]] = {}
+        ordered = sorted(checkpoints, key=lambda p: 0 if "convnext" in str(p).lower() else 1)
+        for idx, ckpt in enumerate(ordered):
+            lower = str(ckpt).lower()
+            if "convnext" in lower and "convnext" not in entries:
+                entries["convnext"] = (
+                    ckpt,
+                    "patchguard_v3_convnext_small.pt",
+                    "ConvNeXt-S (Fast & Cascade #2)",
+                )
+            elif "swinv2" in lower and "swinv2" not in entries:
+                entries["swinv2"] = (
+                    ckpt,
+                    "patchguard_v3_swinv2_t.pt",
+                    "SwinV2-T (Cascade #1)",
+                )
+            else:
+                key = f"ckpt_{idx}"
+                entries[key] = (ckpt, f"{ckpt.parent.name}_{ckpt.name}", ckpt.parent.name)
+
+        entries["yolo11n"] = (
+            self.weights_dir / render.YOLO_WEIGHTS,
+            render.YOLO_WEIGHTS,
+            "YOLO11n (Anomaly Branch)",
+        )
+        entries["config"] = (
+            config_path,
+            "frozen_operating_points.json",
+            "Operating Points JSON",
+        )
+        return entries
+
+    def download_file(self, file_id: str) -> tuple[Path, str]:
+        entry = self._downloads.get(file_id)
+        if entry is None:
+            raise catalog.NotFoundError(f"unknown defense checkpoint '{file_id}'")
+        path, filename, _ = entry
+        if not path.is_file():
+            raise catalog.NotFoundError(f"defense checkpoint '{file_id}' is missing on disk")
+        return path, filename
+
+    def _download_list(self) -> list[LiveDownloadFile]:
+        items: list[LiveDownloadFile] = []
+        for file_id, (path, filename, label) in self._downloads.items():
+            if not path.is_file():
+                continue
+            items.append(
+                LiveDownloadFile(
+                    id=file_id,
+                    filename=filename,
+                    label=label,
+                    size_bytes=path.stat().st_size,
+                    url=f"/api/defense/live/downloads/{file_id}",
+                )
+            )
+        return items
 
     @property
     def loaded(self) -> bool:
@@ -147,6 +219,7 @@ class LiveDefenseEngine:
             models_loaded=loaded,
             device=device,
             error=self._error,
+            downloads=self._download_list(),
         )
 
     def unload(self) -> bool:
