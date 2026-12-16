@@ -32,7 +32,7 @@ from yolo_patch_forge.defense.records import SampleRecord
 
 GATE_FPRS = (0.01, 0.05)
 DILATIONS = (4, 12, 24)
-FILLS = ("gray", "telea", "blur")
+FILLS = ("gray", "svd80", "telea", "blur")
 RESCUE_CONFS = (None, 0.15, 0.1, 0.05)
 CLEAN_CHANGE_WEIGHT = 2.0
 PERSON = 0

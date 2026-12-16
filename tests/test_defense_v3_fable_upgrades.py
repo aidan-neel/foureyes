@@ -364,3 +364,22 @@ def test_train_script_exposes_new_flags() -> None:
     assert eval_args.window_kind == "hann" and eval_args.skip_yolo_on_roi is False
     roi = module._roi_options(eval_args)[0]
     assert roi is not None and roi.window_kind == "hann" and roi.skip_yolo_on_roi is False
+
+
+def test_svd80_fill_reduces_rank_inside_mask_only() -> None:
+    from yolo_patch_forge.defense.mitigate import fill
+
+    rng = np.random.default_rng(11)
+    img = rng.integers(0, 256, size=(64, 64, 3), dtype=np.uint8)
+    mask = np.zeros((64, 64), dtype=bool)
+    mask[12:44, 16:48] = True
+
+    out = fill(img, mask, "svd80")
+    assert out.shape == img.shape and out.dtype == np.uint8
+    assert np.array_equal(out[~mask], img[~mask])
+    assert not np.array_equal(out[mask], img[mask])
+
+    s_before = np.linalg.svd(img[12:44, 16:48, 0].astype(np.float32), compute_uv=False)
+    s_after = np.linalg.svd(out[12:44, 16:48, 0].astype(np.float32), compute_uv=False)
+    keep = max(1, int(round(32 * 0.20)))
+    assert float((s_after[keep:] ** 2).sum()) < 0.02 * float((s_before[keep:] ** 2).sum())

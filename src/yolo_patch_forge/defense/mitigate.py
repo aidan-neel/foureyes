@@ -19,10 +19,11 @@ from yolo_patch_forge.defense.metrics import box_iou
 from yolo_patch_forge.defense.scoring import Detector, PixelRule
 from yolo_patch_forge.models.yolo_adapter import Detection
 
-FillMethod = Literal["gray", "telea", "blur"]
+FillMethod = Literal["gray", "telea", "blur", "svd80"]
 GRAY = 114
 INPAINT_RADIUS = 5
 BLUR_SIGMA = 12.0
+SVD_KEEP_FRAC = 0.20
 RESCUE_CLASS = 0
 RESCUE_MIN_COVER = 0.5
 INSIDE_FRACTION = 0.5
@@ -67,8 +68,28 @@ def dilate(mask: np.ndarray, radius: int) -> np.ndarray:
     return cv2.dilate(mask.astype(np.uint8), kernel).astype(bool)
 
 
+def _svd_reduce_region(
+    image: np.ndarray, mask: np.ndarray, keep_frac: float = SVD_KEEP_FRAC
+) -> np.ndarray:
+    """Replace masked pixels with a 0.8 SVD rank reduction (top 20% singular values)."""
+    rows, cols = np.nonzero(mask)
+    y1, y2 = int(rows.min()), int(rows.max()) + 1
+    x1, x2 = int(cols.min()), int(cols.max()) + 1
+    crop = image[y1:y2, x1:x2].astype(np.float32)
+    rank = max(1, int(round(min(crop.shape[0], crop.shape[1]) * keep_frac)))
+    recon = np.empty_like(crop)
+    for ch in range(crop.shape[2]):
+        u, s, vt = np.linalg.svd(crop[:, :, ch], full_matrices=False)
+        recon[:, :, ch] = (u[:, :rank] * s[:rank]) @ vt[:rank, :]
+
+    filled = image.copy()
+    sub_mask = mask[y1:y2, x1:x2]
+    filled[y1:y2, x1:x2][sub_mask] = np.clip(np.rint(recon), 0, 255).astype(np.uint8)[sub_mask]
+    return filled
+
+
 def fill(image: np.ndarray, mask: np.ndarray, method: FillMethod) -> np.ndarray:
-    """Replace masked pixels of an `(H, W, 3)` uint8 image with gray or Telea inpainting."""
+    """Replace masked pixels of an `(H, W, 3)` uint8 image with gray, SVD80, blur, or Telea."""
     if not mask.any():
         return image.copy()
 
@@ -76,6 +97,9 @@ def fill(image: np.ndarray, mask: np.ndarray, method: FillMethod) -> np.ndarray:
         filled = image.copy()
         filled[mask] = GRAY
         return filled
+
+    if method == "svd80":
+        return _svd_reduce_region(image, mask)
 
     if method == "blur":
         filled = image.copy()
