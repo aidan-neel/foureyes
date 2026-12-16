@@ -337,6 +337,15 @@ def fuse_peaks(peaks: Tensor, rule: ScoreRule) -> Tensor:
     return peaks.amax(1)
 
 
+def _fuse_logits(
+    logits_list: Sequence[Tensor], weights: Sequence[float], fusion_mode: str
+) -> Tensor:
+    if fusion_mode == "prob":
+        logits_list = [x.sigmoid() for x in logits_list]
+    out = sum((x * w for x, w in zip(logits_list, weights, strict=True)), logits_list[0] * 0)
+    return out if fusion_mode == "logit" else torch.logit(out.clamp(1e-6, 1.0 - 1e-6))
+
+
 class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     checkpoints: tuple[Path, ...] = ()
     use_recon_ae: bool = False
@@ -346,9 +355,17 @@ class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     hflip: bool = False
     roi_refine: RoiRefineConfig | None = None
     score_rule: ScoreRule = ScoreRule()
+    fusion_mode: Literal["logit", "prob"] = "logit"
+    cascade_gray_zone: tuple[float, float] | None = None
 
     @model_validator(mode="after")
     def check_weights(self) -> Self:
+        zone = self.cascade_gray_zone
+        if zone is not None:
+            if zone[0] >= zone[1]:
+                raise ValueError("cascade_gray_zone needs lo < hi")
+            if self.checkpoints and len(self.checkpoints) != 2:
+                raise ValueError("cascade_gray_zone requires exactly two checkpoints")
         if self.weights is None:
             return self
 
@@ -373,6 +390,8 @@ class V3DetectorEngine:
     ) -> None:
         self.config = config
         self.device = torch.device(device)
+        self.cascade_total_frames = 0
+        self.cascade_secondary_calls = 0
         if models is None:
             models = [load_v3_checkpoint(path, device) for path in config.checkpoints]
 
@@ -439,19 +458,42 @@ class V3DetectorEngine:
 
             return self.combine_logits(m(crops).float() for m in self.models)
 
+    def reset_cascade_stats(self) -> None:
+        self.cascade_total_frames = 0
+        self.cascade_secondary_calls = 0
+
     @torch.inference_mode()
     def combine_logits(self, maps: Iterable[Tensor]) -> Tensor:
-        pairs = zip(maps, self.weights, strict=True)
-        first, weight = next(pairs)
-        logits = first * weight
+        outputs = list(maps)
+        if len(outputs) == 1:
+            return outputs[0]
 
-        for output, weight in pairs:
-            logits.add_(output, alpha=weight)
+        return _fuse_logits(outputs, self.weights, self.config.fusion_mode)
 
-        return logits
+    @torch.inference_mode()
+    def _predict_logits(self, images: Tensor) -> Tensor:
+        zone = self.config.cascade_gray_zone
+        if zone is None or len(self.models) != 2:
+            outputs = [self.model_logits(m, images) for m in self.models]
+            return outputs[0] if len(outputs) == 1 else self.combine_logits(outputs)
+
+        logits0 = self.model_logits(self.models[0], images)
+        scores0 = score_logits(logits0, self.config.score_rule)
+        lo, hi = zone
+        mask = (scores0 >= lo) & (scores0 < hi)
+        self.cascade_total_frames += int(images.shape[0])
+        self.cascade_secondary_calls += int(mask.sum().item())
+        if not mask.any():
+            return logits0
+
+        logits1 = self.model_logits(self.models[1], images[mask.to(images.device)])
+        out = logits0.clone()
+        out[mask] = self.combine_logits((logits0[mask], logits1))
+
+        return out
 
     @torch.inference_mode()
     def __call__(self, images: Tensor) -> tuple[Tensor, Tensor, Tensor]:
-        logits = self.combine_logits(self.model_logits(m, images) for m in self.models)
+        logits = self._predict_logits(images)
 
         return logits.sigmoid(), logits, score_logits(logits, self.config.score_rule)

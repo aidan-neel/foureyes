@@ -17,6 +17,7 @@ from torch.utils.data import DataLoader, Dataset
 from yolo_patch_forge.defense.detectors.segnet_v3 import (
     ScoreRule,
     V3DetectorEngine,
+    _fuse_logits,
     fuse_peaks,
     pool_peaks,
     score_logits,
@@ -73,6 +74,7 @@ class V3ValReport(BaseModel):
     J: float
     score_rule: ScoreRule | None = None
     pixel_threshold: float = 0.5
+    flagged_pixel_threshold: float | None = None
 
 
 def _thresholds(negatives: dict[str, list[float]]) -> tuple[float, float]:
@@ -139,6 +141,7 @@ def v3_val_report(
     records: Sequence[V3SampleRecord],
     results: Sequence[V3SampleResult],
     pixel_threshold: float = 0.5,
+    flagged_pixel_threshold: float | None = None,
 ) -> V3ValReport:
     by_id = {s.sample_id: s for s in results}
     ids = {r.sample_id for r in records}
@@ -214,6 +217,7 @@ def v3_val_report(
         P=penalty,
         J=float(selection),
         pixel_threshold=pixel_threshold,
+        flagged_pixel_threshold=flagged_pixel_threshold,
     )
 
 
@@ -281,6 +285,42 @@ def _cached_logits(
     return logits
 
 
+def _cached_ensemble(engine: V3DetectorEngine, images: Tensor, folders: list[Path]) -> Tensor:
+    rule = engine.config.score_rule
+    zone = engine.config.cascade_gray_zone
+
+    def load(index: int, batch: Tensor) -> Tensor:
+        path = None
+        if folders:
+            digest = hashlib.sha256(str(batch.shape).encode())
+            digest.update(batch.contiguous().numpy())
+            path = folders[index] / f"{digest.hexdigest()}.pt"
+
+        return _cached_logits(engine, index, batch, path)
+
+    if zone is None or len(engine.models) != 2:
+        outputs = [load(i, images) for i in range(len(engine.models))]
+        if len(outputs) == 1:
+            return outputs[0]
+
+        return _fuse_logits(outputs, engine.weights, engine.config.fusion_mode)
+
+    logits0 = load(0, images)
+    scores0 = score_logits(logits0, rule)
+    lo, hi = zone
+    mask = (scores0 >= lo) & (scores0 < hi)
+    engine.cascade_total_frames += int(images.shape[0])
+    engine.cascade_secondary_calls += int(mask.sum().item())
+    if not mask.any():
+        return logits0
+
+    logits1 = load(1, images[mask.to(images.device)])
+    out = logits0.clone()
+    out[mask] = _fuse_logits((logits0[mask], logits1), engine.weights, engine.config.fusion_mode)
+
+    return out
+
+
 def _cache_dirs(engine: V3DetectorEngine, cache: Path | None, suite: ValSuite) -> list[Path]:
     if cache is None:
         return []
@@ -323,9 +363,17 @@ def evaluate_v3(
     pixel_threshold: float = 0.5,
     logits_cache: Path | None = None,
     num_workers: int = 0,
+    flagged_pixel_threshold: float | None = None,
 ) -> V3ValReport:
     return evaluate_v3_grid(
-        engine, (pixel_threshold,), suite, cache_dir, batch_size, logits_cache, num_workers
+        engine,
+        (pixel_threshold,),
+        suite,
+        cache_dir,
+        batch_size,
+        logits_cache,
+        num_workers,
+        flagged_pixel_threshold,
     )[0]
 
 
@@ -350,7 +398,11 @@ def evaluate_v3_grid(
     batch_size: int = 2,
     logits_cache: Path | None = None,
     num_workers: int = 0,
+    flagged_pixel_threshold: float | None = None,
 ) -> list[V3ValReport]:
+    if flagged_pixel_threshold is not None and not 0 < flagged_pixel_threshold < 1:
+        raise ValueError("choose a flagged pixel threshold between 0 and 1")
+
     data = _ValData(suite, cache_dir)
     loader = DataLoader(data, batch_size=batch_size, num_workers=num_workers)
     folders = _cache_dirs(engine, logits_cache, suite)
@@ -364,21 +416,12 @@ def evaluate_v3_grid(
     features = []
 
     for images, masks in loader:
-        paths = []
-        if folders:
-            digest = hashlib.sha256(str(images.shape).encode())
-            digest.update(images.contiguous().numpy())
-            key = digest.hexdigest()
-            paths = [folder / f"{key}.pt" for folder in folders]
-
-        logits = engine.combine_logits(
-            _cached_logits(engine, i, images, paths[i] if paths else None)
-            for i in range(len(engine.models))
+        logits = _cached_ensemble(engine, images, folders)
+        features.append(
+            pool_peaks(logits, rule.pool_sizes).cpu() if fit else score_logits(logits, rule).cpu()
         )
-        if fit:
-            features.append(pool_peaks(logits, rule.pool_sizes).cpu())
-        else:
-            features.append(score_logits(logits, rule).cpu())
+        if flagged_pixel_threshold is not None:
+            continue
 
         probabilities = logits.sigmoid().cpu().numpy()[:, 0]
         for threshold, results in grid.items():
@@ -393,13 +436,34 @@ def evaluate_v3_grid(
     if fit:
         rule = _calibrate(scores, data.records, rule)
         scores = fuse_peaks(scores, rule)
+    score_list = scores.tolist()
+
+    if flagged_pixel_threshold is not None:
+        negatives: dict[str, list[float]] = defaultdict(list)
+        for record, score in zip(data.records, score_list, strict=True):
+            if not record.label:
+                negatives[record.domain].append(score)
+
+        flagged_cut = _thresholds(negatives)[1]
+        cursor = 0
+        for images, masks in loader:
+            logits = _cached_ensemble(engine, images, folders)
+            probabilities = logits.sigmoid().cpu().numpy()[:, 0]
+            for prob, truth in zip(probabilities, masks.numpy(), strict=True):
+                cutoff = flagged_pixel_threshold if score_list[cursor] >= flagged_cut else None
+                for threshold, results in grid.items():
+                    pred = prob >= (threshold if cutoff is None else cutoff)
+                    results.append(sample_result(data.records[cursor], pred, truth, 0))
+                cursor += 1
 
     reports = []
     for threshold, results in grid.items():
-        for result, score in zip(results, scores.tolist(), strict=True):
+        for result, score in zip(results, score_list, strict=True):
             result.score = score
 
-        report = v3_val_report(data.records, results, threshold)
+        report = v3_val_report(
+            data.records, results, threshold, flagged_pixel_threshold=flagged_pixel_threshold
+        )
         report.score_rule = rule
         reports.append(report)
 

@@ -67,6 +67,10 @@ class FrozenV3(BaseModel, allow_inf_nan=False):
     def threshold(self) -> float:
         return self.val.thr_at_1 if self.mitigation.gate_fpr == 0.01 else self.val.thr_at_5
 
+    @property
+    def flagged_pixel_threshold(self) -> float | None:
+        return self.val.flagged_pixel_threshold
+
 
 class ScoredFrame(BaseModel):
     record: V3SampleRecord
@@ -147,6 +151,7 @@ def freeze_v3(
     root: Path = Path("."),
     weights_dir: Path = Path("weights"),
     audit: Callable[[Path], list] = _audit,
+    flagged_pixel_threshold: float | None = None,
 ) -> FrozenV3:
     with _exclusive(defense_dir):
         head = _clean_head(root)
@@ -165,7 +170,13 @@ def freeze_v3(
 
         hashes = {str(p): sha256_file(p) for p in paths}
         engine = V3DetectorEngine(config.model_copy(deep=True), device)
-        grid = evaluate_v3_grid(engine, SEGNET_PIXEL_GRID, cache_dir=cache_dir, batch_size=1)
+        grid = evaluate_v3_grid(
+            engine,
+            SEGNET_PIXEL_GRID,
+            cache_dir=cache_dir,
+            batch_size=1,
+            flagged_pixel_threshold=flagged_pixel_threshold,
+        )
         val = max(grid, key=lambda report: report.J)
         assert val.score_rule is not None
         engine.config.score_rule = val.score_rule
@@ -294,7 +305,13 @@ def suite_metrics(
 
 @torch.inference_mode()
 def _score(
-    engine: V3DetectorEngine, records: list[V3SampleRecord], cache: Path, folder: Path, pixel: float
+    engine: V3DetectorEngine,
+    records: list[V3SampleRecord],
+    cache: Path,
+    folder: Path,
+    pixel: float,
+    flagged: float | None = None,
+    thr_at_5: float = 0.0,
 ) -> tuple[list[ScoredFrame], float]:
     frames = []
     elapsed = 0.0
@@ -313,7 +330,8 @@ def _score(
         score = scores.item()
         elapsed += time.perf_counter() - start
         truth = sample.mask & bool(record.label)
-        mask = probability >= pixel
+        cutoff = flagged if flagged is not None and score >= thr_at_5 else pixel
+        mask = probability >= cutoff
         frame = ScoredFrame(
             record=record,
             result=sample_result(record, mask, truth, score),
@@ -360,7 +378,15 @@ def evaluate_v3_suite(
             reference = read_report(defense_dir, "coco_reserved").frames
 
         engine = V3DetectorEngine(frozen.inference, device)
-        frames, ms = _score(engine, records, cache_dir, defense_dir, frozen.val.pixel_threshold)
+        frames, ms = _score(
+            engine,
+            records,
+            cache_dir,
+            defense_dir,
+            frozen.val.pixel_threshold,
+            frozen.val.flagged_pixel_threshold,
+            frozen.val.thr_at_5,
+        )
         negatives = reference or [
             f for f in frames if not f.record.label and not f.record.is_unseen_benign
         ]

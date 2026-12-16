@@ -83,6 +83,9 @@ def _parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--batch-size", type=int, default=2)
     evaluate.add_argument("--num-workers", type=int, default=4)
     evaluate.add_argument("--pixel-threshold", type=float, default=0.5)
+    evaluate.add_argument("--fusion-mode", choices=["logit", "prob"], default="logit")
+    evaluate.add_argument("--cascade-gray-zone", type=float, nargs=2, metavar=("LO", "HI"))
+    evaluate.add_argument("--flagged-pixel-threshold", type=float)
     evaluate.add_argument(
         "--logits-cache", type=Path, help="read/write per-model validation logits"
     )
@@ -173,6 +176,7 @@ def _benchmark(engine: V3DetectorEngine, args: argparse.Namespace) -> dict[str, 
         torch.cuda.synchronize(engine.device)
         torch.cuda.reset_peak_memory_stats(engine.device)
 
+    engine.reset_cascade_stats()
     start = time.perf_counter()
     for frame in frames:
         engine(frame)
@@ -182,6 +186,9 @@ def _benchmark(engine: V3DetectorEngine, args: argparse.Namespace) -> dict[str, 
 
     seconds = time.perf_counter() - start
     result = {"ms_per_image": seconds * 1000 / len(frames), "fps": len(frames) / seconds}
+    if engine.config.cascade_gray_zone is not None:
+        result["cascade_secondary_calls"] = engine.cascade_secondary_calls
+        result["cascade_total_frames"] = engine.cascade_total_frames
     if cuda:
         result["peak_vram_mib"] = torch.cuda.max_memory_allocated(engine.device) / 2**20
 
@@ -191,6 +198,8 @@ def _benchmark(engine: V3DetectorEngine, args: argparse.Namespace) -> dict[str, 
 def _evaluate(args: argparse.Namespace) -> None:
     if not 0 < args.pixel_threshold < 1:
         raise ValueError("choose a pixel threshold between 0 and 1")
+    if args.flagged_pixel_threshold is not None and not 0 < args.flagged_pixel_threshold < 1:
+        raise ValueError("choose a flagged pixel threshold between 0 and 1")
 
     flips = [False, True] if args.sweep_hflip else [args.hflip]
     settings = product(
@@ -212,6 +221,7 @@ def _evaluate(args: argparse.Namespace) -> None:
         "batch_size": args.batch_size,
         "pixel_threshold": args.pixel_threshold,
         "num_workers": args.num_workers,
+        "flagged_pixel_threshold": args.flagged_pixel_threshold,
     }
     models = None
 
@@ -225,6 +235,10 @@ def _evaluate(args: argparse.Namespace) -> None:
             weights=weights,
             score_rule=rule,
             roi_refine=roi,
+            fusion_mode=args.fusion_mode,
+            cascade_gray_zone=(
+                tuple(args.cascade_gray_zone) if args.cascade_gray_zone is not None else None
+            ),
         )
         engine = V3DetectorEngine(config, args.device, models=models)
         models = engine.models

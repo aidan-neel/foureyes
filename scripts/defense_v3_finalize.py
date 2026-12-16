@@ -27,6 +27,9 @@ def _parser() -> argparse.ArgumentParser:
         "--checkpoints", type=Path, nargs="+", help="use default inference settings"
     )
     freeze.add_argument("--recon-ae-checkpoint", type=Path)
+    freeze.add_argument("--fusion-mode", choices=["logit", "prob"])
+    freeze.add_argument("--cascade-gray-zone", type=float, nargs=2, metavar=("LO", "HI"))
+    freeze.add_argument("--flagged-pixel-threshold", type=float)
     freeze.add_argument("--weights-dir", type=Path, default=Path("weights"))
     evaluate = commands.add_parser("eval", help="score once and retain maps for later diagnostics")
     evaluate.add_argument("--suite", choices=(*EVAL_SUITES, "all"), default="all")
@@ -52,16 +55,34 @@ def _run(args: argparse.Namespace) -> None:
 
     cache = args.cache_dir or folder / "cache"
     if args.command == "freeze":
-        config = (
-            V3InferenceConfig.model_validate_json(args.config.read_bytes())
-            if args.config
-            else V3InferenceConfig(checkpoints=tuple(args.checkpoints))
-        )
+        if args.config:
+            loaded = V3InferenceConfig.model_validate_json(args.config.read_bytes())
+            updates = {}
+            if args.fusion_mode is not None:
+                updates["fusion_mode"] = args.fusion_mode
+            if args.cascade_gray_zone is not None:
+                updates["cascade_gray_zone"] = tuple(args.cascade_gray_zone)
+            config = V3InferenceConfig.model_validate({**loaded.model_dump(), **updates})
+        else:
+            config = V3InferenceConfig(
+                checkpoints=tuple(args.checkpoints),
+                fusion_mode=args.fusion_mode or "logit",
+                cascade_gray_zone=(
+                    tuple(args.cascade_gray_zone) if args.cascade_gray_zone is not None else None
+                ),
+            )
         if args.recon_ae_checkpoint:
             config.recon_ae_checkpoint = args.recon_ae_checkpoint
             config.use_recon_ae = True
 
-        frozen = freeze_v3(config, cache, folder, args.device, weights_dir=args.weights_dir)
+        frozen = freeze_v3(
+            config,
+            cache,
+            folder,
+            args.device,
+            weights_dir=args.weights_dir,
+            flagged_pixel_threshold=args.flagged_pixel_threshold,
+        )
         print(frozen.model_dump_json(indent=2))
         return
 

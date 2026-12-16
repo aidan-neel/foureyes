@@ -1,15 +1,26 @@
 """CPU checks for the v3 Round 4-6 loss and training upgrades."""
 
 import math
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
 import pytest
 import torch
+from PIL import Image
+from torch import Tensor, nn
 
+from yolo_patch_forge.defense import v3_eval as ev
 from yolo_patch_forge.defense import v3_train
+from yolo_patch_forge.defense.detectors.segnet_v3 import (
+    ScoreRule,
+    V3DetectorEngine,
+    V3InferenceConfig,
+    score_logits,
+)
 from yolo_patch_forge.defense.v3_losses import V3LossConfig, compute_v3_loss
-from yolo_patch_forge.defense.v3_schema import V3LoadedSample, V3SampleRecord
+from yolo_patch_forge.defense.v3_metrics import evaluate_v3
+from yolo_patch_forge.defense.v3_schema import V3LoadedSample, V3SampleRecord, write_v3_index
 from yolo_patch_forge.defense.v3_train import (
     V3TrainConfig,
     V3TrainSet,
@@ -183,3 +194,141 @@ def test_upgrade_config_defaults_and_bounds() -> None:
     for field, value in (("tiny_image_weight", 0.5), ("boundary_weight", -0.1)):
         with pytest.raises(ValueError, match=field):
             V3LossConfig.model_validate({field: value})
+
+
+class _CountingChannel(nn.Module):
+    def __init__(self, channel: int) -> None:
+        super().__init__()
+        self.channel = channel
+        self.calls = 0
+        self.batch_sizes: list[int] = []
+
+    def forward(self, images: Tensor) -> Tensor:
+        self.calls += 1
+        self.batch_sizes.append(len(images))
+        return images[:, self.channel : self.channel + 1]
+
+
+class _LevelModel(nn.Module):
+    def forward(self, images: Tensor) -> Tensor:
+        values = images[:, :1]
+        logits = torch.full_like(values, -10.0)
+        logits[values > 0.3] = -1.3862944
+        logits[values > 0.8] = 5.0
+        return logits
+
+
+def test_probability_fusion_matches_sigmoid_average_and_differs_from_logit() -> None:
+    images = torch.rand(2, 3, 16, 16)
+    logit_cfg = V3InferenceConfig(weights=(1, 3))
+    prob_cfg = V3InferenceConfig(weights=(1, 3), fusion_mode="prob")
+    logit_logits = V3DetectorEngine(
+        logit_cfg, "cpu", models=[_CountingChannel(0), _CountingChannel(1)]
+    )(images)[1]
+    prob_logits = V3DetectorEngine(
+        prob_cfg, "cpu", models=[_CountingChannel(0), _CountingChannel(1)]
+    )(images)[1]
+    l0, l1 = images[:, :1], images[:, 1:2]
+    expected_logit = 0.25 * l0 + 0.75 * l1
+    p = 0.25 * l0.sigmoid() + 0.75 * l1.sigmoid()
+    expected_prob = torch.logit(p.clamp(1e-6, 1.0 - 1e-6))
+    torch.testing.assert_close(logit_logits, expected_logit)
+    torch.testing.assert_close(prob_logits, expected_prob)
+    assert not torch.allclose(prob_logits, logit_logits)
+
+
+def test_cascade_gray_zone_skips_secondary_outside_zone_and_tracks_calls() -> None:
+    images = torch.zeros(4, 3, 32, 32)
+    images[:, 0] = torch.tensor([-2.0, 1.0, 2.0, 5.0]).view(-1, 1, 1)
+    images[:, 1] = 10.0
+    first, second = _CountingChannel(0), _CountingChannel(1)
+    cfg = V3InferenceConfig(
+        weights=(1, 1),
+        cascade_gray_zone=(0.0, 4.0),
+        score_rule=ScoreRule(kind="topk", topk=1),
+    )
+    engine = V3DetectorEngine(cfg, "cpu", models=[first, second])
+    probs, logits, scores = engine(images)
+    assert engine.cascade_total_frames == 4
+    assert engine.cascade_secondary_calls == 2
+    assert second.calls == 1 and second.batch_sizes == [2]
+    l0, l1 = images[:, :1], images[:, 1:2]
+    expected = l0.clone()
+    expected[1:3] = 0.5 * (l0[1:3] + l1[1:3])
+    torch.testing.assert_close(logits, expected)
+    torch.testing.assert_close(probs, expected.sigmoid())
+    torch.testing.assert_close(scores, score_logits(expected, cfg.score_rule))
+
+    engine.reset_cascade_stats()
+    assert engine.cascade_total_frames == engine.cascade_secondary_calls == 0
+    outside = images[[0, 3]]
+    decoded = engine(outside)[1]
+    assert engine.cascade_total_frames == 2
+    assert engine.cascade_secondary_calls == 0
+    assert second.calls == 1
+    torch.testing.assert_close(decoded, outside[:, :1])
+
+
+def test_cascade_and_fusion_config_validation() -> None:
+    assert V3InferenceConfig().fusion_mode == "logit"
+    with pytest.raises(ValueError, match="lo < hi"):
+        V3InferenceConfig(cascade_gray_zone=(2.0, 1.0))
+    with pytest.raises(ValueError, match="two checkpoints"):
+        V3InferenceConfig(checkpoints=(Path("one.pt"),), cascade_gray_zone=(0.0, 1.0))
+
+
+def _write_flag_suite(folder: Path) -> None:
+    folder.mkdir(parents=True)
+    truth = np.zeros((32, 32), dtype=np.uint8)
+    truth[4:28, 4:28] = 255
+    Image.fromarray(truth).save(folder / "m.png")
+    positive = np.zeros((32, 32, 3), dtype=np.uint8)
+    positive[4:28, 4:28] = 128
+    positive[5:7, 5:7] = 255
+    Image.fromarray(positive).save(folder / "pos.png")
+    Image.fromarray(np.full((32, 32, 3), 128, dtype=np.uint8)).save(folder / "neg.png")
+    records = [
+        _record("neg", 0, suite="val", domain="v1_render", kind="benign", image_path="neg.png"),
+        _record("pos", 1, suite="val", domain="v1_render", kind="patch", image_path="pos.png"),
+    ]
+    write_v3_index(records, folder)
+
+
+def test_conditional_flagged_threshold_lifts_flagged_iou_without_negative_leak(
+    tmp_path: Path,
+) -> None:
+    _write_flag_suite(tmp_path / "val")
+    engine = V3DetectorEngine(V3InferenceConfig(), "cpu", models=[_LevelModel()])
+    base = evaluate_v3(engine, cache_dir=tmp_path, batch_size=2, pixel_threshold=0.5)
+    flagged = evaluate_v3(
+        engine,
+        cache_dir=tmp_path,
+        batch_size=2,
+        pixel_threshold=0.5,
+        flagged_pixel_threshold=0.10,
+    )
+    assert base.flagged_pixel_threshold is None
+    assert flagged.flagged_pixel_threshold == 0.10
+    assert (
+        flagged.lineage_balanced["v1_render"].mean_iou > base.lineage_balanced["v1_render"].mean_iou
+    )
+    assert flagged.lineage_balanced["v1_render"].mean_iou == pytest.approx(1.0)
+    assert flagged.mean_neg_pred_pixels == 0 and flagged.C == 1.0
+    low = evaluate_v3(engine, cache_dir=tmp_path, batch_size=2, pixel_threshold=0.10)
+    assert low.mean_neg_pred_pixels > 0
+
+
+def test_frozen_eval_applies_conditional_flag_to_stored_masks(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    suite = "test_id"
+    _write_flag_suite(cache / suite)
+    records = [
+        _record("neg", 0, suite=suite, domain="v1_render", kind="benign", image_path="neg.png"),
+        _record("pos", 1, suite=suite, domain="v1_render", kind="patch", image_path="pos.png"),
+    ]
+    engine = V3DetectorEngine(V3InferenceConfig(), "cpu", models=[_LevelModel()])
+    frames, _ = ev._score(engine, records, cache, tmp_path, 0.5, flagged=0.10, thr_at_5=-1.35)
+    positive = next(f for f in frames if f.record.label)
+    negative = next(f for f in frames if not f.record.label)
+    assert positive.result.iou == pytest.approx(1.0)
+    assert negative.result.pred_pixels == 0
