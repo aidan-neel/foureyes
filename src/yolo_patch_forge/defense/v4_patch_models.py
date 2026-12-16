@@ -167,13 +167,14 @@ def _detresp(model, name, images, boxes, target, target2, objective, size):
         y2 = torch.minimum(raw_boxes[..., 3], pb[:, 3:4])
         overlap = (x2 - x1).clamp_min(0.0) * (y2 - y1).clamp_min(0.0)
         mask = (overlap > 1e-4).float()
+        logits = torch.logit(probs.float().clamp(1e-6, 1.0 - 1e-6))
         t1, t2 = target[1], target2[1] if target2 else None
         if objective == "fpi":
-            scores = probs[..., t1]
+            scores = logits[..., t1]
         elif objective == "multi":
-            scores = 0.5 * (probs[..., t1] + probs[..., t2])
+            scores = 0.5 * (logits[..., t1] + logits[..., t2])
         else:
-            scores = probs.max(dim=-1).values
+            scores = logits.max(dim=-1).values
         return _response(scores, mask)
 
     dev = images.device
