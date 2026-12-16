@@ -231,3 +231,78 @@ def build_val_confirm_physical(
         split_total(n_neg),
         patches_dir,
     )
+
+
+HARD_PHYS_TRAIN_CELLS = ("backlight_dark", "smooth_blur", "webcam_combo")
+
+
+def build_v4_train_hard_phys(
+    root: Path,
+    cache_dir: Path = V4_CACHE_DIR,
+    manifest_path: Path | None = None,
+    coco_dir: Path = COCO,
+    *,
+    per_cell_pos: int = 350,
+    per_cell_neg: int = 350,
+    patches_dir: Path | None = None,
+) -> int:
+    """Build hard physical train slice (backlight, smooth+blur, webcam combo) on train split."""
+    root = Path(root).resolve()
+    cache_dir = _cache_path(root, cache_dir)
+    manifest = manifest_path or root / V3_MANIFEST
+    ctx = BuildCtx(root, cache_dir, manifest, coco_dir, patches_dir)
+    bg_ids = ctx.bg_ids("train")
+    pool = ctx.bg_pool("train", bg_ids)
+    patches = [p for p in ctx.patches["train"] if p["detector"] in SEEN_DETECTORS]
+    if not patches and per_cell_pos > 0:
+        raise ValueError("v4_train_hard_phys requires train v4 patches")
+    rows = []
+    for cell in HARD_PHYS_TRAIN_CELLS:
+        cell_pool = _cell_patches(cell, patches)
+        families = _cell_families(cell)
+        for i in range(max(per_cell_pos, per_cell_neg)):
+            if i < per_cell_pos:
+                patch = cell_pool[i % len(cell_pool)]
+                tag = f"v4_train:hard_{cell}"
+                fields = {
+                    "label": 1,
+                    "kind": "patch",
+                    "patch_key": patch["patch_key"],
+                    "lineage_id": patch["lineage_id"],
+                    "attack_mode": "fni" if patch["objective"] == "fni" else "fpi",
+                    "target_class_id": patch["target_class_id"],
+                    "view_id": tag,
+                }
+                rows.append(
+                    render_sample(
+                        ctx,
+                        bg_ids,
+                        "v4_train_hard_phys",
+                        cell,
+                        i,
+                        "pos",
+                        ctx.patch_texture(patch),
+                        fields,
+                        tag,
+                    )
+                )
+            if i < per_cell_neg:
+                family = families[i % len(families)]
+                tex_rng = np.random.default_rng(
+                    seed_for("v4-tex", "v4_train_hard_phys", cell, "benign", family, str(i))
+                )
+                texture = sample_v4_benign_texture(tex_rng, pool, family)
+                tag = f"v4_train:hard_{cell}_benign_{family}"
+                fields = {
+                    "label": 0,
+                    "kind": "benign",
+                    "texture_id": f"v4_train_hard_phys:{family}:{cell}:{i}",
+                    "view_id": tag,
+                    "is_unseen_benign": False,
+                }
+                rows.append(
+                    render_sample(
+                        ctx, bg_ids, "v4_train_hard_phys", cell, i, "ben", texture, fields, tag
+                    )
+                )
+    return write_suite(cache_dir / "v4_train_hard_phys", "train", rows)

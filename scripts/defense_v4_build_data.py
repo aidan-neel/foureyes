@@ -18,11 +18,12 @@ from yolo_patch_forge.defense.v4_build import COCO, V3_MANIFEST, V4_CACHE_DIR
 from yolo_patch_forge.defense.v4_stress_eval import eval_physical_stress
 from yolo_patch_forge.defense.v4_suites import (
     build_v4_train,
+    build_v4_train_hard_phys,
     build_val_confirm_physical,
     build_val_physical_stress,
 )
 
-SUITES = ("v4_train", "val_physical_stress", "val_confirm_physical")
+SUITES = ("v4_train", "v4_train_hard_phys", "val_physical_stress", "val_confirm_physical")
 COMMANDS = ("build", "audit", "eval-stress")
 
 
@@ -92,6 +93,14 @@ def _build(args: argparse.Namespace) -> int:
             args.coco_dir,
             n_pos=args.train_pos,
             n_neg=args.train_neg,
+            patches_dir=patches_dir,
+        )
+    if "v4_train_hard_phys" in selected:
+        counts["v4_train_hard_phys"] = build_v4_train_hard_phys(
+            root,
+            cache_dir,
+            manifest,
+            args.coco_dir,
             patches_dir=patches_dir,
         )
     if "val_physical_stress" in selected:
