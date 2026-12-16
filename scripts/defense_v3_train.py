@@ -101,7 +101,14 @@ def _parser() -> argparse.ArgumentParser:
     roi.add_argument("--roi-refine", action="store_true", help="zoom into coarse proposals")
     roi.add_argument("--sweep-roi", action="store_true", help="compare coarse and refined maps")
     for field in RoiRefineConfig.model_fields:
-        evaluate.add_argument("--roi-" + field.removeprefix("roi_").replace("_", "-"), dest=field)
+        if field == "skip_yolo_on_roi":
+            evaluate.add_argument(
+                "--no-skip-yolo-on-roi", dest=field, action="store_false", default=None
+            )
+        else:
+            evaluate.add_argument(
+                "--roi-" + field.removeprefix("roi_").replace("_", "-"), dest=field
+            )
 
     evaluate.add_argument(
         "--benchmark", action="store_true", help="time 30 uncached single frames after 10 warmups"

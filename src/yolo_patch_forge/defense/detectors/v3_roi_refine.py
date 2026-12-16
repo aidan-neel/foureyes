@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import cv2
 import numpy as np
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from yolo_patch_forge.defense.detectors.segnet_v3 import V3DetectorEngine
 
 _STRIDE = 4
+_TAPER = 0.15
 
 
 class RoiRefineConfig(BaseModel, extra="forbid", allow_inf_nan=False):
@@ -24,6 +25,8 @@ class RoiRefineConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     crop_size: int = Field(default=160, ge=4)
     roi_input_size: int = Field(default=320, ge=32, le=2048)
     blend_alpha: float = Field(default=0.65, ge=0, le=1)
+    window_kind: Literal["flat_top", "hann"] = "flat_top"
+    skip_yolo_on_roi: bool = True
 
 
 @dataclass(frozen=True)
@@ -74,6 +77,17 @@ def _proposals(pooled: np.ndarray, height: int, width: int, cfg: RoiRefineConfig
     return windows
 
 
+def _window(size: int, kind: str, device: torch.device) -> Tensor:
+    if kind == "hann":
+        axis = torch.hann_window(size, periodic=False, device=device)
+    else:
+        position = torch.linspace(0.0, 1.0, size, device=device)
+        ramp = torch.clamp(torch.minimum(position, 1.0 - position) / _TAPER, 0.0, 1.0)
+        axis = torch.sin(0.5 * torch.pi * ramp).square()
+
+    return torch.outer(axis, axis)
+
+
 def _square(x: Tensor, size: int) -> Tensor:
     return F.interpolate(x, size=(size, size), mode="bilinear", align_corners=False)
 
@@ -103,13 +117,12 @@ def refine_logits_roi(
 
     images = images.to(engine.device)
     crops = [_square(window.region(images, i), cfg.roi_input_size) for i, window in proposals]
-    refined = engine.zoom_logits(torch.cat(crops), model)
+    refined = engine.zoom_logits(torch.cat(crops), model, skip_yolo=cfg.skip_yolo_on_roi)
     output = coarse_logits.clone()
 
     for (index, window), prediction in zip(proposals, refined.split(1), strict=True):
         region = window.region(output, index)
-        taper = torch.hann_window(window.size, periodic=False, device=region.device)
-        alpha = torch.outer(taper, taper) * cfg.blend_alpha
+        alpha = _window(window.size, cfg.window_kind, region.device) * cfg.blend_alpha
         region.lerp_(_square(prediction, window.size).to(region), alpha.to(region))
 
     return output

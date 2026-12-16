@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +21,22 @@ def _standardize(x: Tensor, mean: Tensor, square_mean: Tensor, floor: float) -> 
     variance = (square_mean - mean.square()).clamp_min(0)
 
     return ((x - mean) * torch.rsqrt(variance + floor**2)).clamp(-3, 3)
+
+
+def pool_peaks(logits: Tensor, sizes: Sequence[int]) -> Tensor:
+    peaks = []
+
+    for size in sizes:
+        width = min(size, *logits.shape[-2:])
+        rows = F.avg_pool2d(logits, (1, width), stride=1)
+        pooled = F.avg_pool2d(rows, (width, 1), stride=1)
+        peaks.append(pooled.flatten(1).amax(1))
+
+    return torch.stack(peaks, dim=1)
+
+
+def differentiable_image_logit(logits: Tensor) -> Tensor:
+    return pool_peaks(logits.float(), (8, 16)).amax(1)
 
 
 class ForensicDiscrepancyBranch(nn.Module):
@@ -155,6 +172,7 @@ class YoloAnomalyExtractor:
         self, weights_path: Path = YOLO_WEIGHTS, *, detector: nn.Module | None = None
     ) -> None:
         net = detector if detector is not None else _load_detector(weights_path)
+        self.weights_path = weights_path
         self.detector = net.eval().requires_grad_(False)
         self.device: torch.device | None = None
         self._graphs: dict[torch.Size, _Replay] = {}
@@ -229,6 +247,25 @@ class YoloAnomalyExtractor:
         variance, mean = torch.var_mean(aligned, dim=(-2, -1), correction=0, keepdim=True)
 
         return ((aligned - mean) * torch.rsqrt(variance + 1e-10)).clamp(-3, 3)
+
+
+def share_yolo_extractors(models: Sequence[object]) -> None:
+    """Share one frozen YOLO extractor across models using the same weights path."""
+    owners = [
+        model
+        for model in models
+        if getattr(model, "use_yolo_anomaly", False) and hasattr(model, "yolo_extractor")
+    ]
+    if len(owners) < 2:
+        return
+
+    shared: dict[Path, YoloAnomalyExtractor] = {}
+    for model in owners:
+        current = model.yolo_extractor  # type: ignore[attr-defined]
+        path = current.weights_path if current is not None else YOLO_WEIGHTS
+        if path not in shared:
+            shared[path] = current if current is not None else YoloAnomalyExtractor(path)
+        model.yolo_extractor = shared[path]  # type: ignore[attr-defined]
 
 
 class GatedProjection(nn.Module):

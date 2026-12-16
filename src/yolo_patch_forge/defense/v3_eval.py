@@ -180,7 +180,14 @@ def freeze_v3(
         val = max(grid, key=lambda report: report.J)
         assert val.score_rule is not None
         engine.config.score_rule = val.score_rule
-        best, trials = select_mitigation(engine, val, cache_dir, weights_dir)
+        best, trials = select_mitigation(
+            engine,
+            val,
+            cache_dir,
+            weights_dir,
+            flagged_pixel_threshold=flagged_pixel_threshold,
+            thr_at_5=val.thr_at_5,
+        )
 
         frozen = FrozenV3(
             frozen_utc=datetime.now(UTC).isoformat(),

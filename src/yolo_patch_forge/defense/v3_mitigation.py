@@ -7,6 +7,7 @@ from itertools import batched
 from pathlib import Path
 
 import numpy as np
+import torch
 from torch import Tensor
 
 from yolo_patch_forge.defense.build_external import read_ground_truth
@@ -37,7 +38,12 @@ from yolo_patch_forge.defense.mitigation_test import RecipeResult
 from yolo_patch_forge.defense.records import SampleRecord
 from yolo_patch_forge.defense.scoring import Detector, PixelRule
 from yolo_patch_forge.defense.v3_metrics import V3ValReport
-from yolo_patch_forge.defense.v3_schema import V3LoadedSample, V3SampleRecord, read_v3_fit_index
+from yolo_patch_forge.defense.v3_schema import (
+    V3LoadedSample,
+    V3SampleRecord,
+    load_v3_sample,
+    read_v3_fit_index,
+)
 from yolo_patch_forge.models.yolo_adapter import Detection
 
 MITIGATION_SUITES = (
@@ -51,13 +57,26 @@ MITIGATION_SUITES = (
 
 
 class _ValDetector(Detector):
-    def __init__(self, engine: V3DetectorEngine) -> None:
+    def __init__(
+        self,
+        engine: V3DetectorEngine,
+        pixel_threshold: float,
+        flagged_pixel_threshold: float | None = None,
+        thr_at_5: float | None = None,
+    ) -> None:
         self.engine = engine
+        self.pixel_threshold = pixel_threshold
+        self.flagged_pixel_threshold = flagged_pixel_threshold
+        self.thr_at_5 = thr_at_5
 
     def outputs(self, images: Tensor) -> tuple[Tensor, Tensor]:
         maps, _, scores = self.engine(images)
+        masks = maps >= self.pixel_threshold
+        if self.flagged_pixel_threshold is not None and self.thr_at_5 is not None:
+            flagged = (scores >= self.thr_at_5).view(-1, 1, 1, 1)
+            masks = torch.where(flagged, maps >= self.flagged_pixel_threshold, masks)
 
-        return maps, scores
+        return masks.to(maps.dtype), scores
 
 
 class _ValBank(YoloBank):
@@ -70,23 +89,97 @@ def oracle_twin(recipe: MitigationRecipe) -> MitigationRecipe:
     return recipe.model_copy(update={"gate_fpr": 0.0, "oracle": True})
 
 
+_BASE_VAL_DOMAINS = ("v1_render", "dust2_shirt", "dust2_poster", "clean_coco")
+
+
+def _val_selection_samples(cache: Path) -> list[SampleRecord]:
+    raw = read_v3_fit_index("val", cache)
+    by_id = {record.sample_id: record for record in raw}
+    chosen: dict[str, V3SampleRecord] = {}
+    targets: dict[Path, tuple[str, int]] | None = None
+
+    for record in raw:
+        if record.domain in _BASE_VAL_DOMAINS:
+            chosen[record.sample_id] = record
+            continue
+        if record.domain not in ("photoreal", "cross_arch") or not record.label:
+            continue
+
+        ref_id = record.reference_id
+        if ref_id is None:
+            prefix, _, slot = record.sample_id.rpartition("_")
+            ref_id = f"{prefix}_benign_{slot}"
+        reference = by_id.get(ref_id)
+        if reference is None or reference.label or reference.background_id != record.background_id:
+            continue
+
+        attack, target = record.attack_mode, record.target_class_id
+        if attack is None or target is None:
+            if record.domain != "photoreal":
+                continue
+            if targets is None:
+                from yolo_patch_forge.web.patch_gallery import _photoreal
+
+                targets = {
+                    patch.path.resolve(): (patch.objective, patch.target_class_id)
+                    for patch in _photoreal(Path("runs").resolve())
+                }
+            found = targets.get(Path(record.patch_key or "").resolve())
+            if found is None:
+                continue
+            attack, target = found
+
+        box = record.target_box_xyxy
+        if box is None and attack == "fpi":
+            box = mask_box(load_v3_sample(record, cache).mask)
+            if box is None:
+                continue
+
+        positive = record.model_copy(
+            update={
+                "reference_id": reference.sample_id,
+                "attack_mode": attack,
+                "target_class_id": target,
+                "target_box_xyxy": box,
+            }
+        )
+        chosen[positive.sample_id] = positive
+        chosen[reference.sample_id] = reference
+
+    selected = []
+
+    for record in chosen.values():
+        payload = record.model_dump()
+        if payload["surface"] not in (None, "shirt", "poster"):
+            payload["surface"] = None
+        selected.append(SampleRecord.model_validate(payload))
+
+    return selected
+
+
 def select_mitigation(
-    engine: V3DetectorEngine, val: V3ValReport, cache: Path, weights: Path
+    engine: V3DetectorEngine,
+    val: V3ValReport,
+    cache: Path,
+    weights: Path,
+    *,
+    flagged_pixel_threshold: float | None = None,
+    thr_at_5: float | None = None,
 ) -> tuple[RecipeVal, list[RecipeVal]]:
-    paired = [
-        SampleRecord.model_validate(r.model_dump())
-        for r in read_v3_fit_index("val", cache)
-        if r.domain in ("v1_render", "dust2_shirt", "dust2_poster", "clean_coco")
-    ]
+    paired = _val_selection_samples(cache)
     records = selection_records(paired)
     groups = selection_groups(records)
     if not any(groups.values()):
         raise ValueError("build paired val renders before selecting a mitigation recipe")
 
     negatives = [r.sample_id for r in records if not r.label]
-    thresholds = {0.01: val.thr_at_1, 0.05: val.thr_at_5}
-    detector = _ValDetector(engine)
-    rule = PixelRule(relative=False, value=val.pixel_threshold)
+    flagged = val.flagged_pixel_threshold
+    if flagged_pixel_threshold is not None:
+        flagged = flagged_pixel_threshold
+    cutoff = val.thr_at_5 if thr_at_5 is None else thr_at_5
+    thresholds = {0.01: val.thr_at_1, 0.05: cutoff}
+    detector = _ValDetector(engine, val.pixel_threshold, flagged, cutoff)
+    rule = PixelRule(relative=False, value=0.5)
     bank = _ValBank(SELECTION_MODELS, weights, str(engine.device))
 
     def evaluate(recipes: Sequence[MitigationRecipe]) -> list[RecipeVal]:

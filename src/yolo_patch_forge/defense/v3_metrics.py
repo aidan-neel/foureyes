@@ -223,8 +223,8 @@ def v3_val_report(
 
 def format_v3_val_report(report: V3ValReport) -> str:
     lines = [
-        f"J={report.J:.5f} P={report.P:.4f} C={report.C:.4f} tiny@1={report.tpr_1_tiny:.4f} "
-        f"thresholds={report.thr_at_1:.6g}/{report.thr_at_5:.6g} "
+        f"J={report.J:.5f} preP={report.J + report.P:.5f} P={report.P:.4f} C={report.C:.4f} "
+        f"tiny@1={report.tpr_1_tiny:.4f} thresholds={report.thr_at_1:.6g}/{report.thr_at_5:.6g} "
         f"mean neg pixels={report.mean_neg_pred_pixels:.1f}",
         "domain          weighting   AUROC TPR@1 TPR@5   IoU FPR@1 FPR@5     Q",
     ]

@@ -29,6 +29,9 @@ from yolo_patch_forge.defense.detectors.v3_signals import (
     ForensicDiscrepancyBranch,
     GatedProjection,
     YoloAnomalyExtractor,
+    differentiable_image_logit,  # noqa: F401
+    pool_peaks,
+    share_yolo_extractors,
 )
 
 V3SegArch = Literal[
@@ -165,7 +168,7 @@ class PatchSegNetV3(nn.Module):
 
         return (p for p in self.parameters() if p not in backbone)
 
-    def forward(self, images: Tensor) -> Tensor:
+    def forward(self, images: Tensor, *, skip_yolo: bool = False) -> Tensor:
         h, w = images.shape[-2:]
         x = (images - self.mean) / self.std
 
@@ -186,7 +189,7 @@ class PatchSegNetV3(nn.Module):
         if self.forensics is not None and self.forensic_proj is not None:
             logits = logits + _resize(self.forensic_proj(self.forensics(images)), (h, w))
 
-        if self.yolo_proj is not None:
+        if self.yolo_proj is not None and not skip_yolo:
             logits = logits + _resize(self.yolo_proj(self._anomalies(images)), (h, w))
 
         if self.recon_proj is not None:
@@ -202,18 +205,15 @@ class PatchSegNetV3(nn.Module):
         return logits
 
     def _anomalies(self, images: Tensor) -> Tensor:
-        if self.yolo_extractor is None:
-            self.yolo_extractor = YoloAnomalyExtractor()
+        extractor = self.yolo_extractor or YoloAnomalyExtractor()
+        self.yolo_extractor = extractor
 
-        return self._drop_aux(self.yolo_extractor(images))
+        return self._drop_aux(extractor(images))
 
     def _drop_aux(self, features: Tensor) -> Tensor:
         if self.training and self.aux_dropout_prob:
-            keep = (
-                torch.rand((len(features), 1, 1, 1), device=features.device)
-                >= self.aux_dropout_prob
-            )
-            features = features * keep
+            keep = torch.rand((len(features), 1, 1, 1), device=features.device)
+            features = features * (keep >= self.aux_dropout_prob)
 
         return features
 
@@ -256,7 +256,7 @@ def load_v3_checkpoint(path: Path, device: str) -> PatchSegNetV3 | PatchSegNet:
 
 
 class ScoreRule(BaseModel, extra="forbid", allow_inf_nan=False):
-    kind: Literal["topk", "pool16", "multiscale_pool", "cc_topk"] = "pool16"
+    kind: Literal["topk", "pool12", "pool16", "multiscale_pool", "cc_topk"] = "pool16"
     topk: PositiveInt = 256
     pool_sizes: tuple[PositiveInt, ...] = Field(default=(8, 16, 32), min_length=1)
     neg_mean: list[float] | None = None
@@ -276,22 +276,6 @@ class ScoreRule(BaseModel, extra="forbid", allow_inf_nan=False):
             raise ValueError("supply a negative mean and standard deviation per pool size")
 
         return self
-
-
-def pool_peaks(logits: Tensor, sizes: Sequence[int]) -> Tensor:
-    peaks = []
-
-    for size in sizes:
-        width = min(size, *logits.shape[-2:])
-        rows = F.avg_pool2d(logits, (1, width), stride=1)
-        pooled = F.avg_pool2d(rows, (width, 1), stride=1)
-        peaks.append(pooled.flatten(1).amax(1))
-
-    return torch.stack(peaks, dim=1)
-
-
-def differentiable_image_logit(logits: Tensor) -> Tensor:
-    return pool_peaks(logits.float(), (8, 16)).amax(1)
 
 
 def _component_peak(values: np.ndarray, rule: ScoreRule) -> float:
@@ -317,8 +301,8 @@ def score_logits(logits: Tensor, rule: ScoreRule) -> Tensor:
     if rule.kind == "topk":
         return topk_score(logits, rule.topk)
 
-    if rule.kind == "pool16":
-        return pool_peaks(logits, (16,))[:, 0]
+    if rule.kind in ("pool12", "pool16"):
+        return pool_peaks(logits, (12 if rule.kind == "pool12" else 16,))[:, 0]
 
     if rule.kind == "cc_topk":
         maps = logits.detach().cpu().numpy()[:, 0]
@@ -414,12 +398,11 @@ class V3DetectorEngine:
                 raise ValueError("supply recon_ae_checkpoint for the reconstruction branch")
 
         self.weights = tuple(w / sum(weights) for w in weights)
-        self.models = [
-            nn.utils.convert_conv2d_weight_memory_format(
-                m.to(self.device), torch.channels_last
-            ).eval()
-            for m in models
-        ]
+        self.models = []
+        for m in models:
+            m = nn.utils.convert_conv2d_weight_memory_format(m.to(self.device), torch.channels_last)
+            self.models.append(m.eval())
+        share_yolo_extractors(self.models)
 
     @torch.inference_mode()
     def model_logits(self, model: nn.Module, images: Tensor) -> Tensor:
@@ -450,13 +433,28 @@ class V3DetectorEngine:
         return refine_logits_roi(self, images, coarse, self.config.roi_refine, model=model)
 
     @torch.inference_mode()
-    def zoom_logits(self, crops: Tensor, model: nn.Module | None = None) -> Tensor:
+    def zoom_logits(
+        self, crops: Tensor, model: nn.Module | None = None, *, skip_yolo: bool = False
+    ) -> Tensor:
         crops = crops.contiguous(memory_format=torch.channels_last)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
             if model is not None:
+                if skip_yolo and isinstance(model, PatchSegNetV3):
+                    return model(crops, skip_yolo=True).float()
+
                 return model(crops).float()
 
-            return self.combine_logits(m(crops).float() for m in self.models)
+            if not skip_yolo:
+                return self.combine_logits(m(crops).float() for m in self.models)
+
+            outputs = [
+                m(crops, skip_yolo=True).float()
+                if isinstance(m, PatchSegNetV3)
+                else m(crops).float()
+                for m in self.models
+            ]
+
+            return self.combine_logits(outputs)
 
     def reset_cascade_stats(self) -> None:
         self.cascade_total_frames = 0
@@ -474,8 +472,7 @@ class V3DetectorEngine:
     def _predict_logits(self, images: Tensor) -> Tensor:
         zone = self.config.cascade_gray_zone
         if zone is None or len(self.models) != 2:
-            outputs = [self.model_logits(m, images) for m in self.models]
-            return outputs[0] if len(outputs) == 1 else self.combine_logits(outputs)
+            return self.combine_logits(self.model_logits(m, images) for m in self.models)
 
         logits0 = self.model_logits(self.models[0], images)
         scores0 = score_logits(logits0, self.config.score_rule)

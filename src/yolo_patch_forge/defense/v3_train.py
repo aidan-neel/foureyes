@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal, Self
 
+import cv2
 import numpy as np
 import torch
 from pydantic import BaseModel, Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator
@@ -59,6 +60,7 @@ DEFAULT_SHARES = {
 }
 
 _LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+_PR_OTHER_MODES = ("v4", "poster_handheld", "poster_wall", "cloth_v2")
 
 
 class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
@@ -94,6 +96,10 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     grayscale_prob: float = Field(default=0.0, ge=0.0, le=1.0)
     tiny_neg_boost: float = Field(default=1.0, ge=1.0)
     tiny_pos_boost: float = Field(default=1.0, ge=1.0)
+    down_up_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    photoreal_real_pos_share: float = Field(default=0.0, ge=0.0, le=0.25)
+    photoreal_real_neg_share: float = Field(default=0.0, ge=0.0, le=0.25)
+    photoreal_real_v5_frac: float = Field(default=0.5, ge=0.0, le=1.0)
     score_rule: ScoreRule = ScoreRule()
     pixel_threshold: float = Field(default=0.5, gt=0, lt=1)
     init_from: Path | None = None
@@ -109,9 +115,8 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
         if self.zoom[0] > self.zoom[1]:
             raise ValueError("zoom bounds must be in ascending order")
 
-        if self.domain_shares.keys() - DEFAULT_SHARES.keys() or not sum(
-            self.domain_shares.values()
-        ):
+        shares = self.domain_shares
+        if shares.keys() - DEFAULT_SHARES.keys() or sum(shares.values()) <= 0:
             raise ValueError(f"use positive total weight across groups {sorted(DEFAULT_SHARES)}")
 
         return self
@@ -122,12 +127,24 @@ def sample_weights(
     shares: Mapping[str, float],
     tiny_pos_boost: float = 1.0,
     tiny_neg_boost: float = 1.0,
+    photoreal_real_v5_frac: float = 0.5,
 ) -> np.ndarray:
     if any(r.suite != "train" for r in records):
         raise ValueError("training sampler accepts train records only")
 
-    groups = [f"{r.domain}:{r.label}" for r in records]
-    keys = [(r.domain, r.lineage_id or r.sample_id) for r in records]
+    real = shares.get("photoreal_real:1", 0) > 0 or shares.get("photoreal_real:0", 0) > 0
+    views = [(r.view_id or "").removeprefix("photoreal_real:") for r in records]
+    hits = [real and (r.view_id or "").startswith("photoreal_real:") for r in records]
+    groups = [
+        f"photoreal_real:{r.label}" if hit else f"{r.domain}:{r.label}"
+        for r, hit in zip(records, hits, strict=True)
+    ]
+    keys = [
+        ("photoreal_real", view, r.lineage_id or r.sample_id)
+        if g == "photoreal_real:1"
+        else (r.domain, r.lineage_id or r.sample_id)
+        for r, view, g in zip(records, views, groups, strict=True)
+    ]
     counts = Counter(key for key, r in zip(keys, records, strict=True) if r.label)
     weights = np.array(
         [1.0 / counts.get(k, 1) if r.label else 1.0 for k, r in zip(keys, records, strict=True)]
@@ -139,13 +156,16 @@ def sample_weights(
             weights[i] *= tiny_pos_boost
         elif record.kind == "benign":
             weights[i] *= tiny_neg_boost
-    totals: dict[str, float] = defaultdict(float)
+    totals: dict[tuple[str, str], float] = defaultdict(float)
+    for g, view, weight in zip(groups, views, weights, strict=True):
+        totals[(g, view if g == "photoreal_real:1" else "")] += weight
 
-    for group, weight in zip(groups, weights, strict=True):
-        totals[group] += weight
-
-    for i, group in enumerate(groups):
-        weights[i] *= shares.get(group, 0) / totals[group]
+    other = (1.0 - photoreal_real_v5_frac) / len(_PR_OTHER_MODES)
+    targets = {"v5": photoreal_real_v5_frac, **dict.fromkeys(_PR_OTHER_MODES, other)}
+    for i, (g, view) in enumerate(zip(groups, views, strict=True)):
+        total = totals[(g, view if g == "photoreal_real:1" else "")]
+        extra = targets.get(view, 0.0) if g == "photoreal_real:1" else 1.0
+        weights[i] *= shares.get(g, 0.0) * extra / total if total else 0.0
 
     if not weights.sum():
         raise ValueError("no training records match the configured domain shares")
@@ -194,7 +214,17 @@ def draw_epoch(
     hardness: Mapping[int, float],
     rng: np.random.Generator,
 ) -> np.ndarray:
-    weights = sample_weights(records, cfg.domain_shares, cfg.tiny_pos_boost, cfg.tiny_neg_boost)
+    pos, neg = cfg.photoreal_real_pos_share, cfg.photoreal_real_neg_share
+    shares = dict(cfg.domain_shares)
+    if pos > 0 or neg > 0:
+        rest = 1.0 - pos - neg
+        total = sum(shares.values())
+        shares = {name: value / total * rest for name, value in shares.items()}
+        shares["photoreal_real:1"], shares["photoreal_real:0"] = pos, neg
+
+    weights = sample_weights(
+        records, shares, cfg.tiny_pos_boost, cfg.tiny_neg_boost, cfg.photoreal_real_v5_frac
+    )
     draws = rng.choice(len(records), size=cfg.samples_per_epoch, p=weights)
     slots = [i for i, index in enumerate(draws) if not records[int(index)].label]
     quota = int(len(slots) * cfg.hard_neg_replay_frac)
@@ -240,8 +270,7 @@ class V3TrainSet(Dataset):
 
     def __getitem__(self, index: int) -> tuple[Tensor, Tensor, int]:
         cfg = self.cfg
-        slot = index
-        index = int(self.draws[slot])
+        slot, index = index, int(self.draws[index])
         record = self.records[index]
         sample = load_v3_sample(record, self.cache_dir)
         rng = np.random.default_rng([cfg.seed, self.epoch, slot])
@@ -269,6 +298,13 @@ class V3TrainSet(Dataset):
                 luma = image @ _LUMA
                 image = np.ascontiguousarray(np.repeat(luma[:, :, None], 3, axis=2))
 
+        if cfg.down_up_prob > 0 and rng.uniform() < cfg.down_up_prob:
+            scale = float(rng.uniform(0.4, 0.9))
+            height, width = image.shape[:2]
+            small = (max(1, round(width * scale)), max(1, round(height * scale)))
+            image = cv2.resize(image, small, interpolation=cv2.INTER_AREA)
+            image = cv2.resize(image, (width, height), interpolation=cv2.INTER_LINEAR)
+
         return torch.from_numpy(image).permute(2, 0, 1), torch.from_numpy(mask)[None], index
 
 
@@ -288,7 +324,6 @@ def _initial_model(cfg: V3TrainConfig, device: str) -> PatchSegNetV3:
         model = load_v3_checkpoint(cfg.init_from, "cpu")
         if not isinstance(model, PatchSegNetV3) or model.arch != cfg.arch:
             raise ValueError("init_from must match the configured architecture")
-
         state = target.state_dict()
         state.update({k: v for k, v in model.state_dict().items() if k in state})
         target.load_state_dict(state)
@@ -306,9 +341,7 @@ def _schedule(
     def multiplier(step: int) -> float:
         if step < warmup:
             return (step + 1) / warmup
-
         fraction = (step - warmup) / max(1, steps - warmup)
-
         return (1 + math.cos(math.pi * fraction)) / 2
 
     return torch.optim.lr_scheduler.LambdaLR(optimizer, multiplier)
@@ -327,10 +360,7 @@ def _train_epoch(
     cfg = dataset.cfg
     cuda = torch.device(device).type == "cuda"
     loader = DataLoader(
-        dataset,
-        batch_size=cfg.micro_batch_size,
-        num_workers=cfg.num_workers,
-        pin_memory=cuda,
+        dataset, batch_size=cfg.micro_batch_size, num_workers=cfg.num_workers, pin_memory=cuda
     )
     totals: dict[str, float] = defaultdict(float)
     optimizer.zero_grad(set_to_none=True)
@@ -339,7 +369,6 @@ def _train_epoch(
     for batch, (images, masks, indices) in enumerate(loader):
         images = images.to(device, memory_format=torch.channels_last, non_blocking=True)
         masks = masks.to(device, non_blocking=True)
-
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=cuda):
             logits = model(images)
 
@@ -386,8 +415,7 @@ def load_train_records(
     records = read_v3_fit_index("train", cache_dir)
     if extra_train_index is None:
         return records
-    extra = read_photoreal_index(extra_train_index, suite="train")
-    return [*records, *extra]
+    return [*records, *read_photoreal_index(extra_train_index, suite="train")]
 
 
 def train_v3(
@@ -410,26 +438,20 @@ def train_v3(
     nn.utils.convert_conv2d_weight_memory_format(model, torch.channels_last)
     ema = AveragedModel(model, multi_avg_fn=_ema_avg_fn(cfg.ema_decay))
     assert isinstance(ema.module, PatchSegNetV3)
-    optimizer = torch.optim.AdamW(
-        [
-            {"params": model.backbone_parameters(), "lr": cfg.backbone_lr},
-            {"params": model.decoder_parameters(), "lr": cfg.decoder_lr},
-        ],
-        weight_decay=cfg.weight_decay,
-    )
+    param_groups = [
+        {"params": model.backbone_parameters(), "lr": cfg.backbone_lr},
+        {"params": model.decoder_parameters(), "lr": cfg.decoder_lr},
+    ]
+    optimizer = torch.optim.AdamW(param_groups, weight_decay=cfg.weight_decay)
     schedule = _schedule(cfg, optimizer)
-    engine = V3DetectorEngine(
-        V3InferenceConfig(
-            score_rule=cfg.score_rule,
-            use_recon_ae=cfg.use_recon_ae,
-            recon_ae_checkpoint=cfg.recon_ae_checkpoint,
-        ),
-        device,
-        models=[ema.module],
+    inference = V3InferenceConfig(
+        score_rule=cfg.score_rule,
+        use_recon_ae=cfg.use_recon_ae,
+        recon_ae_checkpoint=cfg.recon_ae_checkpoint,
     )
+    engine = V3DetectorEngine(inference, device, models=[ema.module])
     hardness = {}
     best = -math.inf
-
     for epoch in range(1, cfg.epochs + 1):
         dataset = V3TrainSet(records, cfg, cache_dir, epoch, hardness)
         losses = _train_epoch(model, ema, optimizer, schedule, dataset, hardness, device)
