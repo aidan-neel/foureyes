@@ -89,6 +89,8 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     photoreal_real_pos_share: float = Field(default=0.0, ge=0.0, le=0.25)
     photoreal_real_neg_share: float = Field(default=0.0, ge=0.0, le=0.25)
     photoreal_real_v5_frac: float = Field(default=0.5, ge=0.0, le=1.0)
+    v4_train_pos_share: float = Field(default=0.0, ge=0.0, le=0.45)
+    v4_train_neg_share: float = Field(default=0.0, ge=0.0, le=0.45)
     score_rule: ScoreRule = ScoreRule()
     pixel_threshold: float = Field(default=0.5, gt=0, lt=1)
     distill_teachers: str = ""

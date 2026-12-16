@@ -65,15 +65,22 @@ def sample_weights(
         raise ValueError("training sampler accepts train records only")
 
     real = shares.get("photoreal_real:1", 0) > 0 or shares.get("photoreal_real:0", 0) > 0
+    v4_active = shares.get("v4_train:1", 0) > 0 or shares.get("v4_train:0", 0) > 0
     views = [(r.view_id or "").removeprefix("photoreal_real:") for r in records]
-    hits = [real and (r.view_id or "").startswith("photoreal_real:") for r in records]
-    groups = [
-        f"photoreal_real:{r.label}" if hit else f"{r.domain}:{r.label}"
-        for r, hit in zip(records, hits, strict=True)
-    ]
+    groups = []
+    for r in records:
+        view_id = r.view_id or ""
+        if real and view_id.startswith("photoreal_real:"):
+            groups.append(f"photoreal_real:{r.label}")
+        elif v4_active and view_id.startswith("v4_train:"):
+            groups.append(f"v4_train:{r.label}")
+        else:
+            groups.append(f"{r.domain}:{r.label}")
     keys = [
         ("photoreal_real", view, r.lineage_id or r.sample_id)
         if g == "photoreal_real:1"
+        else ("v4_train", r.lineage_id or r.sample_id)
+        if g == "v4_train:1"
         else (r.domain, r.lineage_id or r.sample_id)
         for r, view, g in zip(records, views, groups, strict=True)
     ]
@@ -147,12 +154,19 @@ def draw_epoch(
     rng: np.random.Generator,
 ) -> np.ndarray:
     pos, neg = cfg.photoreal_real_pos_share, cfg.photoreal_real_neg_share
+    v4_pos, v4_neg = cfg.v4_train_pos_share, cfg.v4_train_neg_share
     shares = dict(cfg.domain_shares)
-    if pos > 0 or neg > 0:
-        rest = 1.0 - pos - neg
+    extra_total = pos + neg + v4_pos + v4_neg
+    if extra_total > 0:
+        if extra_total >= 1.0:
+            raise ValueError("photoreal_real + v4_train shares must sum to less than 1.0")
+        rest = 1.0 - extra_total
         total = sum(shares.values())
         shares = {name: value / total * rest for name, value in shares.items()}
-        shares["photoreal_real:1"], shares["photoreal_real:0"] = pos, neg
+        if pos > 0 or neg > 0:
+            shares["photoreal_real:1"], shares["photoreal_real:0"] = pos, neg
+        if v4_pos > 0 or v4_neg > 0:
+            shares["v4_train:1"], shares["v4_train:0"] = v4_pos, v4_neg
 
     weights = sample_weights(
         records, shares, cfg.tiny_pos_boost, cfg.tiny_neg_boost, cfg.photoreal_real_v5_frac
