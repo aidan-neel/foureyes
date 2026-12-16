@@ -18,6 +18,7 @@ from torch import Tensor
 
 from yolo_patch_forge.defense.detectors.segnet_v3 import V3DetectorEngine, V3InferenceConfig
 from yolo_patch_forge.defense.mitigate import FillMethod, dilate, fill
+from yolo_patch_forge.defense.v3_letterbox import MODEL_INPUT, PAD_GRAY, Rect, letterbox_rgb
 from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
 from yolo_patch_forge.web.uploads import (
     ALLOWED_FORMATS,
@@ -27,15 +28,12 @@ from yolo_patch_forge.web.uploads import (
     UploadTooLargeError,
 )
 
-MODEL_INPUT = 640
-PAD_GRAY = 114
 JPEG_QUALITY = 82
 YOLO_WEIGHTS = "yolo11n.pt"
 YOLO_CONF = 0.25
 MAX_IMAGE_PIXELS = 40_000_000
 BEFORE_BOX = (250, 204, 21)
 AFTER_BOX = (74, 222, 128)
-Rect = tuple[int, int, int, int]
 
 
 class LiveDetection(BaseModel):
@@ -107,16 +105,7 @@ def decode_image(data: bytes) -> np.ndarray:
 
 
 def letterbox(rgb: np.ndarray) -> tuple[np.ndarray, Rect]:
-    height, width = rgb.shape[:2]
-    scale = min(MODEL_INPUT / width, MODEL_INPUT / height)
-    new_w, new_h = max(1, round(width * scale)), max(1, round(height * scale))
-    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
-    canvas = np.full((MODEL_INPUT, MODEL_INPUT, 3), PAD_GRAY, dtype=np.uint8)
-    left, top = (MODEL_INPUT - new_w) // 2, (MODEL_INPUT - new_h) // 2
-    canvas[top : top + new_h, left : left + new_w] = cv2.resize(
-        rgb, (new_w, new_h), interpolation=interp
-    )
-    return canvas, (left, top, new_w, new_h)
+    return letterbox_rgb(rgb, MODEL_INPUT, PAD_GRAY)
 
 
 def repad(rgb: np.ndarray, rect: Rect) -> np.ndarray:

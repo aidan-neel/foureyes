@@ -59,7 +59,9 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--use-forensics", action=argparse.BooleanOptionalAction)
     train.add_argument("--use-yolo-anomaly", action=argparse.BooleanOptionalAction)
     train.add_argument("--pretrained-backbone", action=argparse.BooleanOptionalAction)
-    train.add_argument("--extra-train-index", type=Path)
+    train.add_argument(
+        "--extra-train-index", type=str, help="JSONL index path or comma-separated paths"
+    )
 
     for field in V3TrainConfig.model_fields:
         if field not in {

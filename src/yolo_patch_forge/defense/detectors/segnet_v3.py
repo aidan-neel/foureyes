@@ -2,35 +2,32 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Literal, Self, get_args
 
-import cv2
-import numpy as np
 import torch
 import torch.nn.functional as F
-from pydantic import BaseModel, Field, PositiveFloat, PositiveInt, model_validator
+from pydantic import BaseModel, Field, PositiveFloat, model_validator
 from torch import Tensor, nn
 from torchvision import models
 from torchvision.models._utils import IntermediateLayerGetter
 
-from yolo_patch_forge.defense.detectors.segnet import (
-    _MEAN,
-    _STD,
-    PatchSegNet,
-    load_segnet,
-    topk_score,
-)
+from yolo_patch_forge.defense.detectors.segnet import _MEAN, _STD, PatchSegNet, load_segnet
 from yolo_patch_forge.defense.detectors.v3_recon_ae import ReconAEExtractor
 from yolo_patch_forge.defense.detectors.v3_roi_refine import RoiRefineConfig, refine_logits_roi
+from yolo_patch_forge.defense.detectors.v3_scoring import (
+    ScoreRule,
+    _fuse_logits,
+    fuse_peaks,  # noqa: F401
+    score_logits,
+)
 from yolo_patch_forge.defense.detectors.v3_signals import (
     ForensicDiscrepancyBranch,
     GatedProjection,
     YoloAnomalyExtractor,
     differentiable_image_logit,  # noqa: F401
-    pool_peaks,
+    pool_peaks,  # noqa: F401
     share_yolo_extractors,
 )
 
@@ -127,6 +124,7 @@ class PatchSegNetV3(nn.Module):
         use_recon_ae: bool = False,
         recon_ae_checkpoint: Path | None = None,
         aux_dropout_prob: float = 0.45,
+        forensics_dropout_prob: float = 0.0,
     ) -> None:
         super().__init__()
         self.arch = arch
@@ -137,8 +135,11 @@ class PatchSegNetV3(nn.Module):
         self.recon_ae_checkpoint = recon_ae_checkpoint
         if not 0 <= aux_dropout_prob <= 1:
             raise ValueError("choose aux_dropout_prob between 0 and 1")
+        if not 0 <= forensics_dropout_prob <= 1:
+            raise ValueError("choose forensics_dropout_prob between 0 and 1")
 
         self.aux_dropout_prob = aux_dropout_prob
+        self.forensics_dropout_prob = forensics_dropout_prob
 
         if arch == "lraspp_mnv3":
             self.net = PatchSegNet(arch, pretrained_backbone).net
@@ -187,7 +188,8 @@ class PatchSegNetV3(nn.Module):
             logits = _resize(logits, x.shape[-2:])[..., :h, :w]
 
         if self.forensics is not None and self.forensic_proj is not None:
-            logits = logits + _resize(self.forensic_proj(self.forensics(images)), (h, w))
+            features = self._drop_aux(self.forensics(images), self.forensics_dropout_prob)
+            logits = logits + _resize(self.forensic_proj(features), (h, w))
 
         if self.yolo_proj is not None and not skip_yolo:
             logits = logits + _resize(self.yolo_proj(self._anomalies(images)), (h, w))
@@ -199,7 +201,7 @@ class PatchSegNetV3(nn.Module):
 
                 self.recon_extractor = ReconAEExtractor(self.recon_ae_checkpoint)
 
-            features = self._drop_aux(self.recon_extractor(images))
+            features = self._drop_aux(self.recon_extractor(images), self.aux_dropout_prob)
             logits = logits + _resize(self.recon_proj(features), (h, w))
 
         return logits
@@ -208,12 +210,12 @@ class PatchSegNetV3(nn.Module):
         extractor = self.yolo_extractor or YoloAnomalyExtractor()
         self.yolo_extractor = extractor
 
-        return self._drop_aux(extractor(images))
+        return self._drop_aux(extractor(images), self.aux_dropout_prob)
 
-    def _drop_aux(self, features: Tensor) -> Tensor:
-        if self.training and self.aux_dropout_prob:
+    def _drop_aux(self, features: Tensor, prob: float) -> Tensor:
+        if self.training and prob:
             keep = torch.rand((len(features), 1, 1, 1), device=features.device)
-            features = features * (keep >= self.aux_dropout_prob)
+            features = features * (keep >= prob)
 
         return features
 
@@ -255,81 +257,6 @@ def load_v3_checkpoint(path: Path, device: str) -> PatchSegNetV3 | PatchSegNet:
     return model.to(device).eval()
 
 
-class ScoreRule(BaseModel, extra="forbid", allow_inf_nan=False):
-    kind: Literal["topk", "pool12", "pool16", "multiscale_pool", "cc_topk"] = "pool16"
-    topk: PositiveInt = 256
-    pool_sizes: tuple[PositiveInt, ...] = Field(default=(8, 16, 32), min_length=1)
-    neg_mean: list[float] | None = None
-    neg_std: list[PositiveFloat] | None = None
-    cc_min_area: PositiveInt = 16
-    cc_prob_thr: float = Field(default=0.25, gt=0, lt=1)
-    cc_top_frac: float = Field(default=0.25, gt=0, le=1)
-
-    @model_validator(mode="after")
-    def check_stats(self) -> Self:
-        if self.neg_mean is None and self.neg_std is None:
-            return self
-
-        if len(self.neg_mean or []) != len(self.pool_sizes) or len(self.neg_std or []) != len(
-            self.pool_sizes
-        ):
-            raise ValueError("supply a negative mean and standard deviation per pool size")
-
-        return self
-
-
-def _component_peak(values: np.ndarray, rule: ScoreRule) -> float:
-    threshold = math.log(rule.cc_prob_thr / (1 - rule.cc_prob_thr))
-    _, labels, stats, _ = cv2.connectedComponentsWithStats((values >= threshold).astype(np.uint8))
-    best = threshold
-
-    for label, (x, y, w, h, area) in enumerate(stats[1:], start=1):
-        if area < rule.cc_min_area:
-            continue
-
-        region = np.s_[y : y + h, x : x + w]
-        pixels = values[region][labels[region] == label]
-        k = math.ceil(area * rule.cc_top_frac)
-        best = max(best, float(np.partition(pixels, -k)[-k:].mean()))
-
-    return best
-
-
-def score_logits(logits: Tensor, rule: ScoreRule) -> Tensor:
-    logits = logits.float()
-
-    if rule.kind == "topk":
-        return topk_score(logits, rule.topk)
-
-    if rule.kind in ("pool12", "pool16"):
-        return pool_peaks(logits, (12 if rule.kind == "pool12" else 16,))[:, 0]
-
-    if rule.kind == "cc_topk":
-        maps = logits.detach().cpu().numpy()[:, 0]
-
-        return logits.new_tensor([_component_peak(m, rule) for m in maps])
-
-    peaks = pool_peaks(logits, rule.pool_sizes)
-
-    return fuse_peaks(peaks, rule)
-
-
-def fuse_peaks(peaks: Tensor, rule: ScoreRule) -> Tensor:
-    if rule.neg_mean is not None and rule.neg_std is not None:
-        peaks = (peaks - peaks.new_tensor(rule.neg_mean)) / peaks.new_tensor(rule.neg_std)
-
-    return peaks.amax(1)
-
-
-def _fuse_logits(
-    logits_list: Sequence[Tensor], weights: Sequence[float], fusion_mode: str
-) -> Tensor:
-    if fusion_mode == "prob":
-        logits_list = [x.sigmoid() for x in logits_list]
-    out = sum((x * w for x, w in zip(logits_list, weights, strict=True)), logits_list[0] * 0)
-    return out if fusion_mode == "logit" else torch.logit(out.clamp(1e-6, 1.0 - 1e-6))
-
-
 class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     checkpoints: tuple[Path, ...] = ()
     use_recon_ae: bool = False
@@ -340,13 +267,16 @@ class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     roi_refine: RoiRefineConfig | None = None
     score_rule: ScoreRule = ScoreRule()
     fusion_mode: Literal["logit", "prob"] = "logit"
-    cascade_gray_zone: tuple[float, float] | None = None
+    cascade_gray_zone: tuple[float | None, float | None] | None = None
 
     @model_validator(mode="after")
     def check_weights(self) -> Self:
         zone = self.cascade_gray_zone
         if zone is not None:
-            if zone[0] >= zone[1]:
+            lo, hi = zone
+            if lo is None and hi is None:
+                raise ValueError("cascade_gray_zone needs at least one bound")
+            if lo is not None and hi is not None and lo >= hi:
                 raise ValueError("cascade_gray_zone needs lo < hi")
             if self.checkpoints and len(self.checkpoints) != 2:
                 raise ValueError("cascade_gray_zone requires exactly two checkpoints")
@@ -477,7 +407,11 @@ class V3DetectorEngine:
         logits0 = self.model_logits(self.models[0], images)
         scores0 = score_logits(logits0, self.config.score_rule)
         lo, hi = zone
-        mask = (scores0 >= lo) & (scores0 < hi)
+        mask = torch.ones_like(scores0, dtype=torch.bool)
+        if lo is not None:
+            mask = mask & (scores0 >= lo)
+        if hi is not None:
+            mask = mask & (scores0 < hi)
         self.cascade_total_frames += int(images.shape[0])
         self.cascade_secondary_calls += int(mask.sum().item())
         if not mask.any():

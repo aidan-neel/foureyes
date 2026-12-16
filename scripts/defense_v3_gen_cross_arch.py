@@ -88,9 +88,13 @@ class PatchParam(torch.nn.Module):
             return torch.sigmoid(self.raw)
         tot = torch.zeros((3, self.res, self.res), device=self.levels[0].device)
         for lv, wt in zip(self.levels, (0.45, 0.35, 0.25, 0.2), strict=True):
-            tot = tot + wt * F.interpolate(
-                lv[None], size=(self.res, self.res), mode="bicubic", align_corners=False
-            )[0]
+            tot = (
+                tot
+                + wt
+                * F.interpolate(
+                    lv[None], size=(self.res, self.res), mode="bicubic", align_corners=False
+                )[0]
+            )
         return torch.sigmoid(tot)
 
 
@@ -317,6 +321,8 @@ def main(argv=None):
     root, out = args.root.resolve(), Path(args.out_dir)
     part_path = root / "runs/defense_v2/cache/coco_partition.json"
     partition = json.loads(Path(part_path).read_text())
+    manifest_path = root / "runs/defense_v3/split_manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
     paths = SceneDataset(args.coco_dir).image_paths()
     device = torch.device(args.device)
     pending = [
@@ -336,7 +342,12 @@ def main(argv=None):
         for spec in det_specs:
             split = str(spec["split"])
             if split not in backgrounds:
-                ids = partition["train_backgrounds" if split == "train" else "val_backgrounds"]
+                if split == "val" and manifest.get("val_dev_backgrounds"):
+                    ids = manifest["val_dev_backgrounds"]
+                elif split == "val_confirm" and manifest.get("val_confirm_backgrounds"):
+                    ids = manifest["val_confirm_backgrounds"]
+                else:
+                    ids = partition["train_backgrounds" if split == "train" else "val_backgrounds"]
                 backgrounds[split] = _load_bgs(paths, ids, split, args, device)
             meta = _optimize_one(spec, model, backgrounds[split], args, device)
             print(f"  {spec['name']}: {spec['objective']} {spec['target']} {meta['elapsed_s']}s")

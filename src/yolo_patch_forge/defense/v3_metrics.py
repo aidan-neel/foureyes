@@ -329,7 +329,11 @@ def _cached_ensemble(engine: V3DetectorEngine, images: Tensor, folders: list[Pat
     logits0 = load(0, images)
     scores0 = score_logits(logits0, rule)
     lo, hi = zone
-    mask = (scores0 >= lo) & (scores0 < hi)
+    mask = torch.ones_like(scores0, dtype=torch.bool)
+    if lo is not None:
+        mask = mask & (scores0 >= lo)
+    if hi is not None:
+        mask = mask & (scores0 < hi)
     engine.cascade_total_frames += int(images.shape[0])
     engine.cascade_secondary_calls += int(mask.sum().item())
     if not mask.any():

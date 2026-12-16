@@ -27,6 +27,7 @@ from yolo_patch_forge.defense.mitigate import MitigationRecipe
 from yolo_patch_forge.defense.mitigation_eval import EVAL_MODELS, YoloBank
 from yolo_patch_forge.defense.scoring import SEGNET_PIXEL_GRID
 from yolo_patch_forge.defense.textures import family_of
+from yolo_patch_forge.defense.v3_letterbox import letterbox_rgb, unpad_prob_map
 from yolo_patch_forge.defense.v3_metrics import (
     V3SampleResult,
     V3ValReport,
@@ -326,14 +327,17 @@ def _score(
 
     for record in records:
         sample = load_v3_sample(record, cache)
-        image = torch.from_numpy(sample.image).permute(2, 0, 1)[None].float() / 255
+        canvas, rect = letterbox_rgb(sample.image)
+        image = torch.from_numpy(canvas).permute(2, 0, 1)[None].float() / 255
         if not frames and engine.device.type == "cuda":
             engine(torch.zeros_like(image))
             torch.cuda.synchronize(engine.device)
 
         start = time.perf_counter()
         probabilities, _, scores = engine(image)
-        probability = probabilities[0, 0].cpu().numpy()
+        probability = unpad_prob_map(
+            probabilities[0, 0].cpu().numpy(), rect, sample.image.shape[:2]
+        )
         score = scores.item()
         elapsed += time.perf_counter() - start
         truth = sample.mask & bool(record.label)
