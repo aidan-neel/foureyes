@@ -128,3 +128,61 @@ export type DefenseRun = z.infer<typeof defenseRunSchema>;
 
 export const defenseSchema = z.object({ runs: z.array(defenseRunSchema) });
 export type Defense = z.infer<typeof defenseSchema>;
+
+export const LIVE_MODES = ["cascade", "fast"] as const;
+export type LiveMode = (typeof LIVE_MODES)[number];
+
+export const LIVE_GATES = ["recall", "strict"] as const;
+export type LiveGate = (typeof LIVE_GATES)[number];
+
+export const LIVE_FILLS = ["gray", "svd80", "blur", "telea"] as const;
+export type LiveFill = (typeof LIVE_FILLS)[number];
+
+const liveDetectionSchema = z.object({
+  x1: z.number(),
+  y1: z.number(),
+  x2: z.number(),
+  y2: z.number(),
+  confidence: z.number(),
+  class_id: z.number(),
+  class_name: z.string(),
+});
+export type LiveDetection = z.infer<typeof liveDetectionSchema>;
+
+export const liveDefenseStatusSchema = z.object({
+  ready: z.boolean(),
+  frozen_utc: z.string().nullable(),
+  git_head: z.string().nullable(),
+  thr_at_1: z.number().nullable(),
+  thr_at_5: z.number().nullable(),
+  default_gate: z.enum(LIVE_GATES),
+  default_fill: z.enum(LIVE_FILLS),
+  default_dilation_px: z.number(),
+  default_pixel_threshold: z.number(),
+  models_loaded: z.boolean(),
+  device: z.string(),
+  error: z.string().nullable(),
+});
+export type LiveDefenseStatus = z.infer<typeof liveDefenseStatusSchema>;
+
+const jpegDataUrl = z.string().startsWith("data:image/jpeg;base64,");
+
+export const liveFrameResponseSchema = z.object({
+  score: z.number(),
+  threshold: z.number(),
+  flagged: z.boolean(),
+  gate: z.enum(LIVE_GATES),
+  mode: z.enum(LIVE_MODES),
+  fill: z.enum(LIVE_FILLS),
+  dilation_px: z.number(),
+  pixel_threshold: z.number(),
+  mask_pixels: z.number(),
+  mask_frac: z.number(),
+  latency_ms: z.number(),
+  before_detections: z.array(liveDetectionSchema),
+  after_detections: z.array(liveDetectionSchema),
+  before_jpeg_b64: jpegDataUrl,
+  heatmap_jpeg_b64: jpegDataUrl,
+  after_jpeg_b64: jpegDataUrl,
+});
+export type LiveFrameResponse = z.infer<typeof liveFrameResponseSchema>;

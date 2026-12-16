@@ -10,6 +10,10 @@ const DefensePanel = lazy(async () => ({
   default: (await import("./components/defense-panel")).DefensePanel,
 }));
 
+const WebcamDefensePanel = lazy(async () => ({
+  default: (await import("./components/webcam-defense-panel")).WebcamDefensePanel,
+}));
+
 interface LoadedProps<T> {
   readonly state: Resource<T>;
   readonly label: string;
@@ -84,6 +88,13 @@ export function App() {
         {visited.has("defense") ? (
           <div hidden={view !== "defense"}>
             <DefenseTab />
+          </div>
+        ) : null}
+        {visited.has("webcam") ? (
+          <div hidden={view !== "webcam"}>
+            <Suspense fallback={<Spinner size="md" label="Loading Live Webcam" />}>
+              <WebcamDefensePanel />
+            </Suspense>
           </div>
         ) : null}
       </main>

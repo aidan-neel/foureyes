@@ -1,0 +1,220 @@
+"""Image decoding, letterboxing, YOLO detection and JPEG rendering for live defense v3."""
+
+from __future__ import annotations
+
+import base64
+import io
+import warnings
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+import torch
+from PIL import Image, ImageOps
+from pydantic import BaseModel
+from torch import Tensor
+
+from yolo_patch_forge.defense.detectors.segnet_v3 import V3DetectorEngine, V3InferenceConfig
+from yolo_patch_forge.defense.mitigate import FillMethod, dilate, fill
+from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
+from yolo_patch_forge.web.uploads import (
+    ALLOWED_FORMATS,
+    MAX_UPLOAD_BYTES,
+    UnsupportedMediaError,
+    UploadError,
+    UploadTooLargeError,
+)
+
+MODEL_INPUT = 640
+PAD_GRAY = 114
+JPEG_QUALITY = 82
+YOLO_WEIGHTS = "yolo11n.pt"
+YOLO_CONF = 0.25
+MAX_IMAGE_PIXELS = 40_000_000
+BEFORE_BOX = (250, 204, 21)
+AFTER_BOX = (74, 222, 128)
+Rect = tuple[int, int, int, int]
+
+
+class LiveDetection(BaseModel):
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    confidence: float
+    class_id: int
+    class_name: str
+
+
+class _YoloRunner:
+    def __init__(self, weights_dir: Path, device: str) -> None:
+        self.model = DifferentiableYOLO(YOLO_WEIGHTS, weights_dir, device)
+        self.device = device
+
+    def detect(self, rgb: np.ndarray) -> list[Detection]:
+        tensor = torch.from_numpy(rgb).permute(2, 0, 1).float().div(255.0).unsqueeze(0)
+        return self.model.predict_nms(tensor.to(self.device), conf_threshold=YOLO_CONF)[0]
+
+
+@dataclass
+class LiveModels:
+    cascade: Callable[[Tensor], tuple[Tensor, Tensor, Tensor]]
+    fast: Callable[[Tensor], tuple[Tensor, Tensor, Tensor]]
+    yolo: _YoloRunner | None = None
+
+
+def load_live_models(config: V3InferenceConfig, weights_dir: Path, device: str) -> LiveModels:
+    cascade = V3DetectorEngine(config, device)
+    index = 1 if len(cascade.models) > 1 else 0
+    fast_config = config.model_copy(
+        update={
+            "checkpoints": config.checkpoints[index : index + 1],
+            "weights": (1.0,),
+            "cascade_gray_zone": None,
+        }
+    )
+    fast = V3DetectorEngine(fast_config, device, models=[cascade.models[index]])
+    return LiveModels(cascade=cascade, fast=fast, yolo=_YoloRunner(weights_dir, device))
+
+
+def decode_image(data: bytes) -> np.ndarray:
+    if not data:
+        raise UploadError("the frame is empty; send a JPEG or PNG image")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise UploadTooLargeError(
+            f"the frame is over {MAX_UPLOAD_BYTES >> 20} MB; send a smaller image"
+        )
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data)) as opened:
+                if opened.format not in ALLOWED_FORMATS:
+                    raise UnsupportedMediaError(
+                        f"got a {opened.format or 'unknown'} image; send a JPEG or PNG"
+                    )
+                if opened.width * opened.height > MAX_IMAGE_PIXELS:
+                    raise UploadError("the image has too many pixels; resize it and retry")
+                array = np.asarray(ImageOps.exif_transpose(opened).convert("RGB"), dtype=np.uint8)
+    except (UploadError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise
+    except (OSError, SyntaxError, ValueError) as error:
+        raise UploadError("the frame could not be decoded as a JPEG or PNG image") from error
+
+    return array
+
+
+def letterbox(rgb: np.ndarray) -> tuple[np.ndarray, Rect]:
+    height, width = rgb.shape[:2]
+    scale = min(MODEL_INPUT / width, MODEL_INPUT / height)
+    new_w, new_h = max(1, round(width * scale)), max(1, round(height * scale))
+    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+    canvas = np.full((MODEL_INPUT, MODEL_INPUT, 3), PAD_GRAY, dtype=np.uint8)
+    left, top = (MODEL_INPUT - new_w) // 2, (MODEL_INPUT - new_h) // 2
+    canvas[top : top + new_h, left : left + new_w] = cv2.resize(
+        rgb, (new_w, new_h), interpolation=interp
+    )
+    return canvas, (left, top, new_w, new_h)
+
+
+def repad(rgb: np.ndarray, rect: Rect) -> np.ndarray:
+    left, top, new_w, new_h = rect
+    canvas = np.full((MODEL_INPUT, MODEL_INPUT, 3), PAD_GRAY, dtype=np.uint8)
+    canvas[top : top + new_h, left : left + new_w] = rgb
+    return canvas
+
+
+def segment(
+    engine: Callable[[Tensor], tuple[Tensor, Tensor, Tensor]], canvas: np.ndarray
+) -> tuple[np.ndarray, float]:
+    tensor = torch.from_numpy(canvas).permute(2, 0, 1).float().div(255.0).unsqueeze(0)
+    with torch.inference_mode():
+        probs, _, scores = engine(tensor)
+    probability = probs[0, 0].detach().to("cpu", torch.float32).numpy()
+    if probability.shape != (MODEL_INPUT, MODEL_INPUT):
+        probability = cv2.resize(probability, (MODEL_INPUT, MODEL_INPUT))
+    return probability, float(scores.reshape(-1)[0].item())
+
+
+def detect(yolo: _YoloRunner, canvas: np.ndarray, rect: Rect) -> list[LiveDetection]:
+    left, top, new_w, new_h = rect
+    found: list[LiveDetection] = []
+    for det in yolo.detect(canvas):
+        x1 = float(np.clip(det.x1 - left, 0.0, new_w))
+        y1 = float(np.clip(det.y1 - top, 0.0, new_h))
+        x2 = float(np.clip(det.x2 - left, 0.0, new_w))
+        y2 = float(np.clip(det.y2 - top, 0.0, new_h))
+        if x2 - x1 < 1.0 or y2 - y1 < 1.0:
+            continue
+        found.append(
+            LiveDetection(
+                x1=round(x1, 1),
+                y1=round(y1, 1),
+                x2=round(x2, 1),
+                y2=round(y2, 1),
+                confidence=round(float(det.confidence), 3),
+                class_id=int(det.class_id),
+                class_name=str(det.class_name),
+            )
+        )
+    return sorted(found, key=lambda det: -det.confidence)
+
+
+def draw_boxes(
+    rgb: np.ndarray, detections: list[LiveDetection], color: tuple[int, int, int]
+) -> np.ndarray:
+    out = rgb.copy()
+    thickness = max(1, round(min(out.shape[:2]) / 320))
+    for det in detections:
+        p1 = (int(round(det.x1)), int(round(det.y1)))
+        p2 = (int(round(det.x2)), int(round(det.y2)))
+        cv2.rectangle(out, p1, p2, color, thickness, cv2.LINE_AA)
+        label = f"{det.class_name} {det.confidence:.2f}"
+        (text_w, text_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+        baseline = max(text_h + 4, p1[1])
+        cv2.rectangle(
+            out, (p1[0], baseline - text_h - 4), (p1[0] + text_w + 4, baseline), color, -1
+        )
+        cv2.putText(
+            out,
+            label,
+            (p1[0] + 2, baseline - 3),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            (18, 20, 24),
+            1,
+            cv2.LINE_AA,
+        )
+    return out
+
+
+def jpeg_data_url(rgb: np.ndarray) -> str:
+    ok, buffer = cv2.imencode(
+        ".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]
+    )
+    if not ok:
+        raise RuntimeError("could not encode the live frame as JPEG")
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.tobytes()).decode("ascii")
+
+
+def heatmap_overlay(display: np.ndarray, probability: np.ndarray) -> np.ndarray:
+    heat_u8 = np.clip(probability * 255.0, 0, 255).astype(np.uint8)
+    heat_rgb = cv2.cvtColor(cv2.applyColorMap(heat_u8, cv2.COLORMAP_INFERNO), cv2.COLOR_BGR2RGB)
+    return cv2.addWeighted(display, 0.45, heat_rgb, 0.55, 0)
+
+
+def mitigate(
+    display: np.ndarray,
+    probability: np.ndarray,
+    flagged: bool,
+    cutoff: float,
+    method: FillMethod,
+    dilation_px: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    mask = (
+        dilate(probability >= cutoff, dilation_px) if flagged else np.zeros(probability.shape, bool)
+    )
+    filled = fill(display, mask, method) if flagged else display.copy()
+    return mask, filled

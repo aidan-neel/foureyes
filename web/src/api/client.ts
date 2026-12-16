@@ -7,7 +7,15 @@ import {
   type UploadRole,
   uploadResponseSchema,
 } from "./photoreal-schema";
-import { defenseSchema, healthSchema } from "./schema";
+import {
+  defenseSchema,
+  healthSchema,
+  type LiveFill,
+  type LiveGate,
+  type LiveMode,
+  liveDefenseStatusSchema,
+  liveFrameResponseSchema,
+} from "./schema";
 
 async function errorDetail(response: Response): Promise<string> {
   const fallback = `${response.status} ${response.statusText}`.trim();
@@ -49,3 +57,32 @@ export const renderTest = (body: RenderRequest) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(renderRequestSchema.parse(body)),
   });
+
+export const getLiveDefenseStatus = () =>
+  request("/api/defense/live/status", liveDefenseStatusSchema);
+
+export interface LiveFrameParams {
+  readonly mode: LiveMode;
+  readonly gate: LiveGate;
+  readonly fill: LiveFill;
+  readonly dilationPx: number;
+  readonly pixelThreshold: number;
+  readonly runYolo: boolean;
+}
+
+export const analyzeLiveFrame = (image: Blob, params: LiveFrameParams) => {
+  const query = new URLSearchParams({
+    mode: params.mode,
+    gate: params.gate,
+    fill: params.fill,
+    dilation_px: String(params.dilationPx),
+    pixel_threshold: String(params.pixelThreshold),
+    run_yolo: String(params.runYolo),
+  });
+
+  return request(`/api/defense/live/frame?${query.toString()}`, liveFrameResponseSchema, {
+    method: "POST",
+    headers: { "Content-Type": image.type || "image/jpeg" },
+    body: image,
+  });
+};
