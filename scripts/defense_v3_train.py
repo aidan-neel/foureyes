@@ -13,6 +13,7 @@ from pathlib import Path
 import torch
 from pydantic import TypeAdapter
 
+from yolo_patch_forge.defense import v3_metrics
 from yolo_patch_forge.defense.detectors.segnet_v3 import (
     ScoreRule,
     V3DetectorEngine,
@@ -22,6 +23,7 @@ from yolo_patch_forge.defense.detectors.v3_roi_refine import RoiRefineConfig
 from yolo_patch_forge.defense.detectors.v3_signals import YOLO_WEIGHTS
 from yolo_patch_forge.defense.lineage import sha256_file
 from yolo_patch_forge.defense.v3_metrics import evaluate_v3, format_v3_val_report
+from yolo_patch_forge.defense.v3_photoreal_bridge import read_photoreal_index
 from yolo_patch_forge.defense.v3_schema import V3_CACHE_DIR, load_v3_sample, read_v3_fit_index
 from yolo_patch_forge.defense.v3_train import V3TrainConfig, train_v3
 
@@ -57,6 +59,7 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--use-forensics", action=argparse.BooleanOptionalAction)
     train.add_argument("--use-yolo-anomaly", action=argparse.BooleanOptionalAction)
     train.add_argument("--pretrained-backbone", action=argparse.BooleanOptionalAction)
+    train.add_argument("--extra-train-index", type=Path)
 
     for field in V3TrainConfig.model_fields:
         if field not in {
@@ -70,11 +73,13 @@ def _parser() -> argparse.ArgumentParser:
             "use_forensics",
             "use_yolo_anomaly",
             "pretrained_backbone",
+            "extra_train_index",
         }:
             train.add_argument("--" + field.replace("_", "-"))
 
     evaluate.add_argument("--checkpoints", type=Path, nargs="+", required=True)
     evaluate.add_argument("--suite", choices=["val", "val_confirm"], default="val")
+    evaluate.add_argument("--index-path", type=Path, help="override per-suite validation index")
     evaluate.add_argument("--batch-size", type=int, default=2)
     evaluate.add_argument("--num-workers", type=int, default=4)
     evaluate.add_argument("--pixel-threshold", type=float, default=0.5)
@@ -148,7 +153,11 @@ def _logits_cache(engine: V3DetectorEngine, root: Path | None) -> Path | None:
 
 @torch.inference_mode()
 def _benchmark(engine: V3DetectorEngine, args: argparse.Namespace) -> dict[str, float]:
-    records = read_v3_fit_index(args.suite, args.cache_dir)
+    records = (
+        read_photoreal_index(args.index_path, suite=args.suite)
+        if args.index_path is not None
+        else read_v3_fit_index(args.suite, args.cache_dir)
+    )
     frames = []
     for i in range(30):
         record = records[i * len(records) // 30]
@@ -191,6 +200,12 @@ def _evaluate(args: argparse.Namespace) -> None:
         args.score_rule or [ScoreRule()],
         _roi_options(args),
     )
+    if args.index_path is not None:
+
+        def _read_override(suite: str, cache_dir: Path):
+            return read_photoreal_index(args.index_path, suite=suite)
+
+        v3_metrics.read_v3_fit_index = _read_override
     reports = []
     options = {
         "cache_dir": args.cache_dir,

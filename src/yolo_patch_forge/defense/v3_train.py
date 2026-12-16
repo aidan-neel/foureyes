@@ -31,6 +31,7 @@ from yolo_patch_forge.defense.detectors.segnet_v3 import (
 from yolo_patch_forge.defense.train_data import augment
 from yolo_patch_forge.defense.v3_losses import V3LossConfig, compute_v3_loss
 from yolo_patch_forge.defense.v3_metrics import evaluate_v3, format_v3_val_report
+from yolo_patch_forge.defense.v3_photoreal_bridge import read_photoreal_index
 from yolo_patch_forge.defense.v3_schema import (
     DEFENSE_V3_DIR,
     V3_CACHE_DIR,
@@ -96,6 +97,7 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     score_rule: ScoreRule = ScoreRule()
     pixel_threshold: float = Field(default=0.5, gt=0, lt=1)
     init_from: Path | None = None
+    extra_train_index: Path | None = None
     seed: int = Field(default=7, ge=0)
     num_workers: int = Field(default=4, ge=0)
 
@@ -378,6 +380,16 @@ def _ema_avg_fn(decay: float):
     return update
 
 
+def load_train_records(
+    cache_dir: Path = V3_CACHE_DIR, extra_train_index: Path | None = None
+) -> list[V3SampleRecord]:
+    records = read_v3_fit_index("train", cache_dir)
+    if extra_train_index is None:
+        return records
+    extra = read_photoreal_index(extra_train_index, suite="train")
+    return [*records, *extra]
+
+
 def train_v3(
     cfg: V3TrainConfig,
     cache_dir: Path = V3_CACHE_DIR,
@@ -385,7 +397,7 @@ def train_v3(
     defense_dir: Path = DEFENSE_V3_DIR,
 ) -> Path:
     torch.manual_seed(cfg.seed)
-    records = read_v3_fit_index("train", cache_dir)
+    records = load_train_records(cache_dir, cfg.extra_train_index)
     folder = defense_dir / "train_runs" / cfg.name
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "config.json").write_text(cfg.model_dump_json(indent=2) + "\n")
