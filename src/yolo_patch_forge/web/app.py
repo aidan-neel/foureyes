@@ -220,6 +220,8 @@ def _add_api_routes(
         dilation_px: Annotated[int, Query(ge=0, le=64)] = 12,
         pixel_threshold: Annotated[float | None, Query(gt=0, lt=1)] = None,
         run_yolo: Annotated[bool, Query()] = True,
+        temporal: Annotated[bool, Query()] = False,
+        session_id: Annotated[str, Query(min_length=1, max_length=64)] = "default",
     ) -> LiveFrameResponse:
         data = await _read_upload(request)
         opts = LiveFrameOptions(
@@ -230,6 +232,8 @@ def _add_api_routes(
             dilation_px=dilation_px,
             pixel_threshold=pixel_threshold,
             run_yolo=run_yolo,
+            temporal=temporal,
+            session_id=session_id,
         )
 
         return await live_queue.submit(lambda: live.analyze_frame(data, opts))
@@ -255,6 +259,8 @@ def _add_api_routes(
         dilation_px: Annotated[int, Query(ge=0, le=64)] = 12,
         pixel_threshold: Annotated[float | None, Query(gt=0, lt=1)] = None,
         run_yolo: Annotated[bool, Query()] = True,
+        temporal: Annotated[bool, Query()] = False,
+        session_id: Annotated[str, Query(min_length=1, max_length=64)] = "default",
     ) -> LiveFrameResponse:
         rgb = await asyncio.to_thread(rtsp.latest_frame)
         opts = LiveFrameOptions(
@@ -265,9 +271,17 @@ def _add_api_routes(
             dilation_px=dilation_px,
             pixel_threshold=pixel_threshold,
             run_yolo=run_yolo,
+            temporal=temporal,
+            session_id=session_id,
         )
 
         return await live_queue.submit(lambda: live.analyze_rgb(rgb, opts))
+
+    @app.post("/api/defense/live/reset")
+    async def defense_live_reset(
+        session_id: Annotated[str | None, Query(max_length=64)] = None,
+    ) -> dict[str, bool]:
+        return {"reset": live.reset_tracker(session_id)}
 
     @app.post("/api/defense/live/unload")
     async def defense_live_unload() -> dict[str, bool]:

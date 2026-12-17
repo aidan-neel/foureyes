@@ -45,6 +45,7 @@ from yolo_patch_forge.defense.v3_train_data import (
     load_train_records,
     sample_weights,  # noqa: F401
 )
+from yolo_patch_forge.defense.v6_motion_comp import apply_active_online_motion_blur
 
 _LOG = logging.getLogger(__name__)
 
@@ -94,6 +95,9 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     v4_train_neg_share: float = Field(default=0.0, ge=0.0, le=0.45)
     v5_webcam_pos_share: float = Field(default=0.0, ge=0.0, le=0.45)
     v5_webcam_neg_share: float = Field(default=0.0, ge=0.0, le=0.45)
+    v6_motion_pos_share: float = Field(default=0.0, ge=0.0, le=0.45)
+    v6_motion_neg_share: float = Field(default=0.0, ge=0.0, le=0.45)
+    motion_blur_prob: float = Field(default=0.0, ge=0.0, le=1.0)
     score_rule: ScoreRule = ScoreRule()
     pixel_threshold: float = Field(default=0.5, gt=0, lt=1)
     distill_teachers: str = ""
@@ -159,6 +163,7 @@ class V3TrainSet(Dataset):
             zoom = (scale, scale * 1.06)
 
         pristine = record.domain == "clean_coco" and rng.random() < 0.70
+        is_v6_motion = (record.view_id or "").startswith("v6_motion:")
         image, mask = augment(
             sample.image,
             sample.mask & bool(record.label),
@@ -168,13 +173,17 @@ class V3TrainSet(Dataset):
             positive=bool(record.label) and not full,
             strength=0.0 if pristine else cfg.photometric,
         )
+        if cfg.motion_blur_prob > 0 and not pristine and not is_v6_motion:
+            blur_rng = np.random.default_rng([cfg.seed, self.epoch, slot, 2])
+            if blur_rng.random() < cfg.motion_blur_prob:
+                image, mask = apply_active_online_motion_blur(image, mask, blur_rng)
         if cfg.grayscale_prob > 0:
             gray_rng = np.random.default_rng([cfg.seed, self.epoch, slot, 1])
             if gray_rng.random() < cfg.grayscale_prob:
                 luma = image @ _LUMA
                 image = np.ascontiguousarray(np.repeat(luma[:, :, None], 3, axis=2))
 
-        if cfg.down_up_prob > 0 and rng.uniform() < cfg.down_up_prob:
+        if cfg.down_up_prob > 0 and not is_v6_motion and rng.uniform() < cfg.down_up_prob:
             scale = float(rng.uniform(0.4, 0.9))
             height, width = image.shape[:2]
             small = (max(1, round(width * scale)), max(1, round(height * scale)))

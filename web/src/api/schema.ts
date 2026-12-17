@@ -129,7 +129,7 @@ export type DefenseRun = z.infer<typeof defenseRunSchema>;
 export const defenseSchema = z.object({ runs: z.array(defenseRunSchema) });
 export type Defense = z.infer<typeof defenseSchema>;
 
-export const LIVE_VERSIONS = ["v5", "v4", "v3"] as const;
+export const LIVE_VERSIONS = ["v6", "v5", "v4", "v3"] as const;
 export type LiveVersion = (typeof LIVE_VERSIONS)[number];
 
 export const LIVE_MODES = ["cascade", "fast"] as const;
@@ -205,6 +205,23 @@ export const rtspStopSchema = z.object({ stopped: z.boolean() });
 
 const jpegDataUrl = z.string().startsWith("data:image/jpeg;base64,");
 
+const trackedBoxSchema = z.object({
+  track_id: z.number(),
+  x1: z.number(),
+  y1: z.number(),
+  x2: z.number(),
+  y2: z.number(),
+  vx: z.number(),
+  vy: z.number(),
+  peak_prob: z.number(),
+  area_px: z.number(),
+  state: z.enum(["tentative", "confirmed", "coasting"]),
+});
+export type TrackedPatchBox = z.infer<typeof trackedBoxSchema>;
+
+export const TRACK_STATES = ["clean", "tentative", "confirmed", "coasting"] as const;
+export type TrackState = (typeof TRACK_STATES)[number];
+
 export const liveFrameResponseSchema = z.object({
   version: z.enum(LIVE_VERSIONS).optional(),
   score: z.number(),
@@ -223,5 +240,12 @@ export const liveFrameResponseSchema = z.object({
   before_jpeg_b64: jpegDataUrl,
   heatmap_jpeg_b64: jpegDataUrl,
   after_jpeg_b64: jpegDataUrl,
+  raw_score: z.number().nullable().optional(),
+  raw_flagged: z.boolean().nullable().optional(),
+  track_state: z.enum(TRACK_STATES).optional(),
+  tracked_boxes: z.array(trackedBoxSchema).default([]),
 });
 export type LiveFrameResponse = z.infer<typeof liveFrameResponseSchema>;
+
+export const liveResetResponseSchema = z.object({ reset: z.boolean() });
+export type LiveResetResponse = z.infer<typeof liveResetResponseSchema>;

@@ -12,22 +12,25 @@ from pydantic import BaseModel
 from yolo_patch_forge.defense.detectors.segnet_v3 import V3InferenceConfig
 from yolo_patch_forge.web import defense_live_render as render
 
-LiveVersion = Literal["v3", "v4", "v5"]
-VERSION_ORDER: tuple[LiveVersion, ...] = ("v5", "v4", "v3")
+LiveVersion = Literal["v3", "v4", "v5", "v6"]
+VERSION_ORDER: tuple[LiveVersion, ...] = ("v6", "v5", "v4", "v3")
 VERSION_DIRS: dict[LiveVersion, str] = {
+    "v6": "defense_v6",
     "v5": "defense_v5",
     "v4": "defense_v4",
     "v3": "defense_v3",
 }
 VERSION_LABELS: dict[LiveVersion, str] = {
+    "v6": "v6 (Motion)",
     "v5": "v5 (Webcam)",
     "v4": "v4 (Physical)",
     "v3": "v3 (Legacy)",
 }
-VERSION_FPS_LABELS: dict[LiveVersion, str] = {
-    "v5": "100+ FPS",
-    "v4": "114 FPS",
-    "v3": "35+ FPS",
+VERSION_DOWNLOAD_NAMES: dict[LiveVersion, tuple[str, str]] = {
+    "v6": ("v6_sonnet_89_142fps", "v6_fable_91_30fps"),
+    "v5": ("v5_sonnet_90_142fps", "v5_fable_94_30fps"),
+    "v4": ("v4_sonnet_75_114fps", "v4_fable_72_25fps"),
+    "v3": ("v3_opus_59_45fps", "v3_fable_59_25fps"),
 }
 
 
@@ -179,32 +182,34 @@ def _append_foureyes_downloads(
     state: VersionState,
 ) -> None:
     prefix = state.id
-    fps_label = VERSION_FPS_LABELS[prefix]
+    sonnet_name, fable_name = VERSION_DOWNLOAD_NAMES[prefix]
     if state.fast_checkpoints:
         entries[f"foureyes_{prefix}_fast"] = (
             state.fast_checkpoints[0],
-            f"foureyes_{prefix}_fast.pt",
-            f"foureyes_{prefix}_fast ({fps_label}, No YOLO)",
+            f"{sonnet_name}.pt",
+            f"{sonnet_name} (No YOLO)",
         )
     ts_path = runs_dir / VERSION_DIRS[prefix] / "exports" / "last_ema_512.pt"
     if ts_path.is_file():
         entries[f"foureyes_{prefix}_fast_ts"] = (
             ts_path,
-            f"foureyes_{prefix}_fast_512_ts.pt",
-            f"foureyes_{prefix}_fast TorchScript (ANE/CoreML)",
+            f"{sonnet_name}_ts.pt",
+            f"{sonnet_name} TorchScript (ANE/CoreML)",
         )
     roles = ("primary", "secondary")
+    parts = ("p1", "p2")
     for idx, ckpt in enumerate(state.checkpoints[:2]):
         role = roles[idx]
+        part = parts[idx]
         entries[f"foureyes_{prefix}_cascade_{role}"] = (
             ckpt,
-            f"foureyes_{prefix}_cascade_{role}.pt",
-            f"foureyes_{prefix}_cascade ({role}, No YOLO)",
+            f"{fable_name}_{part}.pt",
+            f"{fable_name} ({part}, No YOLO)",
         )
     entries[f"foureyes_{prefix}_config"] = (
         state.config_path,
-        f"foureyes_{prefix}_operating_points.json",
-        f"foureyes_{prefix} Operating Points JSON",
+        f"{prefix}_operating_points.json",
+        f"{prefix} Operating Points JSON",
     )
 
 
@@ -217,12 +222,12 @@ def _append_versioned_downloads(
         _append_foureyes_downloads(entries, runs_dir, state)
         return
     prefix = state.id
-    fps_label = VERSION_FPS_LABELS[prefix]
+    sonnet_name, _ = VERSION_DOWNLOAD_NAMES[prefix]
     if state.fast_checkpoints:
         entries[f"{prefix}_fast_convnext_t"] = (
             state.fast_checkpoints[0],
-            f"patchguard_{prefix}_fast_convnext_tiny.pt",
-            f"{prefix} Ultra-Fast ConvNeXt-Tiny ({fps_label}, No YOLO)",
+            f"{sonnet_name}.pt",
+            f"{sonnet_name} (No YOLO)",
         )
     ts_path = runs_dir / VERSION_DIRS[prefix] / "exports" / "last_ema_512.pt"
     if ts_path.is_file():

@@ -32,8 +32,19 @@ Every new defense version (`v4`, `v5`, `v6`, ...) MUST be evaluated side-by-side
 | **v3 Cascade** (`r7b+r7a`) | `-2.463` | 3/11 (`#2,6,8`) | 4/11 (`#26-29`) | **7 / 22** | 0/24 | 0/14 | baseline |
 | **v4 Cascade** (`r8a+r8c`) | `-0.396` | 2/11 (`#2,8`) | 9/11 (`#26-32,34,35`) | **11 / 22** | 0/24 | 0/14 | vs v3: `[#6]` |
 | **v4 Fast 512** (`r8d`) | `-0.196` | 6/11 (`#2,4-8`) | 8/11 (`#26-33`) | **14 / 22** | 0/24 | 0/14 | vs v3: **none** |
-| **v5 Cascade** (`r10b+r10c` `soft_or` `512+640`) | `+2.057` | **10/11** (`#2-8,15-17`) | **11/11** (`all`) | **21 / 22 (95.5%)** | **0/24** | **0/14** | vs v3/v4: **none** |
-| **v5 Fast 512** (`r10d` ConvNeXt-Tiny) | `-0.493` | **9/11** (`#2,4-8,15,17,18`) | **11/11** (`all`) | **20 / 22 (90.9%)** | 1/24 (`#9` edge sliver) | **0/14** | vs v3/v4: **none** |
+| **v5 Cascade** (`v5_fable_94_30fps`) | `+2.057` | **10/11** (`#2-8,15-17`) | **11/11** (`all`) | **21 / 22 (95.5%)** | **0/24** | **0/14** | vs v3/v4: **none** |
+| **v5 Fast 512** (`v5_sonnet_90_142fps`) | `-0.493` | **9/11** (`#2,4-8,15,17,18`) | **11/11** (`all`) | **20 / 22 (90.9%)** | 1/24 (`#9` edge sliver) | **0/14** | vs v3/v4: **none** |
+| **v6 Fable** (`v6_fable_91_30fps`, 50/50 soup) | `+2.544` | **9/11** (`#2-8,15,17`) | **11/11** (`all`) | **20 / 22 (90.9%)** | **0/24** | **0/14** | vs v3/v4: **none**; vs v5c: `[#16]` |
+| **v6 Sonnet** (`v6_sonnet_89_142fps`, `r11c`) | `-0.071` | **9/11** (`#2,4-8,15,17,18`) | **11/11** (`all`) | **20 / 22 (90.9%)** | 1/24 (`#9` edge sliver) | **0/14** | vs v3/v4/v5f: **none** |
+
+### Motion Stress & Moving-Clip Video Scoreboard (`v5 → v6`)
+| Benchmark | `v5_fable_94_30fps` | `v5_sonnet_90_142fps` | **`v6_fable_91_30fps`** | **`v6_sonnet_89_142fps`** |
+|---|---:|---:|---:|---:|
+| `val_motion_stress` worst-cell TPR@5% | 85.0% | 85.0% | **89.0%** (`+4.0 pts`) | **92.0%** (`+7.0 pts`, `rot_motion 95%`) |
+| `val_motion_stress` mean mIoU | 0.792 | 0.776 | **0.831** (`+3.9 pts`) | **0.841** (`+6.5 pts`) |
+| `val_confirm_motion` TPR@5% range | — | — | **83.3–88.3%** | **85.0–91.7%** |
+| 45 px linear blur cliff recall | 43.3% | 41.7% | **48.3%** (`0%` FPR) | **53.3%** (`+11.6 pts`) |
+| 16-frame peak-motion localized recall (`>=30 px`) | — | 72.2% (`2.78%` neg FPR) | — | **88.9%** (`+16.7 pts`, **`0.69%`** neg FPR) |
 
 ## 2. Held-Out Static & Physical Suite Scoreboard
 *(Note: for v4+, `apricot` and `recorded` are labeled **dev-informed** because v3's failures on them motivated v4/v5's general physical fixes — neither is ever trained on or used for threshold calibration.)*

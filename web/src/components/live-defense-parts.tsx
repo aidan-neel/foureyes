@@ -1,8 +1,28 @@
 import { SegmentedControl } from "@neel-ui/react";
+import type { TrackState } from "../api/schema";
+
+export const TRACK_STATE_LABELS = {
+  confirmed: "CONFIRMED",
+  coasting: "COASTING (motion)",
+  tentative: "TENTATIVE",
+} as const;
+
+export function trackStateTone(state: TrackState): "success" | "accent" | "warning" {
+  if (state === "confirmed") return "success";
+  if (state === "coasting") return "accent";
+  return "warning";
+}
+
+export function newSessionId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export const MODE_LABELS = {
-  cascade: "Cascade (Max Robust)",
-  fast: "Fast Single (100+ FPS)",
+  cascade: "Fable (Max Robust)",
+  fast: "Sonnet (142 FPS)",
 } as const;
 const MODE_VALUES = ["cascade", "fast"] as const;
 export const MODE_OPTIONS = MODE_VALUES.map((value) => ({

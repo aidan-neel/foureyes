@@ -16,6 +16,7 @@ import {
   type LiveVersion,
   liveDefenseStatusSchema,
   liveFrameResponseSchema,
+  liveResetResponseSchema,
   rtspStatusSchema,
   rtspStopSchema,
 } from "./schema";
@@ -72,6 +73,8 @@ export interface LiveFrameParams {
   readonly dilationPx: number;
   readonly pixelThreshold: number;
   readonly runYolo: boolean;
+  readonly temporal: boolean;
+  readonly sessionId: string;
 }
 
 function liveFrameQuery(params: LiveFrameParams): string {
@@ -82,6 +85,8 @@ function liveFrameQuery(params: LiveFrameParams): string {
     dilation_px: String(params.dilationPx),
     pixel_threshold: String(params.pixelThreshold),
     run_yolo: String(params.runYolo),
+    temporal: String(params.temporal),
+    session_id: params.sessionId,
   });
   if (params.version) query.set("version", params.version);
 
@@ -111,3 +116,10 @@ export const analyzeRtspFrame = (params: LiveFrameParams) =>
   request(`/api/defense/live/rtsp/frame?${liveFrameQuery(params)}`, liveFrameResponseSchema, {
     method: "POST",
   });
+
+export const resetLiveTracker = (sessionId: string) =>
+  request(
+    `/api/defense/live/reset?session_id=${encodeURIComponent(sessionId)}`,
+    liveResetResponseSchema,
+    { method: "POST" },
+  );
