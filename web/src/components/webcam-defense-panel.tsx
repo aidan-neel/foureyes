@@ -1,4 +1,4 @@
-import { Upload } from "@mynaui/icons-react";
+import { Download, Upload } from "@mynaui/icons-react";
 import { Button, Pill, SegmentedControl, Spinner, StatusNotice, Switch } from "@neel-ui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { analyzeLiveFrame, getLiveDefenseStatus, type LiveFrameParams } from "../api/client";
@@ -28,6 +28,11 @@ type DilationValue = (typeof DILATION_VALUES)[number];
 type ThresholdValue = (typeof THRESHOLD_VALUES)[number];
 const PANEL = "rounded-card bg-chrome p-3 shadow-[inset_0_0_0_1px_var(--color-line)]";
 const formatScore = (value: number | null) => (value === null ? "–" : value.toFixed(3));
+const formatBytes = (bytes: number) => {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${bytes} B`;
+};
 
 interface ChoiceProps<Value extends string> {
   readonly label: string;
@@ -344,6 +349,30 @@ export function WebcamDefensePanel() {
           aspect="aspect-[4/3]"
         />
       </div>
+      {status && status.downloads.length > 0 ? (
+        <section aria-label="Download checkpoints" className={`flex flex-col gap-2 ${PANEL}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-fg text-sm">Download Checkpoints</span>
+            <span className="text-fg-muted text-meta">
+              Direct download for local M5 Pro / Localizer porting
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {status.downloads.map((item) => (
+              <a
+                key={item.id}
+                href={item.url}
+                download={item.filename}
+                className="inline-flex items-center gap-1.5 rounded-md bg-surface px-2.5 py-1.5 font-medium text-fg text-xs shadow-[inset_0_0_0_1px_var(--color-line)] transition-colors hover:bg-hover"
+              >
+                <Download className="h-3.5 w-3.5 text-fg-muted" />
+                <span>{item.label}</span>
+                <span className="text-fg-muted">({formatBytes(item.size_bytes)})</span>
+              </a>
+            ))}
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }

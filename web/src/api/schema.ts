@@ -149,6 +149,15 @@ const liveDetectionSchema = z.object({
 });
 export type LiveDetection = z.infer<typeof liveDetectionSchema>;
 
+const liveDownloadFileSchema = z.object({
+  id: z.string(),
+  filename: z.string(),
+  label: z.string(),
+  size_bytes: z.number(),
+  url: z.string(),
+});
+export type LiveDownloadFile = z.infer<typeof liveDownloadFileSchema>;
+
 export const liveDefenseStatusSchema = z.object({
   ready: z.boolean(),
   frozen_utc: z.string().nullable(),
@@ -162,6 +171,7 @@ export const liveDefenseStatusSchema = z.object({
   models_loaded: z.boolean(),
   device: z.string(),
   error: z.string().nullable(),
+  downloads: z.array(liveDownloadFileSchema).default([]),
 });
 export type LiveDefenseStatus = z.infer<typeof liveDefenseStatusSchema>;
 

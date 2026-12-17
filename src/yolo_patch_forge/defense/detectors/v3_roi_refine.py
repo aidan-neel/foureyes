@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -11,6 +12,8 @@ import torch
 import torch.nn.functional as F
 from pydantic import BaseModel, Field
 from torch import Tensor, nn
+
+from yolo_patch_forge.defense.detectors.v3_signals import pool_peaks
 
 if TYPE_CHECKING:
     from yolo_patch_forge.defense.detectors.segnet_v3 import V3DetectorEngine
@@ -27,6 +30,7 @@ class RoiRefineConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     blend_alpha: float = Field(default=0.65, ge=0, le=1)
     window_kind: Literal["flat_top", "hann"] = "flat_top"
     skip_yolo_on_roi: bool = True
+    skip_above_logit: float | None = None
 
 
 @dataclass(frozen=True)
@@ -104,12 +108,22 @@ def refine_logits_roi(
     if not cfg.blend_alpha:
         return coarse_logits
 
+    trigger_logit = math.log(cfg.trigger_prob / (1.0 - cfg.trigger_prob))
+    if float(coarse_logits.amax().item()) <= trigger_logit:
+        return coarse_logits
+
+    skipped: set[int] = set()
+    if cfg.skip_above_logit is not None:
+        peaks = pool_peaks(coarse_logits, (12,))[:, 0]
+        skipped = set(torch.nonzero(peaks >= cfg.skip_above_logit).flatten().tolist())
+
     pooled = F.avg_pool2d(coarse_logits.sigmoid(), _STRIDE, ceil_mode=True)
     grids = pooled[:, 0].to("cpu", torch.float32).numpy()
     h, w = images.shape[-2:]
     proposals = [
         (index, window)
         for index, grid in enumerate(grids)
+        if index not in skipped
         for window in _proposals(grid, h, w, cfg)
     ]
     if not proposals:

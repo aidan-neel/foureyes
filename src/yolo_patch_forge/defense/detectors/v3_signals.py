@@ -180,9 +180,9 @@ class YoloAnomalyExtractor:
     @torch.no_grad()
     def __call__(self, images: Tensor) -> Tensor:
         if self.device != images.device:
-            nn.utils.convert_conv2d_weight_memory_format(
-                self.detector.to(images.device), torch.channels_last
-            )
+            self.detector = self.detector.to(images.device)
+            if images.is_cuda:
+                nn.utils.convert_conv2d_weight_memory_format(self.detector, torch.channels_last)
             self.device = images.device
             self._graphs.clear()
 

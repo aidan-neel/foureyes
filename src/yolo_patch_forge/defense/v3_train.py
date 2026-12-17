@@ -6,7 +6,7 @@ import json
 import logging
 import math
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal, Self
@@ -14,6 +14,7 @@ from typing import Literal, Self
 import cv2
 import numpy as np
 import torch
+import torch.nn.functional as F
 from pydantic import BaseModel, Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator
 from torch import Tensor, nn
 from torch.optim.swa_utils import AveragedModel
@@ -32,35 +33,22 @@ from yolo_patch_forge.defense.detectors.segnet_v3 import (
 from yolo_patch_forge.defense.train_data import augment
 from yolo_patch_forge.defense.v3_losses import V3LossConfig, compute_v3_loss
 from yolo_patch_forge.defense.v3_metrics import evaluate_v3, format_v3_val_report
-from yolo_patch_forge.defense.v3_photoreal_bridge import read_photoreal_index
 from yolo_patch_forge.defense.v3_schema import (
     DEFENSE_V3_DIR,
     V3_CACHE_DIR,
     V3SampleRecord,
     load_v3_sample,
-    read_v3_fit_index,
+)
+from yolo_patch_forge.defense.v3_train_data import (
+    DEFAULT_SHARES,
+    draw_epoch,
+    load_train_records,
+    sample_weights,  # noqa: F401
 )
 
 _LOG = logging.getLogger(__name__)
 
-DEFAULT_SHARES = {
-    "v1_render:1": 0.09,
-    "synth_2d:1": 0.08,
-    "dust2_shirt:1": 0.11,
-    "dust2_poster:1": 0.07,
-    "photoreal:1": 0.09,
-    "cross_arch:1": 0.06,
-    "v1_render:0": 0.06,
-    "synth_2d:0": 0.05,
-    "dust2_shirt:0": 0.12,
-    "dust2_poster:0": 0.06,
-    "photoreal:0": 0.07,
-    "cross_arch:0": 0.05,
-    "clean_coco:0": 0.09,
-}
-
 _LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
-_PR_OTHER_MODES = ("v4", "poster_handheld", "poster_wall", "cloth_v2")
 
 
 class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
@@ -73,6 +61,7 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     use_recon_ae: bool = False
     recon_ae_checkpoint: Path | None = None
     aux_dropout_prob: float = Field(default=0.45, ge=0, le=1)
+    forensics_dropout_prob: float = Field(default=0.0, ge=0, le=1)
     epochs: PositiveInt = 8
     samples_per_epoch: PositiveInt = 4096
     micro_batch_size: PositiveInt = 2
@@ -100,10 +89,15 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     photoreal_real_pos_share: float = Field(default=0.0, ge=0.0, le=0.25)
     photoreal_real_neg_share: float = Field(default=0.0, ge=0.0, le=0.25)
     photoreal_real_v5_frac: float = Field(default=0.5, ge=0.0, le=1.0)
+    v4_train_pos_share: float = Field(default=0.0, ge=0.0, le=0.45)
+    v4_train_neg_share: float = Field(default=0.0, ge=0.0, le=0.45)
     score_rule: ScoreRule = ScoreRule()
     pixel_threshold: float = Field(default=0.5, gt=0, lt=1)
+    distill_teachers: str = ""
+    distill_weight: NonNegativeFloat = 0.0
+    distill_temp: PositiveFloat = 2.0
     init_from: Path | None = None
-    extra_train_index: Path | None = None
+    extra_train_index: Path | str | None = None
     seed: int = Field(default=7, ge=0)
     num_workers: int = Field(default=4, ge=0)
 
@@ -120,131 +114,6 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
             raise ValueError(f"use positive total weight across groups {sorted(DEFAULT_SHARES)}")
 
         return self
-
-
-def sample_weights(
-    records: Sequence[V3SampleRecord],
-    shares: Mapping[str, float],
-    tiny_pos_boost: float = 1.0,
-    tiny_neg_boost: float = 1.0,
-    photoreal_real_v5_frac: float = 0.5,
-) -> np.ndarray:
-    if any(r.suite != "train" for r in records):
-        raise ValueError("training sampler accepts train records only")
-
-    real = shares.get("photoreal_real:1", 0) > 0 or shares.get("photoreal_real:0", 0) > 0
-    views = [(r.view_id or "").removeprefix("photoreal_real:") for r in records]
-    hits = [real and (r.view_id or "").startswith("photoreal_real:") for r in records]
-    groups = [
-        f"photoreal_real:{r.label}" if hit else f"{r.domain}:{r.label}"
-        for r, hit in zip(records, hits, strict=True)
-    ]
-    keys = [
-        ("photoreal_real", view, r.lineage_id or r.sample_id)
-        if g == "photoreal_real:1"
-        else (r.domain, r.lineage_id or r.sample_id)
-        for r, view, g in zip(records, views, groups, strict=True)
-    ]
-    counts = Counter(key for key, r in zip(keys, records, strict=True) if r.label)
-    weights = np.array(
-        [1.0 / counts.get(k, 1) if r.label else 1.0 for k, r in zip(keys, records, strict=True)]
-    )
-    for i, record in enumerate(records):
-        if not 0 < record.visible_pixels < 1024:
-            continue
-        if record.label:
-            weights[i] *= tiny_pos_boost
-        elif record.kind == "benign":
-            weights[i] *= tiny_neg_boost
-    totals: dict[tuple[str, str], float] = defaultdict(float)
-    for g, view, weight in zip(groups, views, weights, strict=True):
-        totals[(g, view if g == "photoreal_real:1" else "")] += weight
-
-    other = (1.0 - photoreal_real_v5_frac) / len(_PR_OTHER_MODES)
-    targets = {"v5": photoreal_real_v5_frac, **dict.fromkeys(_PR_OTHER_MODES, other)}
-    for i, (g, view) in enumerate(zip(groups, views, strict=True)):
-        total = totals[(g, view if g == "photoreal_real:1" else "")]
-        extra = targets.get(view, 0.0) if g == "photoreal_real:1" else 1.0
-        weights[i] *= shares.get(g, 0.0) * extra / total if total else 0.0
-
-    if not weights.sum():
-        raise ValueError("no training records match the configured domain shares")
-
-    return weights / weights.sum()
-
-
-def _cap_negative_repeats(
-    draws: np.ndarray,
-    records: Sequence[V3SampleRecord],
-    weights: np.ndarray,
-    max_repeats: int,
-    rng: np.random.Generator,
-) -> np.ndarray:
-    counts = np.bincount(draws, minlength=len(records))
-    negative = np.array([not record.label for record in records])
-    excess = np.flatnonzero(negative & (counts > max_repeats))
-    if not excess.size:
-        return draws
-
-    draws = draws.copy()
-    slots: dict[int, list[int]] = defaultdict(list)
-    for slot, index in enumerate(draws.tolist()):
-        slots[index].append(slot)
-
-    for index in excess.tolist():
-        for slot in slots[index][max_repeats:]:
-            available = negative & (counts < max_repeats)
-            if not available.any():
-                return draws
-            probability = weights * available
-            total = probability.sum()
-            if total <= 0:
-                return draws
-            replacement = int(rng.choice(len(records), p=probability / total))
-            draws[slot] = replacement
-            counts[index] -= 1
-            counts[replacement] += 1
-
-    return draws
-
-
-def draw_epoch(
-    records: Sequence[V3SampleRecord],
-    cfg: V3TrainConfig,
-    hardness: Mapping[int, float],
-    rng: np.random.Generator,
-) -> np.ndarray:
-    pos, neg = cfg.photoreal_real_pos_share, cfg.photoreal_real_neg_share
-    shares = dict(cfg.domain_shares)
-    if pos > 0 or neg > 0:
-        rest = 1.0 - pos - neg
-        total = sum(shares.values())
-        shares = {name: value / total * rest for name, value in shares.items()}
-        shares["photoreal_real:1"], shares["photoreal_real:0"] = pos, neg
-
-    weights = sample_weights(
-        records, shares, cfg.tiny_pos_boost, cfg.tiny_neg_boost, cfg.photoreal_real_v5_frac
-    )
-    draws = rng.choice(len(records), size=cfg.samples_per_epoch, p=weights)
-    slots = [i for i, index in enumerate(draws) if not records[int(index)].label]
-    quota = int(len(slots) * cfg.hard_neg_replay_frac)
-
-    if not hardness or not quota:
-        return _cap_negative_repeats(draws, records, weights, cfg.hard_neg_max_repeats, rng)
-
-    hardest: dict[str, list[int]] = defaultdict(list)
-    for i in sorted(hardness, key=hardness.__getitem__, reverse=True):
-        if not records[i].label:
-            hardest[records[i].domain].append(i)
-
-    used = Counter()
-    for slot in rng.choice(slots, size=quota, replace=False):
-        domain = records[draws[slot]].domain
-        if used[domain] < len(hardest[domain]):
-            draws[slot] = hardest[domain][used[domain]]
-            used[domain] += 1
-
-    return _cap_negative_repeats(draws, records, weights, cfg.hard_neg_max_repeats, rng)
 
 
 class V3TrainSet(Dataset):
@@ -318,6 +187,7 @@ def _initial_model(cfg: V3TrainConfig, device: str) -> PatchSegNetV3:
         use_recon_ae=cfg.use_recon_ae,
         recon_ae_checkpoint=cfg.recon_ae_checkpoint,
         aux_dropout_prob=cfg.aux_dropout_prob,
+        forensics_dropout_prob=cfg.forensics_dropout_prob,
     )
 
     if cfg.init_from is not None:
@@ -327,8 +197,62 @@ def _initial_model(cfg: V3TrainConfig, device: str) -> PatchSegNetV3:
         state = target.state_dict()
         state.update({k: v for k, v in model.state_dict().items() if k in state})
         target.load_state_dict(state)
+        target.forensics_dropout_prob = cfg.forensics_dropout_prob
 
     return target.to(device)
+
+
+def _load_distill_teachers(cfg: V3TrainConfig, device: str) -> list[nn.Module]:
+    if not cfg.distill_teachers or cfg.distill_weight <= 0:
+        return []
+
+    teachers: list[nn.Module] = []
+    for raw in cfg.distill_teachers.split(","):
+        name = raw.strip()
+        if not name:
+            continue
+
+        teacher = load_v3_checkpoint(Path(name), device).to(device)
+        teachers.append(teacher.eval().requires_grad_(False))
+    if not teachers:
+        raise ValueError("distill_teachers must name at least one checkpoint")
+
+    return teachers
+
+
+def teacher_probability(
+    teachers: Sequence[nn.Module],
+    images: Tensor,
+    temp: float,
+    size: Sequence[int],
+) -> Tensor:
+    with torch.inference_mode():
+        probs = []
+        for teacher in teachers:
+            logits = teacher(images).float()
+            if logits.shape[-2:] != tuple(size):
+                logits = F.interpolate(
+                    logits, size=list(size), mode="bilinear", align_corners=False
+                )
+            probs.append((logits / temp).sigmoid())
+
+    return torch.stack(probs).mean(0)
+
+
+def distillation_loss(
+    student_logits: Tensor,
+    teachers: Sequence[nn.Module],
+    images: Tensor,
+    weight: float,
+    temp: float,
+) -> Tensor:
+    if not teachers or weight <= 0:
+        return student_logits.new_zeros(())
+
+    target = teacher_probability(teachers, images, temp, student_logits.shape[-2:])
+    loss = F.binary_cross_entropy_with_logits(student_logits.float() / temp, target)
+
+    return weight * (temp * temp) * loss
 
 
 def _schedule(
@@ -355,6 +279,7 @@ def _train_epoch(
     dataset: V3TrainSet,
     hardness: dict[int, float],
     device: str,
+    teachers: Sequence[nn.Module] = (),
 ) -> dict[str, float]:
     model.train()
     cfg = dataset.cfg
@@ -367,12 +292,20 @@ def _train_epoch(
     step_size = cfg.micro_batch_size * cfg.grad_accum_steps
 
     for batch, (images, masks, indices) in enumerate(loader):
-        images = images.to(device, memory_format=torch.channels_last, non_blocking=True)
+        memory = torch.channels_last if cuda else torch.contiguous_format
+        images = images.to(device, memory_format=memory, non_blocking=True)
         masks = masks.to(device, non_blocking=True)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=cuda):
             logits = model(images)
 
         loss, components = compute_v3_loss(logits, masks, cfg.loss)
+        if teachers and cfg.distill_weight > 0:
+            distill = distillation_loss(
+                logits, teachers, images, cfg.distill_weight, cfg.distill_temp
+            )
+            loss = loss + distill
+            components["distill"] = float(distill.detach())
+            components["total"] += components["distill"]
         start = (batch // cfg.grad_accum_steps) * step_size
         count = min(step_size, len(dataset) - start)
         (loss * (len(images) / count)).backward()
@@ -409,15 +342,6 @@ def _ema_avg_fn(decay: float):
     return update
 
 
-def load_train_records(
-    cache_dir: Path = V3_CACHE_DIR, extra_train_index: Path | None = None
-) -> list[V3SampleRecord]:
-    records = read_v3_fit_index("train", cache_dir)
-    if extra_train_index is None:
-        return records
-    return [*records, *read_photoreal_index(extra_train_index, suite="train")]
-
-
 def train_v3(
     cfg: V3TrainConfig,
     cache_dir: Path = V3_CACHE_DIR,
@@ -435,7 +359,9 @@ def train_v3(
 
     started = time.perf_counter()
     model = _initial_model(cfg, device)
-    nn.utils.convert_conv2d_weight_memory_format(model, torch.channels_last)
+    if cuda:
+        nn.utils.convert_conv2d_weight_memory_format(model, torch.channels_last)
+    teachers = _load_distill_teachers(cfg, device)
     ema = AveragedModel(model, multi_avg_fn=_ema_avg_fn(cfg.ema_decay))
     assert isinstance(ema.module, PatchSegNetV3)
     param_groups = [
@@ -454,7 +380,9 @@ def train_v3(
     best = -math.inf
     for epoch in range(1, cfg.epochs + 1):
         dataset = V3TrainSet(records, cfg, cache_dir, epoch, hardness)
-        losses = _train_epoch(model, ema, optimizer, schedule, dataset, hardness, device)
+        losses = _train_epoch(
+            model, ema, optimizer, schedule, dataset, hardness, device, teachers=teachers
+        )
         report = evaluate_v3(
             engine,
             "val",

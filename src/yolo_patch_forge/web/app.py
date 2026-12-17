@@ -227,6 +227,11 @@ def _add_api_routes(
     async def defense_live_unload() -> dict[str, bool]:
         return {"unloaded": await live_queue.unload()}
 
+    @app.get("/api/defense/live/downloads/{file_id}")
+    def defense_live_download(file_id: str) -> FileResponse:
+        path, filename = live.download_file(file_id)
+        return FileResponse(path, filename=filename, media_type="application/octet-stream")
+
 
 def _add_spa_routes(app: FastAPI, dist: Path) -> None:
     """Serve the built frontend, answering unknown client-side routes with its index page."""

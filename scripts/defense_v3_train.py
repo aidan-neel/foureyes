@@ -24,7 +24,12 @@ from yolo_patch_forge.defense.detectors.v3_signals import YOLO_WEIGHTS
 from yolo_patch_forge.defense.lineage import sha256_file
 from yolo_patch_forge.defense.v3_metrics import evaluate_v3, format_v3_val_report
 from yolo_patch_forge.defense.v3_photoreal_bridge import read_photoreal_index
-from yolo_patch_forge.defense.v3_schema import V3_CACHE_DIR, load_v3_sample, read_v3_fit_index
+from yolo_patch_forge.defense.v3_schema import (
+    DEFENSE_V3_DIR,
+    V3_CACHE_DIR,
+    load_v3_sample,
+    read_v3_fit_index,
+)
 from yolo_patch_forge.defense.v3_train import V3TrainConfig, train_v3
 
 
@@ -51,6 +56,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--cache-dir", type=Path, default=V3_CACHE_DIR)
 
     train.add_argument("--config", type=Path, help="JSON config, overridden by explicit flags")
+    train.add_argument("--defense-dir", type=Path, default=DEFENSE_V3_DIR)
     train.add_argument("--score-rule", type=_rule)
     train.add_argument("--loss", type=json.loads, help="JSON V3LossConfig object")
     train.add_argument("--domain-shares", type=json.loads, help="JSON group to weight mapping")
@@ -58,8 +64,16 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--use-highpass", action=argparse.BooleanOptionalAction)
     train.add_argument("--use-forensics", action=argparse.BooleanOptionalAction)
     train.add_argument("--use-yolo-anomaly", action=argparse.BooleanOptionalAction)
+    train.add_argument(
+        "--no-yolo-anomaly", dest="use_yolo_anomaly", action="store_false", default=None
+    )
     train.add_argument("--pretrained-backbone", action=argparse.BooleanOptionalAction)
-    train.add_argument("--extra-train-index", type=Path)
+    train.add_argument("--distill-teachers", help="comma-separated frozen teacher checkpoints")
+    train.add_argument("--distill-weight", type=float, help="soft logit distillation weight")
+    train.add_argument("--distill-temp", type=float, help="distillation temperature")
+    train.add_argument(
+        "--extra-train-index", type=str, help="JSONL index path or comma-separated paths"
+    )
 
     for field in V3TrainConfig.model_fields:
         if field not in {
@@ -72,6 +86,9 @@ def _parser() -> argparse.ArgumentParser:
             "recon_ae_checkpoint",
             "use_forensics",
             "use_yolo_anomaly",
+            "distill_teachers",
+            "distill_weight",
+            "distill_temp",
             "pretrained_backbone",
             "extra_train_index",
         }:
@@ -131,7 +148,7 @@ def _train(args: argparse.Namespace) -> None:
             values[field] = value
 
     cfg = V3TrainConfig.model_validate(values)
-    folder = train_v3(cfg, args.cache_dir, args.device)
+    folder = train_v3(cfg, args.cache_dir, args.device, defense_dir=args.defense_dir)
     print(folder)
 
 

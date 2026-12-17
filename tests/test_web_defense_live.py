@@ -191,3 +191,23 @@ def test_live_unload_releases_models_and_reloads_on_next_frame(setup):
     assert client.post("/api/defense/live/unload").json() == {"unloaded": False}
     assert _frame(client).status_code == 200
     assert len(loads) == 2
+
+
+def test_live_downloads_serve_allowlisted_checkpoints_and_reject_unknown(setup):
+    client, _ = setup
+    status = client.get("/api/defense/live/status").json()
+    downloads = {item["id"]: item for item in status["downloads"]}
+
+    assert {"yolo11n", "config"} <= downloads.keys()
+    assert len(downloads) == 4
+    yolo_resp = client.get(downloads["yolo11n"]["url"])
+    assert yolo_resp.status_code == 200
+    assert yolo_resp.content == b"fake"
+    assert 'filename="yolo11n.pt"' in yolo_resp.headers["content-disposition"]
+
+    cfg_resp = client.get(downloads["config"]["url"])
+    assert cfg_resp.status_code == 200
+    assert json.loads(cfg_resp.content)["git_head"] == "f489f95"
+
+    assert client.get("/api/defense/live/downloads/not_a_real_id").status_code == 404
+    assert client.get("/api/defense/live/downloads/..").status_code == 404

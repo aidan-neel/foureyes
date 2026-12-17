@@ -1,0 +1,119 @@
+{
+  "version": "defense_v4",
+  "frozen_utc": "2026-12-16T23:57:50.996867+00:00",
+  "git_head": "0c05085d1320dd042821d3a40f0dc21ef225ea44",
+  "checkpoints": {
+    "runs/defense_v4/train_runs/r8a_convnext_s_v4_warm/last_ema.pt": "e446e1bfc2bc52ebe2c75ec0532a887893f7352db3447744d9702a33e4855c2d",
+    "runs/defense_v4/train_runs/r8c_swinv2_t_v4_warm/last_ema.pt": "75fce578863357dd139dc9c8c6446044e837913065b0f37a94816965bfe1d4d4",
+    "runs/defense_v4/train_runs/r8d_convnext_t_v4_distilled/last_ema.pt": "abcc35102c2cec7014fa3b28a8864a26a864495a7a70b55f4657b20ee03dc767"
+  },
+  "inference": {
+    "checkpoints": [
+      "runs/defense_v4/train_runs/r8a_convnext_s_v4_warm/last_ema.pt",
+      "runs/defense_v4/train_runs/r8c_swinv2_t_v4_warm/last_ema.pt"
+    ],
+    "use_recon_ae": false,
+    "recon_ae_checkpoint": null,
+    "weights": [
+      0.5,
+      0.5
+    ],
+    "scales": [
+      1.0
+    ],
+    "hflip": false,
+    "roi_refine": {
+      "trigger_prob": 0.06,
+      "max_rois": 2,
+      "crop_size": 160,
+      "roi_input_size": 320,
+      "blend_alpha": 0.65,
+      "window_kind": "flat_top",
+      "skip_yolo_on_roi": true,
+      "skip_above_logit": 4.0
+    },
+    "score_rule": {
+      "kind": "pool12",
+      "topk": 256,
+      "pool_sizes": [
+        8,
+        16,
+        32
+      ],
+      "neg_mean": null,
+      "neg_std": null,
+      "cc_min_area": 16,
+      "cc_prob_thr": 0.25,
+      "cc_top_frac": 0.25
+    },
+    "fusion_mode": "prob",
+    "cascade_gray_zone": [
+      null,
+      4.0
+    ],
+    "input_size": null,
+    "mps_fp16": true,
+    "compile_models": false
+  },
+  "fast_inference": {
+    "checkpoints": [
+      "runs/defense_v4/train_runs/r8d_convnext_t_v4_distilled/last_ema.pt"
+    ],
+    "use_recon_ae": false,
+    "recon_ae_checkpoint": null,
+    "weights": [
+      1.0
+    ],
+    "scales": [
+      1.0
+    ],
+    "hflip": false,
+    "roi_refine": {
+      "trigger_prob": 0.06,
+      "max_rois": 2,
+      "crop_size": 160,
+      "roi_input_size": 320,
+      "blend_alpha": 0.65,
+      "window_kind": "flat_top",
+      "skip_yolo_on_roi": true,
+      "skip_above_logit": 4.0
+    },
+    "score_rule": {
+      "kind": "pool12",
+      "topk": 256,
+      "pool_sizes": [
+        8,
+        16,
+        32
+      ],
+      "neg_mean": null,
+      "neg_std": null,
+      "cc_min_area": 16,
+      "cc_prob_thr": 0.25,
+      "cc_top_frac": 0.25
+    },
+    "fusion_mode": "prob",
+    "cascade_gray_zone": null,
+    "input_size": 512,
+    "mps_fp16": true,
+    "compile_models": false
+  },
+  "val": {
+    "thr_at_1": 5.160353660583496,
+    "thr_at_5": -0.39633357524871826,
+    "fast_thr_at_1": 3.901742935180664,
+    "fast_thr_at_5": -0.19608646631240845,
+    "pixel_threshold": 0.3,
+    "flagged_pixel_threshold": 0.15,
+    "J": 0.6751289536235501,
+    "preP": 0.8409622869568834,
+    "clean_coco_fpr_at_5": 0.007317073170731708
+  },
+  "mitigation": {
+    "gate_fpr": 0.05,
+    "dilation_px": 12,
+    "fill": "gray",
+    "alt_fill": "svd80",
+    "suppress_inside": true
+  }
+}

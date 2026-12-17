@@ -7,6 +7,11 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from yolo_patch_forge.defense.v4_physical_aug import (
+    apply_v4_post_composite,
+    apply_v4_pre_warp,
+)
+
 Box = tuple[float, float, float, float]
 SIZE_BUCKET_RANGES: dict[str, tuple[float, float]] = {
     "tiny": (12.0, 24.0),
@@ -83,13 +88,17 @@ def _sample_spec(
     size_bucket: str | None,
     shape: str | None,
     apply_post: bool,
+    v4_physical: bool = False,
 ) -> PhysicalCompositeSpec:
     left, top, right, bottom = bounds
-    bucket = size_bucket or _weighted_choice(rng, SIZE_BUCKET_PROBS)
-    if bucket not in SIZE_BUCKET_RANGES:
+    bucket = size_bucket or ("v4" if v4_physical else _weighted_choice(rng, SIZE_BUCKET_PROBS))
+    if v4_physical and size_bucket is None:
+        size = float(np.exp(rng.uniform(np.log(24.0), np.log(420.0))))
+    elif bucket in SIZE_BUCKET_RANGES:
+        low, high = SIZE_BUCKET_RANGES[bucket]
+        size = float(rng.uniform(low, high))
+    else:
         raise ValueError(f"unknown size bucket {bucket!r}")
-    low, high = SIZE_BUCKET_RANGES[bucket]
-    size = float(rng.uniform(low, high))
     limit = min(right - left, bottom - top) * 0.95
     if anchor is not None:
         ax1, ay1, ax2, ay2 = anchor
@@ -117,8 +126,11 @@ def _sample_spec(
     else:
         rotation = float(rng.uniform(-35.0, 35.0))
     jitter = float(rng.uniform(0.04, 0.18))
-    paper_border = shape_name == "quad" and rng.uniform() < 0.25
-    border_frac = float(rng.uniform(0.025, 0.075)) if paper_border else 0.0
+    paper_border = shape_name == "quad" and rng.uniform() < (0.40 if v4_physical else 0.25)
+    if paper_border:
+        border_frac = float(rng.uniform(0.03, 0.25) if v4_physical else rng.uniform(0.025, 0.075))
+    else:
+        border_frac = 0.0
     occluder = rng.uniform() < 0.25
     occ_fraction = float(rng.uniform(0.05, 0.40)) if occluder else 0.0
     occ_angle = float(rng.uniform(0.0, np.pi)) if occluder else 0.0
@@ -386,6 +398,7 @@ def composite_physical(
     size_bucket: str | None = None,
     shape: str | None = None,
     apply_post: bool = True,
+    v4_physical: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Composite one `(R, R, 3)` float texture onto a letterboxed background.
 
@@ -399,13 +412,20 @@ def composite_physical(
     frame = background.shape[0]
     rng = np.random.default_rng(seed)
     region = bounds or (0.0, 0.0, float(frame), float(frame))
-    spec = _sample_spec(rng, anchor, region, size_bucket, shape, apply_post)
+    spec = _sample_spec(rng, anchor, region, size_bucket, shape, apply_post, v4_physical)
     geometry_rng = np.random.default_rng(
         (seed * 6364136223846793005 + 1442695040888963407) & (2**32 - 1)
     )
     lit = _lit_texture(texture, spec)
+    is_dark = False
+    if v4_physical:
+        lit, is_dark = apply_v4_pre_warp(lit, rng)
     res = int(lit.shape[0])
     warp, alpha_printed, alpha_outer = _shape_geometry(spec, geometry_rng, spec.size, frame, res)
+    if spec.size < res:
+        target_res = max(8, min(res, int(round(spec.size * 1.25))))
+        lit = cv2.resize(lit, (target_res, target_res), interpolation=cv2.INTER_AREA)
+        warp = warp @ np.diag([res / target_res, res / target_res, 1.0])
     base = background.astype(np.float32) / 255.0
     if spec.paper_border:
         paper = np.asarray([0.93, 0.92, 0.90], dtype=np.float32)
@@ -420,7 +440,7 @@ def composite_physical(
         warped = cv2.GaussianBlur(warped, (0, 0), spec.blur_sigma)
     else:
         alpha_blend = alpha_printed
-    premult = np.minimum(np.clip(warped, 0.0, None), alpha_blend[..., None])
+    premult = np.clip(warped, 0.0, 1.0) * alpha_blend[..., None]
     image = base * (1.0 - alpha_blend[..., None]) + premult
     mask = alpha_printed > 0.5
     if spec.occluder:
@@ -431,6 +451,8 @@ def composite_physical(
             mask = mask & ~occ_full
     image = np.nan_to_num(image, nan=0.0, posinf=1.0, neginf=0.0)
     image = np.clip(image, 0.0, 1.0)
+    if v4_physical:
+        image = apply_v4_post_composite(image, mask, rng, is_dark=is_dark)
     if spec.noise_std is not None:
         noise = geometry_rng.normal(0.0, spec.noise_std, size=image.shape).astype(np.float32)
         image = np.clip(image + noise, 0.0, 1.0)
