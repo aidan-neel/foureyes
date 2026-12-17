@@ -35,8 +35,8 @@ def pool_peaks(logits: Tensor, sizes: Sequence[int]) -> Tensor:
     return torch.stack(peaks, dim=1)
 
 
-def differentiable_image_logit(logits: Tensor) -> Tensor:
-    return pool_peaks(logits.float(), (8, 16)).amax(1)
+def differentiable_image_logit(logits: Tensor, sizes: Sequence[int] = (8, 16)) -> Tensor:
+    return pool_peaks(logits.float(), sizes).amax(1)
 
 
 class ForensicDiscrepancyBranch(nn.Module):

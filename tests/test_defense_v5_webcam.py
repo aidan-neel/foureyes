@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 import torch
@@ -12,20 +14,37 @@ from torch import nn
 
 from yolo_patch_forge.defense.detectors.segnet_v3 import V3DetectorEngine, V3InferenceConfig
 from yolo_patch_forge.defense.detectors.v3_scoring import _fuse_logits
+from yolo_patch_forge.defense.v3_metrics import _cache_dirs
 from yolo_patch_forge.defense.v3_schema import V3SampleRecord
 from yolo_patch_forge.defense.v3_train import V3TrainConfig, teacher_probability
 from yolo_patch_forge.defense.v3_train_data import sample_weights
+from yolo_patch_forge.defense.v5_data import _discover_v3_split_patches
 from yolo_patch_forge.defense.v5_webcam_comp import (
     V5_WEBCAM_CELLS,
     composite_webcam_board,
     sample_v5_benign_texture,
 )
 
+PAD_GRAY = 114
+
 
 def _dummy_bg(size: int = 640) -> np.ndarray:
     yy, xx = np.mgrid[0:size, 0:size]
     img = np.stack(
         [(xx * 255 // size), (yy * 255 // size), ((xx + yy) * 127 // size)],
+        axis=-1,
+    )
+    return img.astype(np.uint8)
+
+
+def _raw_bg(height: int = 480, width: int = 640) -> np.ndarray:
+    yy, xx = np.mgrid[0:height, 0:width]
+    img = np.stack(
+        [
+            (xx * 255 // max(1, width - 1)),
+            (yy * 255 // max(1, height - 1)),
+            ((xx + yy) * 127 // max(1, width + height - 2)),
+        ],
         axis=-1,
     )
     return img.astype(np.uint8)
@@ -48,15 +67,121 @@ def test_composite_webcam_board_all_cells_valid(cell: str) -> None:
     assert int(mask.sum()) >= 220
 
 
-def test_edge_crop_board_touches_frame_boundary() -> None:
+@pytest.mark.parametrize("cell", V5_WEBCAM_CELLS)
+def test_active_viewport_letterbox_never_contains_mask(cell: str) -> None:
+    bg = _raw_bg(480, 640)
+    tex = _dummy_tex(256)
+    saw_bars = False
+    for seed in range(12):
+        image, mask = composite_webcam_board(bg, tex, cell, seed=seed)
+        assert image.shape == (640, 640, 3)
+        bar_rows = np.all(image == PAD_GRAY, axis=(1, 2))
+        bar_cols = np.all(image == PAD_GRAY, axis=(0, 2))
+        if bar_rows.any() or bar_cols.any():
+            saw_bars = True
+            assert not mask[bar_rows].any()
+            assert not mask[:, bar_cols].any()
+    assert saw_bars
+
+
+def test_edge_crop_board_touches_active_frame_boundary() -> None:
     bg = _dummy_bg(640)
     tex = _dummy_tex(256)
     touched = 0
     for seed in range(12):
-        _, mask = composite_webcam_board(bg, tex, "edge_crop_board", seed=100 + seed)
-        if mask[-1, :].any() or mask[:, 0].any() or mask[:, -1].any():
+        image, mask = composite_webcam_board(bg, tex, "edge_crop_board", seed=100 + seed)
+        bar_rows = np.all(image == PAD_GRAY, axis=(1, 2))
+        active_rows = np.flatnonzero(~bar_rows)
+        first_row, last_row = int(active_rows[0]), int(active_rows[-1])
+        if (
+            mask[last_row, :].any()
+            or mask[first_row, :].any()
+            or mask[:, 0].any()
+            or mask[:, -1].any()
+        ):
             touched += 1
     assert touched >= 6
+
+
+def test_blank_board_renders_continuous_board_with_empty_mask() -> None:
+    for cell in ("edge_crop_board", "backlit_indoor_window"):
+        image, mask = composite_webcam_board(
+            _raw_bg(480, 640), _dummy_tex(256), cell, seed=42, blank_board=True
+        )
+        assert image.shape == (640, 640, 3)
+        assert image.dtype == np.uint8
+        assert mask.shape == (640, 640)
+        assert mask.dtype == bool
+        assert int(mask.sum()) == 0
+        active = ~np.all(image == PAD_GRAY, axis=(1, 2))
+        assert active.any()
+        assert float(image[active].std()) > 5.0
+
+
+def test_matched_seed_blank_negative_shares_scene_and_optics() -> None:
+    bg = _raw_bg(480, 640)
+    tex = _dummy_tex(256)
+    for seed in (7, 42, 101):
+        pos_img, pos_mask = composite_webcam_board(bg, tex, "edge_crop_board", seed=seed)
+        blank_img, blank_mask = composite_webcam_board(
+            bg, tex, "edge_crop_board", seed=seed, blank_board=True
+        )
+        assert int(blank_mask.sum()) == 0
+        assert int(pos_mask.sum()) >= 220
+        pos_bars = np.all(pos_img == PAD_GRAY, axis=(1, 2))
+        blank_bars = np.all(blank_img == PAD_GRAY, axis=(1, 2))
+        np.testing.assert_array_equal(pos_bars, blank_bars)
+        dilated = cv2.dilate(pos_mask.astype(np.uint8), np.ones((41, 41), np.uint8)) > 0
+        assert np.array_equal(pos_img[~dilated], blank_img[~dilated])
+
+
+def test_photoreal_patch_objective_resolved_from_path(tmp_path: Path) -> None:
+    cache = tmp_path / "runs" / "defense_v3" / "cache" / "val"
+    cache.mkdir(parents=True)
+    patch_pixels = (_dummy_tex(32) * 255).astype(np.uint8)
+    rows = []
+    for lineage, rel in (
+        ("lin_fni", "runs/photoreal/fni_alpha/patch_raw.png"),
+        ("lin_fpi", "runs/photoreal/fpi_beta/patch_raw.png"),
+        ("lin_bad", "runs/photoreal/unknown_gamma/patch_raw.png"),
+    ):
+        patch_path = tmp_path / rel
+        patch_path.parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(patch_pixels).save(patch_path)
+        rows.append(
+            {
+                "sample_id": f"sample_{lineage}",
+                "label": 1,
+                "patch_key": rel,
+                "lineage_id": lineage,
+                "domain": "photoreal",
+                "attack_mode": None,
+            }
+        )
+    (cache / "index.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    manifest = {"photoreal_lineage_split": {"lin_fni": "val", "lin_fpi": "val", "lin_bad": "val"}}
+    photoreal, v1_patches = _discover_v3_split_patches(tmp_path, manifest, "val")
+    objectives = {patch["lineage_id"]: patch["objective"] for patch in photoreal}
+    assert objectives == {"lin_fni": "fni", "lin_fpi": "fpi"}
+    assert v1_patches == []
+
+
+def test_v3_metrics_cache_key_includes_input_size_and_scale_fusion(tmp_path: Path) -> None:
+    checkpoint = tmp_path / "model.pt"
+    checkpoint.write_bytes(b"weights")
+
+    class DummyModel(nn.Module):
+        def forward(self, images: torch.Tensor) -> torch.Tensor:
+            return torch.zeros((images.shape[0], 1, 8, 8), device=images.device)
+
+    def cache_folder(cfg: V3InferenceConfig) -> Path:
+        engine = V3DetectorEngine(cfg, "cpu", models=[DummyModel()])
+        return _cache_dirs(engine, tmp_path / "cache", "val")[0]
+
+    base = cache_folder(V3InferenceConfig(checkpoints=(checkpoint,)))
+    sized = cache_folder(V3InferenceConfig(checkpoints=(checkpoint,), input_size=512))
+    fused = cache_folder(V3InferenceConfig(checkpoints=(checkpoint,), scale_fusion="max"))
+    assert len({base, sized, fused}) == 3
 
 
 def test_v5_benign_textures_blank_and_crop(tmp_path: Path) -> None:

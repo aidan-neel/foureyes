@@ -51,6 +51,7 @@ def main() -> int:
     e.add_argument("--input-size", type=int, default=None)
     e.add_argument("--roi-refine", action="store_true")
     e.add_argument("--pixel-threshold", type=float, default=0.15)
+    e.add_argument("--threshold", type=float, default=None)
     e.add_argument("--output", type=Path)
 
     args = parser.parse_args()
@@ -88,7 +89,13 @@ def main() -> int:
         roi_refine=RoiRefineConfig(skip_above_logit=4.0) if args.roi_refine else None,
     )
     engine = V3DetectorEngine(cfg, args.device)
-    report = eval_webcam_stress(engine, args.suite, args.cache_dir, args.pixel_threshold)
+    report = eval_webcam_stress(
+        engine,
+        args.suite,
+        args.cache_dir,
+        args.pixel_threshold,
+        fixed_threshold=args.threshold,
+    )
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, indent=2) + "\n")

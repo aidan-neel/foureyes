@@ -237,7 +237,9 @@ def teacher_probability(
     with torch.inference_mode():
         probs = []
         for teacher in teachers:
-            logits = teacher(images).float()
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=images.is_cuda):
+                logits = teacher(images)
+            logits = logits.float()
             if logits.shape[-2:] != tuple(size):
                 logits = F.interpolate(
                     logits, size=list(size), mode="bilinear", align_corners=False
@@ -304,6 +306,9 @@ def _train_epoch(
     totals: dict[str, float] = defaultdict(float)
     optimizer.zero_grad(set_to_none=True)
     step_size = cfg.micro_batch_size * cfg.grad_accum_steps
+    loss_cfg = cfg.loss
+    if cfg.score_rule.kind == "pool12" and "image_pool_sizes" not in cfg.loss.model_fields_set:
+        loss_cfg = cfg.loss.model_copy(update={"image_pool_sizes": (12,)})
 
     for batch, (images, masks, indices) in enumerate(loader):
         memory = torch.channels_last if cuda else torch.contiguous_format
@@ -312,7 +317,7 @@ def _train_epoch(
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=cuda):
             logits = model(images)
 
-        loss, components = compute_v3_loss(logits, masks, cfg.loss)
+        loss, components = compute_v3_loss(logits, masks, loss_cfg)
         if teachers and cfg.distill_weight > 0:
             distill = distillation_loss(
                 logits, teachers, images, cfg.distill_weight, cfg.distill_temp, cfg.distill_fusion
@@ -336,7 +341,10 @@ def _train_epoch(
 
         detached = logits.detach()
         if cfg.hard_neg_mining == "spatial":
-            peaks = pool_peaks(detached, (8, 16)).amax(dim=1)
+            if cfg.score_rule.kind == "pool12":
+                peaks = pool_peaks(detached, (12,))[:, 0]
+            else:
+                peaks = pool_peaks(detached, (8, 16)).amax(dim=1)
         else:
             peaks = detached.amax((1, 2, 3))
         for index, peak in zip(indices.tolist(), peaks.tolist(), strict=True):

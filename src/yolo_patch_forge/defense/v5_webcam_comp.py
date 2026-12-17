@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from yolo_patch_forge.defense.v4_physical_aug import apply_v4_pre_warp
+from yolo_patch_forge.defense.v3_letterbox import MODEL_INPUT, PAD_GRAY
 from yolo_patch_forge.defense.v4_textures import HARD_BENIGN_FAMILIES, sample_v4_benign_texture
 
 V5_WEBCAM_CELLS: tuple[str, ...] = (
@@ -90,9 +90,15 @@ def _quad_corners(
 
 
 def _board_geometry(
-    rng: np.random.Generator, cell: str, frame: int, res: int
+    rng: np.random.Generator,
+    cell: str,
+    active_w: int,
+    active_h: int,
+    res: int,
+    *,
+    force_board: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Sample asymmetric handheld foamboard + printed patch geometry with optional edge crop."""
+    """Sample asymmetric handheld foamboard + printed patch geometry inside the active view."""
     if cell == "closeup_smooth_board":
         width = float(rng.uniform(195.0, 430.0))
         height = width * float(rng.uniform(0.62, 1.15))
@@ -133,31 +139,29 @@ def _board_geometry(
 
     # Asymmetric white foamboard margins (wide left/right flaps like handheld poster board!)
     has_board = rng.uniform() < 0.85
-    if has_board:
-        pad_l = float(rng.uniform(0.08, 0.38)) * width
-        pad_r = float(rng.uniform(0.08, 0.38)) * width
-        pad_t = float(rng.uniform(0.00, 0.18)) * height
-        pad_b = float(rng.uniform(0.00, 0.18)) * height
-    else:
-        pad_l = pad_r = pad_t = pad_b = 0.0
+    raw_l = float(rng.uniform(0.08, 0.38)) * width
+    raw_r = float(rng.uniform(0.08, 0.38)) * width
+    raw_t = float(rng.uniform(0.00, 0.18)) * height
+    raw_b = float(rng.uniform(0.00, 0.18)) * height
+    pad_l, pad_r, pad_t, pad_b = (raw_l, raw_r, raw_t, raw_b) if has_board else (0.0,) * 4
 
     board_w, board_h = width + pad_l + pad_r, height + pad_t + pad_b
     if edge_crop:
         edge = str(rng.choice(("bottom", "bottom", "left", "right")))
         if edge == "bottom":
-            cx = float(rng.uniform(frame * 0.18, frame * 0.82))
-            cy = float(frame - rng.uniform(0.05, 0.42) * height)
+            cx = float(rng.uniform(active_w * 0.18, active_w * 0.82))
+            cy = float(active_h - rng.uniform(0.05, 0.42) * height)
         elif edge == "left":
             cx = float(rng.uniform(0.05, 0.40) * width)
-            cy = float(rng.uniform(frame * 0.22, frame * 0.85))
+            cy = float(rng.uniform(active_h * 0.22, active_h * 0.85))
         else:
-            cx = float(frame - rng.uniform(0.05, 0.40) * width)
-            cy = float(rng.uniform(frame * 0.22, frame * 0.85))
+            cx = float(active_w - rng.uniform(0.05, 0.40) * width)
+            cy = float(rng.uniform(active_h * 0.22, active_h * 0.85))
     else:
-        mx = min(frame * 0.38, max(24.0, width * 0.42))
-        my = min(frame * 0.38, max(24.0, height * 0.42))
-        cx = float(rng.uniform(mx, frame - mx))
-        cy = float(rng.uniform(my, frame - my))
+        mx = min(active_w * 0.38, max(24.0, width * 0.42))
+        my = min(active_h * 0.38, max(24.0, height * 0.42))
+        cx = float(rng.uniform(mx, active_w - mx))
+        cy = float(rng.uniform(my, active_h - my))
 
     board_pts = _quad_corners(rng, cx, cy, board_w, board_h, rot, jitter, tilt_x, tilt_y)
     # Map printed patch rectangle inside board's normalized coordinates via homography
@@ -177,12 +181,13 @@ def _board_geometry(
     warp = cv2.getPerspectiveTransform(src, patch_pts)
     outer_warp = cv2.getPerspectiveTransform(src, board_pts)
     ones = np.ones((res, res), dtype=np.float32)
-    alpha_patch = cv2.warpPerspective(ones, warp, (frame, frame), flags=cv2.INTER_LINEAR)
-    alpha_board = (
-        cv2.warpPerspective(ones, outer_warp, (frame, frame), flags=cv2.INTER_LINEAR)
-        if has_board
-        else np.zeros((frame, frame), dtype=np.float32)
-    )
+    alpha_patch = cv2.warpPerspective(ones, warp, (active_w, active_h), flags=cv2.INTER_LINEAR)
+    if has_board or force_board:
+        alpha_board = cv2.warpPerspective(
+            ones, outer_warp, (active_w, active_h), flags=cv2.INTER_LINEAR
+        )
+    else:
+        alpha_board = np.zeros((active_h, active_w), dtype=np.float32)
     return warp, np.clip(alpha_patch, 0.0, 1.0), np.clip(alpha_board, 0.0, 1.0), patch_pts
 
 
@@ -273,70 +278,177 @@ def _apply_indoor_webcam_optics(
     return np.clip(frame, 0.0, 1.0).astype(np.float32)
 
 
+def _sample_active_viewport(rng: np.random.Generator) -> tuple[int, int]:
+    """Sample a real webcam active viewport (60% 16:9, 30% 4:3, 10% square)."""
+    draw = float(rng.uniform())
+    if draw < 0.60:
+        return 640, 360
+    if draw < 0.90:
+        return 640, 480
+    return 640, 640
+
+
+def _cover_background(
+    background: np.ndarray, rng: np.random.Generator, active_w: int, active_h: int
+) -> np.ndarray:
+    """Aspect-preserving cover-resize and random crop of any HxW RGB image into active viewport."""
+    arr = np.asarray(background)
+    if arr.ndim != 3 or arr.shape[2] != 3:
+        raise ValueError(f"background must be HxWx3 RGB, got shape {arr.shape}")
+    arr = arr.astype(np.uint8, copy=False)
+    h, w = arr.shape[:2]
+    scale = max(active_w / w, active_h / h)
+    new_w = max(active_w, int(round(w * scale)))
+    new_h = max(active_h, int(round(h * scale)))
+    if (new_w, new_h) != (w, h):
+        interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+        arr = cv2.resize(arr, (new_w, new_h), interpolation=interp)
+    x0 = int(rng.integers(0, new_w - active_w + 1))
+    y0 = int(rng.integers(0, new_h - active_h + 1))
+    crop = arr[y0 : y0 + active_h, x0 : x0 + active_w]
+    return crop.astype(np.float32) / 255.0
+
+
+def _apply_print_photometry(
+    texture: np.ndarray,
+    saturation: float,
+    blur_sigma: float,
+    exposure: float,
+    gamma: float,
+    contrast: float,
+) -> np.ndarray:
+    """Apply one unified print exposure, colour, blur, gamma, and contrast pass."""
+    lit = np.clip(texture.astype(np.float32, copy=True), 0.0, 1.0)
+    luma = lit @ _LUMA
+    lit = luma[..., None] + (lit - luma[..., None]) * saturation
+    if blur_sigma > 0.0:
+        lit = cv2.GaussianBlur(lit, (0, 0), blur_sigma)
+    lit = np.clip(lit, 0.0, 1.0) * exposure
+    lit = np.power(np.clip(lit, 0.0, 1.0), gamma)
+    lit = 0.5 + (lit - 0.5) * contrast
+    return np.clip(0.03 + 0.89 * lit, 0.0, 1.0).astype(np.float32)
+
+
 def composite_webcam_board(
     background: np.ndarray,
     texture: np.ndarray,
     cell: str,
     seed: int,
+    *,
+    blank_board: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Composite a printed patch or matched benign texture onto a handheld indoor foamboard."""
     if cell not in V5_WEBCAM_CELLS:
         raise ValueError(f"unknown v5 webcam cell {cell!r}")
-    frame = int(background.shape[0])
     res = int(texture.shape[0])
+    backlit = cell in ("backlit_indoor_window", "webcam_full_chaos")
+    stress = cell in ("closeup_smooth_board", "backlit_indoor_window", "webcam_full_chaos")
 
-    for attempt in range(6):
+    for attempt in range(8):
         rng = np.random.default_rng(seed + attempt * 1_000_003)
-        lit, _ = apply_v4_pre_warp(texture, rng)
-        if cell in ("backlit_indoor_window", "webcam_full_chaos"):
-            lit = np.clip(lit * float(rng.uniform(0.14, 0.48)), 0.0, 1.0)
-        elif cell == "closeup_smooth_board" and rng.uniform() < 0.55:
-            lit = cv2.GaussianBlur(lit, (0, 0), float(rng.uniform(0.8, 2.4)))
-            lit = np.clip(lit * float(rng.uniform(0.22, 0.65)), 0.0, 1.0)
-        elif rng.uniform() < 0.45:
-            lit = np.clip(lit * float(rng.uniform(0.25, 0.72)), 0.0, 1.0)
-
-        # Print ink ceiling + indoor shadow gradient across the board
-        lit = 0.03 + 0.89 * lit
-        warp, alpha_patch, alpha_board, patch_pts = _board_geometry(rng, cell, frame, res)
-        mask = alpha_patch > 0.5
-        if int(mask.sum()) < 220:
-            continue
-
-        # Anti-aliased pre-resize before perspective warp
-        approx_w = float(np.linalg.norm(patch_pts[1] - patch_pts[0]))
-        if approx_w < res:
-            target = max(12, min(res, int(round(approx_w * 1.25))))
-            lit_in = cv2.resize(lit, (target, target), interpolation=cv2.INTER_AREA)
-            warp_in = warp @ np.diag([res / target, res / target, 1.0])
-        else:
-            lit_in, warp_in = lit, warp
-
-        base = background.astype(np.float32) / 255.0
-        # Composite off-white indoor foamboard (darkened to match indoor shadow!)
-        if float(alpha_board.max()) > 0.01:
-            board_tone = float(rng.uniform(0.38, 0.88))
-            if cell in ("backlit_indoor_window", "webcam_full_chaos"):
-                board_tone = float(rng.uniform(0.28, 0.68))
-            board_rgb = np.array(
-                [board_tone * 1.02, board_tone * 0.99, board_tone * 0.96], dtype=np.float32
-            )
-            grain = rng.normal(0.0, 0.010, size=(frame, frame, 1)).astype(np.float32)
-            board_layer = np.clip(board_rgb[None, None, :] + grain, 0.05, 1.0)
-            base = base * (1.0 - alpha_board[..., None]) + board_layer * alpha_board[..., None]
-
-        warped = cv2.warpPerspective(
-            lit_in, warp_in, (frame, frame), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
+        active_w, active_h = _sample_active_viewport(rng)
+        base = _cover_background(background, rng, active_w, active_h)
+        warp, alpha_patch, alpha_board, patch_pts = _board_geometry(
+            rng, cell, active_w, active_h, res, force_board=blank_board
         )
-        premult = np.clip(warped, 0.0, 1.0) * alpha_patch[..., None]
-        image = base * (1.0 - alpha_patch[..., None]) + premult
 
-        if rng.uniform() < 0.60:
-            image, mask = _add_hand_grip(rng, image, mask, patch_pts)
+        # Unified foreground exposure/optics: one draw order for matched positive/negative parity.
+        if backlit and rng.uniform() < 0.12:
+            exposure = float(rng.uniform(0.18, 0.32))
+        elif backlit:
+            exposure = float(rng.uniform(0.30, 0.72))
+        else:
+            exposure = float(rng.uniform(0.55, 1.05))
+        gamma = float(rng.uniform(0.75, 1.55))
+        contrast = float(rng.uniform(0.60, 1.10))
+        blur_sigma = 0.0
+        if stress:
+            stress_u = float(rng.uniform())
+            if stress_u < 0.10:
+                saturation = 0.0
+            elif stress_u < 0.35:
+                saturation = float(rng.uniform(0.0, 0.35))
+            else:
+                saturation = float(rng.uniform(0.35, 1.25))
+            if stress_u < 0.35:
+                blur_sigma = float(rng.uniform(1.0, 4.0))
+        else:
+            saturation = float(rng.uniform(0.35, 1.25))
 
-        fg_alpha = np.maximum(alpha_patch, alpha_board)
+        angle = float(rng.uniform(0.0, 2.0 * math.pi))
+        shadow_amp = float(rng.uniform(0.10, 0.35))
+        yy, xx = np.mgrid[0:active_h, 0:active_w].astype(np.float32)
+        xx = xx / max(1, active_w - 1) - 0.5
+        yy = yy / max(1, active_h - 1) - 0.5
+        shadow = 1.0 + shadow_amp * (xx * math.cos(angle) + yy * math.sin(angle))
+
+        board_tone = float(rng.uniform(0.28, 0.68) if backlit else rng.uniform(0.38, 0.88))
+        board_rgb = np.array(
+            [board_tone * 1.02, board_tone * 0.99, board_tone * 0.96], dtype=np.float32
+        )
+        grain = rng.normal(0.0, 0.010, size=(active_h, active_w, 1)).astype(np.float32)
+        board_layer = np.clip(board_rgb[None, None, :] * shadow[..., None] + grain, 0.05, 1.0)
+
+        if blank_board:
+            if float(alpha_board.max()) <= 0.01:
+                continue
+            image = base * (1.0 - alpha_board[..., None]) + board_layer * alpha_board[..., None]
+            board_visible = alpha_board > 0.5
+            if rng.uniform() < 0.60:
+                image, board_visible = _add_hand_grip(rng, image, board_visible, patch_pts)
+            if int(board_visible.sum()) < 200:
+                continue
+            mask = np.zeros((active_h, active_w), dtype=bool)
+            fg_alpha = alpha_board
+        else:
+            lit = _apply_print_photometry(
+                texture, saturation, blur_sigma, exposure, gamma, contrast
+            )
+            approx_w = float(np.linalg.norm(patch_pts[1] - patch_pts[0]))
+            approx_h = float(np.linalg.norm(patch_pts[3] - patch_pts[0]))
+            target_w = max(12, min(res, int(round(approx_w * 1.25)))) if approx_w < res else res
+            target_h = max(12, min(res, int(round(approx_h * 1.25)))) if approx_h < res else res
+            if target_w != res or target_h != res:
+                lit_in = cv2.resize(lit, (target_w, target_h), interpolation=cv2.INTER_AREA)
+                warp_in = warp @ np.diag([res / target_w, res / target_h, 1.0])
+            else:
+                lit_in, warp_in = lit, warp
+
+            image = base.copy()
+            if float(alpha_board.max()) > 0.01:
+                board_alpha = alpha_board[..., None]
+                image = image * (1.0 - board_alpha) + board_layer * board_alpha
+            warped = cv2.warpPerspective(
+                lit_in,
+                warp_in,
+                (active_w, active_h),
+                flags=cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_REPLICATE,
+            )
+            warped = np.clip(warped * shadow[..., None], 0.0, 1.0)
+            premult = warped * alpha_patch[..., None]
+            image = image * (1.0 - alpha_patch[..., None]) + premult
+            mask = alpha_patch > 0.5
+            if rng.uniform() < 0.60:
+                image, mask = _add_hand_grip(rng, image, mask, patch_pts)
+            if int(mask.sum()) < 200:
+                continue
+            fg_alpha = np.maximum(alpha_patch, alpha_board)
+
         image = _apply_indoor_webcam_optics(rng, image, fg_alpha, cell)
         image = np.nan_to_num(np.clip(image, 0.0, 1.0), nan=0.0, posinf=1.0, neginf=0.0)
-        return np.clip(image * 255.0 + 0.5, 0, 255).astype(np.uint8), mask
+        active_u8 = np.clip(image * 255.0 + 0.5, 0, 255).astype(np.uint8)
 
-    raise ValueError(f"v5 webcam compositor could not place >=220 visible pixels for {cell}")
+        top = (MODEL_INPUT - active_h) // 2
+        left = (MODEL_INPUT - active_w) // 2
+        canvas = np.full((MODEL_INPUT, MODEL_INPUT, 3), PAD_GRAY, dtype=np.uint8)
+        canvas[top : top + active_h, left : left + active_w] = active_u8
+        full_mask = np.zeros((MODEL_INPUT, MODEL_INPUT), dtype=bool)
+        full_mask[top : top + active_h, left : left + active_w] = mask
+        active_region = np.zeros((MODEL_INPUT, MODEL_INPUT), dtype=bool)
+        active_region[top : top + active_h, left : left + active_w] = True
+        if (full_mask & ~active_region).any():
+            raise AssertionError("v5 mask spilled outside the active viewport")
+        return canvas, full_mask
+
+    raise ValueError(f"v5 webcam compositor could not place >=200 visible pixels for {cell}")

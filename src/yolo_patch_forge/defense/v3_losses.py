@@ -19,6 +19,7 @@ class V3LossConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     hard_neg_weight: NonNegativeFloat = 0.25
     hard_neg_topk: PositiveInt = 1024
     image_weight: NonNegativeFloat = 0.15
+    image_pool_sizes: tuple[PositiveInt, ...] = Field(default=(8, 16), min_length=1)
     min_visible_pixels: PositiveInt = 8
     tiny_image_weight: float = Field(default=1.0, ge=1.0)
     boundary_weight: float = Field(default=0.0, ge=0.0)
@@ -67,7 +68,7 @@ def compute_v3_loss(
         bce = pixel_bce.mean()
         seg = _overlap_loss(flat.sigmoid(), truth, visible, cfg)
         hard_neg = _hard_negative(flat, truth, cfg.hard_neg_topk)
-        image_logit = differentiable_image_logit(logits)
+        image_logit = differentiable_image_logit(logits, cfg.image_pool_sizes)
         per_image = F.binary_cross_entropy_with_logits(image_logit, visible, reduction="none")
         tiny_pos = (visible_pixels >= cfg.min_visible_pixels) & (visible_pixels < 1024)
         image_weights = torch.where(

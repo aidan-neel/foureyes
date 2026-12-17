@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections import defaultdict
 from pathlib import Path
 
@@ -11,7 +12,6 @@ import torch
 from PIL import Image
 
 from yolo_patch_forge.data.datasets import SceneDataset
-from yolo_patch_forge.defense.coco_pool import letterboxed
 from yolo_patch_forge.defense.metrics import auroc, mask_iou, rate_at_threshold, threshold_at_fpr
 from yolo_patch_forge.defense.postprocess import seed_for
 from yolo_patch_forge.defense.v3_schema import V3SampleRecord
@@ -27,6 +27,7 @@ from yolo_patch_forge.defense.v4_build import (
     write_suite,
 )
 from yolo_patch_forge.defense.v4_textures import HARD_BENIGN_FAMILIES
+from yolo_patch_forge.defense.v5_audit import audit_v5_suites as audit_v5_suites
 from yolo_patch_forge.defense.v5_webcam_comp import (
     V5_WEBCAM_CELLS,
     composite_webcam_board,
@@ -69,9 +70,16 @@ def _discover_v3_split_patches(
             continue
         lineage = str(row.get("lineage_id") or "")
         domain = str(row.get("domain") or "")
-        mode = str(row.get("attack_mode") or "fpi")
+        mode = str(row.get("attack_mode") or "")
 
         if domain == "photoreal":
+            posix = path.as_posix()
+            if "/fni_" in posix:
+                mode = "fni"
+            elif "/fpi_" in posix:
+                mode = "fpi"
+            elif mode not in ("fni", "fpi"):
+                continue
             if photoreal_split.get(lineage) != split:
                 continue
             key = patch_key_for(path, root)
@@ -90,6 +98,8 @@ def _discover_v3_split_patches(
                 }
             )
         elif split == "train" and raw_key.startswith("datasets/patch_forge_v1/patches/raw/train_"):
+            if not mode:
+                mode = "fpi"
             key = patch_key_for(path, root)
             if key in seen_v1:
                 continue
@@ -132,7 +142,8 @@ class V5BuildCtx:
         if iid not in self._bg_cache:
             if len(self._bg_cache) > 64:
                 self._bg_cache.clear()
-            self._bg_cache[iid], _ = letterboxed(self.paths[iid])
+            with Image.open(self.paths[iid]) as opened:
+                self._bg_cache[iid] = np.asarray(opened.convert("RGB"), dtype=np.uint8).copy()
         return self._bg_cache[iid]
 
     def load_patch_texture(self, patch: dict) -> np.ndarray:
@@ -149,23 +160,76 @@ class V5BuildCtx:
         if split == "train":
             v4 = [p for p in v4 if p["detector"] in SEEN_DETECTORS]
         pr, v1 = _discover_v3_split_patches(self.root, self.manifest, split)
-        pool: list[dict] = []
+        rng = np.random.default_rng(seed_for("v5-pool", split, cell))
         if cell == "closeup_smooth_board":
-            smooth_v4 = [
-                p
-                for p in v4
-                if p["style"] in ("smooth", "coarse", "photo_init") or p["objective"] == "fni"
+            smooth_v4 = [p for p in v4 if p["style"] == "smooth" or p["objective"] == "fni"]
+            smooth_keys = {p["patch_key"] for p in smooth_v4}
+            major = smooth_v4 + pr + [p for p in v1 if p["objective"] == "fni"]
+            minor = [p for p in v4 if p["patch_key"] not in smooth_keys] + [
+                p for p in v1 if p["objective"] != "fni"
             ]
-            pool.extend(smooth_v4 or v4)
-            pool.extend(pr * 3)
-            pool.extend([p for p in v1 if p["objective"] == "fni"] or v1)
+            pool = _majority_pool(major, minor, rng, ratio=0.65)
         else:
-            pool.extend(v4)
-            pool.extend(pr * 2)
-            pool.extend(v1)
+            combined = v4 + pr + v1
+            fni = [p for p in combined if p["objective"] == "fni"]
+            fpi = [p for p in combined if p["objective"] != "fni"]
+            pool = _balanced_pool(fni, fpi, rng)
         if not pool:
             raise ValueError(f"v5 {split}/{cell} has no split-isolated patches")
         return pool
+
+
+def _shuffle(items: list[dict], rng: np.random.Generator) -> list[dict]:
+    order = rng.permutation(len(items))
+    return [items[int(i)] for i in order]
+
+
+def _repeat_to(items: list[dict], count: int) -> list[dict]:
+    return [items[i % len(items)] for i in range(count)] if items else []
+
+
+def _lineage_round_robin(patches: list[dict], rng: np.random.Generator) -> list[dict]:
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for patch in patches:
+        groups[str(patch.get("lineage_id") or patch["patch_key"])].append(patch)
+    ordered = [_shuffle(groups[name], rng) for name in _shuffle_dict_keys(groups, rng)]
+    out: list[dict] = []
+    cursor = 0
+    while any(cursor < len(group) for group in ordered):
+        out.extend(group[cursor] for group in ordered if cursor < len(group))
+        cursor += 1
+    return out
+
+
+def _shuffle_dict_keys(groups: dict[str, list[dict]], rng: np.random.Generator) -> list[str]:
+    names = list(groups)
+    order = rng.permutation(len(names))
+    return [names[int(i)] for i in order]
+
+
+def _balanced_pool(fni: list[dict], fpi: list[dict], rng: np.random.Generator) -> list[dict]:
+    fni = _lineage_round_robin(fni, rng)
+    fpi = _lineage_round_robin(fpi, rng)
+    if not fni or not fpi:
+        return fni or fpi
+    count = max(len(fni), len(fpi))
+    paired = list(zip(_repeat_to(fni, count), _repeat_to(fpi, count), strict=True))
+    combined = [entry for pair in paired for entry in pair]
+    return _shuffle(combined, rng)
+
+
+def _majority_pool(
+    major: list[dict], minor: list[dict], rng: np.random.Generator, *, ratio: float
+) -> list[dict]:
+    major = _lineage_round_robin(major, rng)
+    minor = _lineage_round_robin(minor, rng)
+    if not major:
+        return minor
+    if not minor:
+        return major
+    n_major = max(len(major), int(math.ceil(ratio * len(minor) / (1.0 - ratio))))
+    combined = _repeat_to(major, n_major) + minor
+    return _shuffle(combined, rng)
 
 
 def _build_v5_suite(
@@ -206,14 +270,23 @@ def _build_v5_suite(
 
             if i < per_cell_neg:
                 family = V5_BENIGN_FAMILIES[i % len(V5_BENIGN_FAMILIES)]
-                bg_rng = np.random.default_rng(seed_for("v5-bg", suite_name, cell, "neg", str(i)))
+                seed_tag = "pos" if i % 2 == 0 else "neg"
+                bg_rng = np.random.default_rng(
+                    seed_for("v5-bg", suite_name, cell, seed_tag, str(i))
+                )
                 iid = int(bg_ids[int(bg_rng.integers(len(bg_ids)))])
                 tex_rng = np.random.default_rng(
                     seed_for("v5-tex", suite_name, cell, family, str(i))
                 )
                 texture = sample_v5_benign_texture(tex_rng, bg_paths, family)
-                comp_seed = seed_for("v5-comp", suite_name, cell, "neg", str(i))
-                image, mask = composite_webcam_board(ctx.load_bg(iid), texture, cell, comp_seed)
+                comp_seed = seed_for("v5-comp", suite_name, cell, seed_tag, str(i))
+                image, mask = composite_webcam_board(
+                    ctx.load_bg(iid),
+                    texture,
+                    cell,
+                    comp_seed,
+                    blank_board=family == "blank_foamboard",
+                )
                 tag = f"v5_webcam:{cell}_benign_{family}" if split == "train" else f"stress:{cell}"
                 sid = f"{suite_name}__{cell}__ben__{i:05d}"
                 fields = {
@@ -255,69 +328,12 @@ def build_v5_all_suites(
     }
 
 
-def audit_v5_suites(
-    root: Path, cache_dir: Path = V5_CACHE_DIR, manifest_path: Path | None = None
-) -> list[str]:
-    """Audit background, lineage, patch-key, and mask isolation across all v5 suites."""
-    root = Path(root).resolve()
-    cache = Path(cache_dir) if Path(cache_dir).is_absolute() else root / cache_dir
-    manifest = json.loads(Path(manifest_path or root / V3_MANIFEST).read_text())
-    expected_bgs = {
-        "v5_train_webcam": set(bg_ids_for_split(manifest, "train")),
-        "val_webcam_stress": set(bg_ids_for_split(manifest, "val")),
-        "val_confirm_webcam": set(bg_ids_for_split(manifest, "val_confirm")),
-    }
-    test_lineages = {
-        lin
-        for lin, sp in manifest.get("photoreal_lineage_split", {}).items()
-        if sp == "test_photoreal"
-    }
-    violations: list[str] = []
-    split_lineages: dict[str, set[str]] = defaultdict(set)
-    split_patches: dict[str, set[str]] = defaultdict(set)
-
-    for suite, allowed in expected_bgs.items():
-        if not (cache / suite / "index.jsonl").is_file():
-            continue
-        folder, rows = read_v4_suite(suite, cache)
-        for rec, _ in rows:
-            bg = int(str(rec.background_id).removeprefix("coco:"))
-            if bg not in allowed:
-                violations.append(f"{suite}/{rec.sample_id}: bg {bg} outside {suite} split")
-            if rec.label:
-                if rec.lineage_id in test_lineages:
-                    violations.append(f"{suite}/{rec.sample_id}: test_photoreal lineage leak")
-                if rec.lineage_id:
-                    split_lineages[suite].add(rec.lineage_id)
-                if rec.patch_key:
-                    split_patches[suite].add(rec.patch_key)
-                if rec.visible_pixels < 120:
-                    violations.append(
-                        f"{suite}/{rec.sample_id}: visible_pixels={rec.visible_pixels}"
-                    )
-            img_p = folder / rec.image_path
-            if not img_p.is_file():
-                violations.append(f"{suite}/{rec.sample_id}: missing image {img_p}")
-
-    for a, b in (
-        ("v5_train_webcam", "val_webcam_stress"),
-        ("v5_train_webcam", "val_confirm_webcam"),
-        ("val_webcam_stress", "val_confirm_webcam"),
-    ):
-        overlap_lin = split_lineages[a] & split_lineages[b]
-        overlap_pk = split_patches[a] & split_patches[b]
-        if overlap_lin:
-            violations.append(f"lineage overlap between {a} and {b}: {sorted(overlap_lin)[:5]}")
-        if overlap_pk:
-            violations.append(f"patch_key overlap between {a} and {b}: {sorted(overlap_pk)[:5]}")
-    return violations
-
-
 def eval_webcam_stress(
     engine,
     suite: str = "val_webcam_stress",
     cache_dir: Path = V5_CACHE_DIR,
     pixel_threshold: float = 0.5,
+    fixed_threshold: float | None = None,
 ) -> dict:
     """Evaluate a V3DetectorEngine on every v5 handheld-webcam stress cell."""
     folder, rows = read_v4_suite(suite, cache_dir)
@@ -347,7 +363,7 @@ def eval_webcam_stress(
         fpr5 = rate_at_threshold(neg_s, thr5) or 0.0
         tp5, fp5, fn5 = tpr5 * n_pos, fpr5 * n_neg, (1.0 - tpr5) * n_pos
         f1_5 = 2.0 * tp5 / max(1e-9, 2.0 * tp5 + fp5 + fn5)
-        cells[cell] = {
+        row: dict[str, float | int] = {
             "positives": n_pos,
             "negatives": n_neg,
             "auroc": float(auc),
@@ -356,24 +372,37 @@ def eval_webcam_stress(
             "f1_at_5": float(f1_5),
             "mean_iou": float(np.mean(ious)) if ious else 0.0,
         }
+        if fixed_threshold is not None:
+            row["fixed_tpr"] = float(rate_at_threshold(pos_s, fixed_threshold) or 0.0)
+            row["fixed_fpr"] = float(rate_at_threshold(neg_s, fixed_threshold) or 0.0)
+        cells[cell] = row
     worst = min(cells, key=lambda name: cells[name]["tpr_at_5"]) if cells else None
     worst_tpr = cells[worst]["tpr_at_5"] if worst else 0.0
+    fixed_cols = ""
+    if fixed_threshold is not None:
+        fixed_cols = f" {'TPR@thr':>7} {'FPR@thr':>7}"
     header = (
         f"{'cell':<23} {'n+':>4} {'n-':>4} {'AUROC':>6} "
-        f"{'TPR@1%':>7} {'TPR@5%':>7} {'F1@5%':>7} {'mIoU':>6}"
+        f"{'TPR@1%':>7} {'TPR@5%':>7} {'F1@5%':>7} {'mIoU':>6}{fixed_cols}"
     )
     print(f"Webcam stress suite: {suite}")
+    if fixed_threshold is not None:
+        print(f"Fixed global threshold: {fixed_threshold:.6g}")
     print(header)
     print("-" * len(header))
     for cell, r in cells.items():
+        fixed_vals = ""
+        if fixed_threshold is not None:
+            fixed_vals = f" {r['fixed_tpr'] * 100:>7.1f} {r['fixed_fpr'] * 100:>7.1f}"
         print(
             f"{cell:<23} {r['positives']:>4} {r['negatives']:>4} {r['auroc']:>6.3f} "
             f"{r['tpr_at_1'] * 100:>7.1f} {r['tpr_at_5'] * 100:>7.1f} "
-            f"{r['f1_at_5'] * 100:>7.1f} {r['mean_iou']:>6.3f}"
+            f"{r['f1_at_5'] * 100:>7.1f} {r['mean_iou']:>6.3f}{fixed_vals}"
         )
     print(f"worst-cell TPR@5%: {worst_tpr * 100:.1f}% ({worst})")
     return {
         "suite": suite,
+        "fixed_threshold": fixed_threshold,
         "cells": cells,
         "worst_cell": worst,
         "worst_cell_tpr_at_5": float(worst_tpr),
