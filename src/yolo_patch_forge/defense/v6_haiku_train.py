@@ -31,7 +31,7 @@ from yolo_patch_forge.defense.detectors.v6_haiku import recalibrate_bn
 from yolo_patch_forge.defense.v3_losses import V3LossConfig, compute_v3_loss
 from yolo_patch_forge.defense.v3_metrics import evaluate_v3, format_v3_val_report
 from yolo_patch_forge.defense.v3_train import V3TrainConfig, V3TrainSet
-from yolo_patch_forge.defense.v3_train_data import DEFAULT_SHARES, draw_epoch, load_train_records
+from yolo_patch_forge.defense.v3_train_data import DEFAULT_SHARES, load_train_records
 
 HaikuArch = Literal["resnet18_tinyfpn", "turbo_512"]
 
@@ -248,9 +248,12 @@ def _build_student(
         return 0.5 * (1.0 + math.cos(math.pi * frac))
 
     schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_mult)
-    ema = AveragedModel(
-        model, avg_fn=lambda avg, cur, _n: cfg.ema_decay * avg + (1.0 - cfg.ema_decay) * cur
-    )
+
+    def _ema_avg(avg: Tensor, cur: Tensor, n: Tensor) -> Tensor:
+        decay = min(cfg.ema_decay, (1.0 + float(n)) / (10.0 + float(n)))
+        return decay * avg + (1.0 - decay) * cur
+
+    ema = AveragedModel(model, avg_fn=_ema_avg)
     return model, ema, optimizer, schedule
 
 
@@ -379,7 +382,7 @@ def _run_students(
     torch.manual_seed(lead.seed)
     np.random.seed(lead.seed)
     v3_cfg = _to_v3_cfg(lead)
-    records = load_train_records(v3_cfg, cache_dir)
+    records = load_train_records(cache_dir, lead.extra_train_index)
     teachers = _load_teachers(lead.teachers, device)
     cuda = torch.device(device).type == "cuda"
     memory = torch.channels_last if cuda else torch.contiguous_format
@@ -394,9 +397,14 @@ def _run_students(
         states.append([cfg, run_dir, model, ema, opt, sched, -1e9, {}])
 
     hardness: dict[int, float] = {}
+    recal_cfg = v3_cfg.model_copy(
+        update={
+            "samples_per_epoch": lead.bn_recal_batches * lead.micro_batch_size,
+            "hard_neg_replay_frac": 0.0,
+        }
+    )
     for epoch in range(1, lead.epochs + 1):
-        order = draw_epoch(records, v3_cfg, hardness, lead.seed + epoch)
-        dataset = V3TrainSet(records, order, cache_dir, v3_cfg, epoch)
+        dataset = V3TrainSet(records, v3_cfg, cache_dir, epoch, hardness)
         loader = DataLoader(
             dataset, batch_size=lead.micro_batch_size, num_workers=lead.num_workers, pin_memory=cuda
         )
@@ -423,14 +431,7 @@ def _run_students(
                         if not records[r_idx].label:
                             hardness[r_idx] = float(peak)
         if epoch % lead.eval_every == 0 or epoch == lead.epochs:
-            recal_order = draw_epoch(records, v3_cfg, {}, lead.seed + 900 + epoch)
-            recal_ds = V3TrainSet(
-                records,
-                recal_order[: lead.bn_recal_batches * lead.micro_batch_size],
-                cache_dir,
-                v3_cfg,
-                epoch,
-            )
+            recal_ds = V3TrainSet(records, recal_cfg, cache_dir, epoch + 900, {})
             recal_loader = DataLoader(
                 recal_ds,
                 batch_size=lead.micro_batch_size,
