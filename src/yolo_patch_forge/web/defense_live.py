@@ -96,10 +96,14 @@ class LiveDefenseEngine:
         self._models: LiveModels | None = None
         self._active_device: str | None = None
         self._config: V3InferenceConfig | None = None
+        self._fast_config: V3InferenceConfig | None = None
+        self._version: str = "defense_v3"
         self._frozen_utc: str | None = None
         self._git_head: str | None = None
         self._thr_at_1: float | None = None
         self._thr_at_5: float | None = None
+        self._fast_thr_at_1: float | None = None
+        self._fast_thr_at_5: float | None = None
         self._error: str | None = None
         self._downloads: dict[str, tuple[Path, str, str]] = {}
         self._read_frozen()
@@ -112,25 +116,39 @@ class LiveDefenseEngine:
                 return candidate
         return self.runs_dir.parent / raw
 
+    def _parse_inference(self, raw: dict) -> tuple[V3InferenceConfig, tuple[Path, ...]]:
+        inference = dict(raw)
+        resolved = tuple(self._resolve(Path(item)) for item in inference.get("checkpoints", []))
+        if not resolved:
+            raise ValueError("frozen inference lists no checkpoints")
+        inference["checkpoints"] = resolved
+        if inference.get("recon_ae_checkpoint"):
+            inference["recon_ae_checkpoint"] = self._resolve(Path(inference["recon_ae_checkpoint"]))
+        return V3InferenceConfig.model_validate(inference), resolved
+
     def _read_frozen(self) -> None:
-        path = self.runs_dir / "defense_v3" / "frozen_operating_points.json"
+        v4_path = self.runs_dir / "defense_v4" / "frozen_operating_points.json"
+        v3_path = self.runs_dir / "defense_v3" / "frozen_operating_points.json"
+        path = v4_path if v4_path.is_file() else v3_path
         if not path.is_file():
-            self._error = f"missing frozen operating points at {path}"
+            self._error = f"missing frozen operating points at {v3_path}"
             return
         try:
             frozen = json.loads(path.read_text(encoding="utf-8"))
-            inference = dict(frozen["inference"])
-            resolved = tuple(self._resolve(Path(item)) for item in inference.get("checkpoints", []))
-            if not resolved:
-                raise ValueError("frozen inference lists no checkpoints")
-            inference["checkpoints"] = resolved
-            if inference.get("recon_ae_checkpoint"):
-                inference["recon_ae_checkpoint"] = self._resolve(
-                    Path(inference["recon_ae_checkpoint"])
-                )
-            config = V3InferenceConfig.model_validate(inference)
-            thr_at_1, thr_at_5 = float(frozen["val"]["thr_at_1"]), float(frozen["val"]["thr_at_5"])
-            missing = [str(item) for item in resolved if not item.is_file()]
+            config, resolved = self._parse_inference(frozen["inference"])
+            fast_config: V3InferenceConfig | None = None
+            fast_resolved: tuple[Path, ...] = ()
+            if frozen.get("fast_inference"):
+                fast_config, fast_resolved = self._parse_inference(frozen["fast_inference"])
+            val = frozen["val"]
+            thr_at_1, thr_at_5 = float(val["thr_at_1"]), float(val["thr_at_5"])
+            fast_thr_1 = (
+                float(val["fast_thr_at_1"]) if val.get("fast_thr_at_1") is not None else thr_at_1
+            )
+            fast_thr_5 = (
+                float(val["fast_thr_at_5"]) if val.get("fast_thr_at_5") is not None else thr_at_5
+            )
+            missing = [str(item) for item in (*resolved, *fast_resolved) if not item.is_file()]
             if not (self.weights_dir / render.YOLO_WEIGHTS).is_file():
                 missing.append(str(self.weights_dir / render.YOLO_WEIGHTS))
             if missing:
@@ -138,15 +156,77 @@ class LiveDefenseEngine:
         except (OSError, KeyError, TypeError, ValueError) as error:
             self._error = f"invalid frozen operating points at {path}: {error}"
             return
-        self._config = config
+        self._version = str(
+            frozen.get("version") or ("defense_v4" if path == v4_path else "defense_v3")
+        )
+        self._config, self._fast_config = config, fast_config
         self._thr_at_1, self._thr_at_5 = thr_at_1, thr_at_5
+        self._fast_thr_at_1, self._fast_thr_at_5 = fast_thr_1, fast_thr_5
         self._frozen_utc, self._git_head = frozen.get("frozen_utc"), frozen.get("git_head")
-        self._downloads = self._build_downloads(resolved, path)
+        self._downloads = self._build_downloads(resolved, fast_resolved, path, v3_path)
 
     def _build_downloads(
-        self, checkpoints: tuple[Path, ...], config_path: Path
+        self,
+        checkpoints: tuple[Path, ...],
+        fast_checkpoints: tuple[Path, ...],
+        config_path: Path,
+        v3_config_path: Path,
     ) -> dict[str, tuple[Path, str, str]]:
         entries: dict[str, tuple[Path, str, str]] = {}
+        if self._version == "defense_v4":
+            if fast_checkpoints:
+                entries["v4_fast_convnext_t"] = (
+                    fast_checkpoints[0],
+                    "patchguard_v4_fast_convnext_tiny.pt",
+                    "v4 Ultra-Fast ConvNeXt-Tiny (114 FPS, No YOLO)",
+                )
+            ts_path = self.runs_dir / "defense_v4" / "exports" / "last_ema_512.pt"
+            if ts_path.is_file():
+                entries["v4_fast_torchscript"] = (
+                    ts_path,
+                    "patchguard_v4_fast_512_torchscript.pt",
+                    "v4 Fast 512 TorchScript (ANE/CoreML Ready)",
+                )
+            for ckpt in checkpoints:
+                lower = str(ckpt).lower()
+                if "convnext" in lower and "v4_convnext_s" not in entries:
+                    entries["v4_convnext_s"] = (
+                        ckpt,
+                        "patchguard_v4_convnext_small.pt",
+                        "v4 ConvNeXt-S (Cascade #1, No YOLO)",
+                    )
+                elif "swinv2" in lower and "v4_swinv2_t" not in entries:
+                    entries["v4_swinv2_t"] = (
+                        ckpt,
+                        "patchguard_v4_swinv2_t.pt",
+                        "v4 SwinV2-T (Cascade #2, No YOLO)",
+                    )
+            entries["v4_config"] = (
+                config_path,
+                "defense_v4_operating_points.json",
+                "v4 Operating Points JSON",
+            )
+            if v3_config_path.is_file():
+                self._append_v3_downloads(entries, v3_config_path)
+            return entries
+
+        self._append_v3_downloads(entries, config_path, checkpoints)
+        return entries
+
+    def _append_v3_downloads(
+        self,
+        entries: dict[str, tuple[Path, str, str]],
+        v3_config_path: Path,
+        checkpoints: tuple[Path, ...] | None = None,
+    ) -> None:
+        if checkpoints is None:
+            try:
+                frozen = json.loads(v3_config_path.read_text(encoding="utf-8"))
+                checkpoints = tuple(
+                    self._resolve(Path(p)) for p in frozen["inference"].get("checkpoints", [])
+                )
+            except (OSError, KeyError, TypeError, ValueError):
+                checkpoints = ()
         ordered = sorted(checkpoints, key=lambda p: 0 if "convnext" in str(p).lower() else 1)
         for idx, ckpt in enumerate(ordered):
             lower = str(ckpt).lower()
@@ -154,29 +234,27 @@ class LiveDefenseEngine:
                 entries["convnext"] = (
                     ckpt,
                     "patchguard_v3_convnext_small.pt",
-                    "ConvNeXt-S (Fast & Cascade #2)",
+                    "v3 ConvNeXt-S (Fast & Cascade #2)",
                 )
             elif "swinv2" in lower and "swinv2" not in entries:
                 entries["swinv2"] = (
                     ckpt,
                     "patchguard_v3_swinv2_t.pt",
-                    "SwinV2-T (Cascade #1)",
+                    "v3 SwinV2-T (Cascade #1)",
                 )
-            else:
+            elif self._version != "defense_v4":
                 key = f"ckpt_{idx}"
                 entries[key] = (ckpt, f"{ckpt.parent.name}_{ckpt.name}", ckpt.parent.name)
-
         entries["yolo11n"] = (
             self.weights_dir / render.YOLO_WEIGHTS,
             render.YOLO_WEIGHTS,
-            "YOLO11n (Anomaly Branch)",
+            "YOLO11n (v3 Anomaly / Live Overlay)",
         )
         entries["config"] = (
-            config_path,
+            v3_config_path,
             "frozen_operating_points.json",
-            "Operating Points JSON",
+            "v3 Operating Points JSON",
         )
-        return entries
 
     def download_file(self, file_id: str) -> tuple[Path, str]:
         entry = self._downloads.get(file_id)
@@ -241,7 +319,13 @@ class LiveDefenseEngine:
         if device.startswith("cuda") and not torch.cuda.is_available():
             device = "cpu"
         try:
-            models = self._loader(self._config, self.weights_dir, device)
+            models = (
+                self._loader(self._config, self.weights_dir, device)
+                if self._fast_config is None or self._loader is not load_live_models
+                else load_live_models(
+                    self._config, self.weights_dir, device, fast_config=self._fast_config
+                )
+            )
         except Exception as error:
             raise UnavailableError(
                 f"could not load defense v3 models on {device}: {error}"
@@ -266,7 +350,10 @@ class LiveDefenseEngine:
         display = canvas[top : top + new_h, left : left + new_w].copy()
         engine = models.cascade if opts.mode == "cascade" else models.fast
         probability, score = render.segment(engine, canvas)
-        threshold = self._thr_at_5 if opts.gate == "recall" else self._thr_at_1
+        if opts.mode == "fast":
+            threshold = self._fast_thr_at_5 if opts.gate == "recall" else self._fast_thr_at_1
+        else:
+            threshold = self._thr_at_5 if opts.gate == "recall" else self._thr_at_1
         if threshold is None:
             raise UnavailableError("frozen thresholds are unavailable")
         flagged = bool(score >= threshold)

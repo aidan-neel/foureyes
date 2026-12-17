@@ -63,17 +63,26 @@ class LiveModels:
     yolo: _YoloRunner | None = None
 
 
-def load_live_models(config: V3InferenceConfig, weights_dir: Path, device: str) -> LiveModels:
+def load_live_models(
+    config: V3InferenceConfig,
+    weights_dir: Path,
+    device: str,
+    *,
+    fast_config: V3InferenceConfig | None = None,
+) -> LiveModels:
     cascade = V3DetectorEngine(config, device)
+    if fast_config is not None:
+        fast = V3DetectorEngine(fast_config, device)
+        return LiveModels(cascade=cascade, fast=fast, yolo=_YoloRunner(weights_dir, device))
     index = 1 if len(cascade.models) > 1 else 0
-    fast_config = config.model_copy(
+    derived = config.model_copy(
         update={
             "checkpoints": config.checkpoints[index : index + 1],
             "weights": (1.0,),
             "cascade_gray_zone": None,
         }
     )
-    fast = V3DetectorEngine(fast_config, device, models=[cascade.models[index]])
+    fast = V3DetectorEngine(derived, device, models=[cascade.models[index]])
     return LiveModels(cascade=cascade, fast=fast, yolo=_YoloRunner(weights_dir, device))
 
 

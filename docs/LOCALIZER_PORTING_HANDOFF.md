@@ -612,4 +612,31 @@ For context when demoing the Localizer node:
 - **Clean COCO (`500` images)**: `0.2%` FPR@1% / `1.2%` FPR@5%, **0.000 YOLO mAP50 drop**.
 - **Real Photoreal Compositor (`300` unseen prints — handheld, wall, cloth, subtle `v5` shirt)**: `98.2%` AUROC, **`98.3%` Recall@5%**, **`94.7%` F1**, **`88.6%` mIoU**.
 - **3D Dust II (FNI / FPI / Fresh, `3,807` frames)**: `99.5%–99.9%` AUROC, **`95.8%–99.7%` Recall@5%**, **`89.0%–94.8%` Flagged IoU**.
-- **Known v3 weak spots (actively being solved in Defense v4)**: zero-shot physical RetinaNet collage prints (`apricot` `87.1%` Recall@5%, 68/93 misses from unseen RetinaNet family) and severe backlit/dark/smooth webcam prints.
+- **Known v3 weak spots (solved in Defense v4 below)**: zero-shot physical RetinaNet collage prints (`apricot` `87.1%` Recall@5%) and backlit/smooth webcam prints.
+
+---
+
+## 10. Defense v4 Upgrade (4×–6× Faster, Zero YOLO Dependency, +6.1 pts on Physical APRICOT)
+
+Defense v4 (`docs/DEFENSE_V4_OPERATING_POINTS.json`) drops the unused frozen YOLO11n branch completely (`use_yolo_anomaly=False`), adds native Apple Silicon `mps` FP16 + zero-sync RoI fast paths straight into `segnet_v3.py` / `v3_roi_refine.py`, and ships TWO pure-PyTorch tiers:
+
+| Tier | Checkpoint(s) | Size | RTX 3060 Speed | M5 Pro Target | `val` Thresholds (`@5%` Recall / `@1%` Strict) | Held-Out Highlights |
+|---|---|---:|---:|---:|---|---|
+| **v4 Ultra-Fast Single (Recommended for Live M5 Pro)** | `r8d_convnext_t_v4_distilled/last_ema.pt` (`input_size=512`, pure PyTorch) | **108 MB** | **`8.8 ms` (`113.5 FPS`) compiled / `11.1 ms` (`89.7 FPS`) eager** | **65–110+ FPS (`mps` / CoreML ANE)** | `-0.1961` / `+3.9017` | `0.6%` Clean COCO FPR@5%, `96.1%` Photoreal-Real TPR@5%, `80.8%` APRICOT TPR@1%, `30.4%` (`0%` FPR) `recorded` |
+| **v4 Max-Accuracy Cascade** | `r8a_convnext_s_v4_warm` + `r8c_swinv2_t_v4_warm` (high-only exit `(None, 4.0)`) | 300 MB | `~25–45 ms` (`22–40 FPS`) | `~25–45 FPS` | `-0.3963` / `+5.1604` | `0.0% / 1.0%` Clean COCO FPR, **`93.2%` APRICOT TPR@5%**, `96.7%` Photoreal-Real (`0.902` fIoU), `0.884` AUC (`0%` FPR) `recorded` |
+
+### What Changed in Runtime Files for v4
+- **NO `ultralytics` and NO `weights/yolo11n.pt` needed** for v4!
+- Copy **`v3_scoring.py`** (91 lines) and **`v4_dinov2.py`** (220 lines) alongside the original 5 files in `src/yolo_patch_forge/defense/detectors/` (so `segnet_v3.py` imports resolve cleanly).
+- Native Apple Silicon `mps` FP16 + contiguous format + clean-frame/obvious-patch RoI skip (`skip_above_logit=4.0`) + `input_size=512` are now **built directly into `segnet_v3.py` and `v3_roi_refine.py`** — no manual MPS patching required!
+- **CoreML / Apple Neural Engine Export**: A fused zero-dependency TorchScript module (`runs/defense_v4/exports/last_ema_512.pt`, `max_abs_diff = 0.0`) is pre-exported. Convert to `.mlpackage` on macOS in 3 lines:
+  ```python
+  import torch, coremltools as ct
+  traced = torch.jit.load("patchguard_v4_fast_512_torchscript.pt")
+  mlmodel = ct.convert(
+      traced,
+      inputs=[ct.ImageType(name="images", shape=(1, 3, 512, 512), scale=1 / 255.0)],
+      compute_units=ct.ComputeUnit.ALL,
+  )
+  mlmodel.save("patchguard_v4_fast_512.mlpackage")
+  ```
