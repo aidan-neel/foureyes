@@ -32,20 +32,22 @@ Every new defense version (`v4`, `v5`, `v6`, ...) MUST be evaluated side-by-side
 | **v3 Cascade** (`r7b+r7a`) | `-2.463` | 3/11 (`#2,6,8`) | 4/11 (`#26-29`) | **7 / 22** | 0/24 | 0/14 | baseline |
 | **v4 Cascade** (`r8a+r8c`) | `-0.396` | 2/11 (`#2,8`) | 9/11 (`#26-32,34,35`) | **11 / 22** | 0/24 | 0/14 | vs v3: `[#6]` |
 | **v4 Fast 512** (`r8d`) | `-0.196` | 6/11 (`#2,4-8`) | 8/11 (`#26-33`) | **14 / 22** | 0/24 | 0/14 | vs v3: **none** |
-| **v5** *(in progress)* | TBD | TBD | TBD | **target 18–22 / 22** | 0/24 | 0/14 | target: **none vs v3/v4** |
+| **v5 Cascade** (`r10b+r10c` `soft_or` `512+640`) | `+2.057` | **10/11** (`#2-8,15-17`) | **11/11** (`all`) | **21 / 22 (95.5%)** | **0/24** | **0/14** | vs v3/v4: **none** |
+| **v5 Fast 512** (`r10d` ConvNeXt-Tiny) | `-0.493` | **9/11** (`#2,4-8,15,17,18`) | **11/11** (`all`) | **20 / 22 (90.9%)** | 1/24 (`#9` edge sliver) | **0/14** | vs v3/v4: **none** |
 
 ## 2. Held-Out Static & Physical Suite Scoreboard
 *(Note: for v4+, `apricot` and `recorded` are labeled **dev-informed** because v3's failures on them motivated v4/v5's general physical fixes — neither is ever trained on or used for threshold calibration.)*
 
-| Held-Out Suite | Frozen v3 (`r7b+r7a`) | Frozen v4 Cascade (`r8a+r8c`) | Frozen v4 Fast 512 (`r8d`) |
-|---|---|---|---|
-| `coco_reserved` (500 clean, FPR@1%/@5%) | 0.2% / 1.2% | **0.0% / 1.0%** | **0.2% / 0.6%** |
-| `test_id` (144) — Recall@5% / fIoU | 97.9% / 0.935 | **97.9% / 0.940** | 95.8% / 0.922 |
-| `dust2_fni` (1,659) — Recall@5% | 99.6% | **99.6%** | 99.4% |
-| `dust2_fpi` (1,140) — Recall@5% / fIoU | 92.6% / 0.941 | **93.1% / 0.943** | 91.5% / 0.933 |
-| `dust2_fresh` (1,008) — Recall@5% | 96.6% | **96.8%** | 96.4% |
-| `photoreal_real_test` (300) — Recall@5% / fIoU | 96.1% / 0.889 | **96.7% / 0.902** | 96.1% / 0.878 |
-| `apricot` *(720, dev-informed)* — Recall@5% | 87.1% (93 miss) | **93.2% (49 miss)** | 86.9% (80.8%@1%) |
+| Held-Out Suite | Frozen v3 (`r7b+r7a`) | Frozen v4 Cascade (`r8a+r8c`) | Frozen v4 Fast 512 (`r8d`) | **Frozen v5 Cascade (`r10b+r10c`)** | **Frozen v5 Fast 512 (`r10d`)** |
+|---|---|---|---|---|---|
+| `coco_reserved` (500 clean, FPR@1%/@5%) | 0.2% / 1.2% | 0.0% / 1.0% | 0.2% / 0.6% | **0.2% / 0.8%** | **0.0% / 0.8%** |
+| `test_id` (144) — Recall@5% / fIoU | 97.9% / 0.935 | 97.9% / 0.940 | 95.8% / 0.922 | **97.9% / 0.935** | **97.9% / 0.923** |
+| `dust2_fni` (1,659) — Recall@5% | 99.6% | 99.6% | 99.4% | **99.4%** | 95.6% |
+| `dust2_fpi` (1,140) — Recall@5% / fIoU | 92.6% / 0.941 | 93.1% / 0.943 | 91.5% / 0.933 | **92.7% / 0.945** | 88.5% / 0.935 |
+| `dust2_fresh` (1,008) — Recall@5% | 96.6% | 96.8% | 96.4% | **97.3%** | 92.1% |
+| `photoreal_real_test` (300) — Recall@5% / fIoU | 96.1% / 0.889 | 96.7% / 0.902 | 96.1% / 0.878 | **95.6% / 0.905** | 92.2% / 0.891 |
+| `apricot` *(720, dev-informed)* — Recall@5% | 87.1% (93 miss) | 93.2% (49 miss) | 86.9% (94 miss) | **92.4% (55 miss)** | **90.0% (72 miss)** |
+| `recorded` *(22 genuine, dev-informed)* | 7 / 22 (31.8%) | 11 / 22 (50.0%) | 14 / 22 (63.6%) | **21 / 22 (95.5%)** | **20 / 22 (90.9%)** |
 
 ## 3. Split Isolation & Data Quirks
 - Canonical split manifest: `runs/defense_v3/split_manifest.json` (`train_backgrounds`: 3,218; `val_dev_backgrounds`: 756; `val_confirm_backgrounds`: 324; `reserved_test`: 500; `test_texture_photos`: 150).
