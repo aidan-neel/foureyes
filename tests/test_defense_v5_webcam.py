@@ -63,7 +63,7 @@ def test_v5_benign_textures_blank_and_crop(tmp_path: Path) -> None:
     bg_path = tmp_path / "bg.png"
     Image.fromarray(_dummy_bg(320)).save(bg_path)
     rng = np.random.default_rng(7)
-    for fam in ("blank_foamboard", "coco_object_crop"):
+    for fam in ("blank_foamboard", "coco_object_crop", "dark_poster"):
         tex = sample_v5_benign_texture(rng, [bg_path], fam, res=128)
         assert tex.shape == (128, 128, 3)
         assert tex.dtype == np.float32

@@ -52,7 +52,10 @@ def sample_v5_benign_texture(
         return np.clip(crop, 0.0, 1.0).astype(np.float32)
 
     if family in HARD_BENIGN_FAMILIES:
-        return sample_v4_benign_texture(rng, bg_paths, family, res=res)
+        tex = sample_v4_benign_texture(rng, bg_paths, family)
+        if tex.shape[0] != res or tex.shape[1] != res:
+            tex = cv2.resize(tex, (res, res), interpolation=cv2.INTER_AREA)
+        return np.clip(tex, 0.0, 1.0).astype(np.float32)
 
     raise ValueError(f"unknown v5 benign family {family!r}")
 
