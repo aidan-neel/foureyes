@@ -34,7 +34,7 @@ from yolo_patch_forge.web.defense_live_versions import (
 )
 from yolo_patch_forge.web.gpu import UnavailableError
 
-LiveMode = Literal["cascade", "fast"]
+LiveMode = Literal["cascade", "fast", "haiku"]
 LiveGate = Literal["recall", "strict"]
 FLAGGED_PIXEL_THRESHOLD = 0.15
 CLEAN_PIXEL_THRESHOLD = 0.50
@@ -238,11 +238,17 @@ class LiveDefenseEngine:
         if device.startswith("cuda") and not torch.cuda.is_available():
             device = "cpu"
         try:
-            if state.fast_config is None or self._loader is not load_live_models:
+            if (
+                state.fast_config is None and state.haiku_config is None
+            ) or self._loader is not load_live_models:
                 models = self._loader(state.config, self.weights_dir, device)
             else:
                 models = load_live_models(
-                    state.config, self.weights_dir, device, fast_config=state.fast_config
+                    state.config,
+                    self.weights_dir,
+                    device,
+                    fast_config=state.fast_config,
+                    haiku_config=state.haiku_config,
                 )
         except Exception as error:
             raise UnavailableError(
@@ -277,12 +283,18 @@ class LiveDefenseEngine:
         canvas, rect = render.letterbox(rgb)
         left, top, new_w, new_h = rect
         display = canvas[top : top + new_h, left : left + new_w].copy()
-        engine = models.cascade if opts.mode == "cascade" else models.fast
-        probability, score = render.segment(engine, canvas)
-        if opts.mode == "fast":
+        if opts.mode == "haiku":
+            if models.haiku is None or state.haiku_thr_at_5 is None or state.haiku_thr_at_1 is None:
+                raise UnavailableError(f"defense {version} does not have a haiku model")
+            engine = models.haiku
+            thr_5, thr_1 = state.haiku_thr_at_5, state.haiku_thr_at_1
+        elif opts.mode == "fast":
+            engine = models.fast
             thr_5, thr_1 = state.fast_thr_at_5, state.fast_thr_at_1
         else:
+            engine = models.cascade
             thr_5, thr_1 = state.thr_at_5, state.thr_at_1
+        probability, score = render.segment(engine, canvas)
         threshold = thr_5 if opts.gate == "recall" else thr_1
         raw_flagged = bool(score >= threshold)
         flagged = raw_flagged

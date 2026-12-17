@@ -701,3 +701,20 @@ upd = tracker.update(
   ```bash
   gh release download foureyes-v6.0 --repo aidan-neel/foureyes
   ```
+
+---
+
+## 13. Defense Haiku Tier (`v5_haiku_66_574fps` & `v6_haiku_64_571fps` — 570+ FPS, ANE-Native FP16-Safe)
+
+For ultra-high-FPS or low-power Apple Silicon M5 Pro flows (Release **`foureyes-haiku-v1.0`**), the **Haiku** tier distills frozen v5 and v6 teachers into a BN-folded 4-stage `ResNet18-TinyFPN @ 512` (`44 MB`, `45–80 MB` VRAM, **zero YOLO, zero `ForensicDiscrepancyBranch`, zero RoI zoom, zero FP16 `NaN` hazard**):
+
+| Model | RTX 3060 Speed (BN-Folded FP16) | `val` Thresholds (`@5%` / `@1%`) | Highlights |
+|---|---:|---|---|
+| **`v5_haiku_66_574fps`** (`docs/DEFENSE_V5_HAIKU_OPERATING_POINTS.json`) | **`1.74 ms` (`574 FPS`) graph / `1.89 ms` (`530 FPS`) eager** | `+1.1782` / `+4.8566` | **`14/22` recorded** (`0/24` blank, `0/14` clean — beats v3 Fable at 23× speed), `68.9%` APRICOT, `91.7%` `dust2_fni`, `0.2% / 1.4%` Clean COCO FPR |
+| **`v6_haiku_64_571fps`** (`docs/DEFENSE_V6_HAIKU_OPERATING_POINTS.json`) | **`1.75 ms` (`571 FPS`) graph / `1.85 ms` (`542 FPS`) eager** | `+1.3073` / `+5.0151` | **`83.0%` worst-cell motion stress** (`+11 pts` vs `v5_haiku`), **`92.0%` `webcam_motion_combo`** (`+20 pts`), `72.9%` APRICOT (`+4 pts`), `0.2% / 1.0%` Clean COCO FPR, `12/22` recorded (`0/24` blank, `0/14` clean) |
+
+- **Direct CoreML ANE Conversion (Safe in FP16!)**: Because Haiku drops `ForensicDiscrepancyBranch` and folds every `Conv2d+BatchNorm2d` pair algebraically, `v5_haiku_66_574fps_ts.pt` and `v6_haiku_64_571fps_ts.pt` convert cleanly to FP16 CoreML `.mlpackage` with verified finite outputs on black, white, and constant-114 gray letterbox inputs.
+- **Download via GitHub CLI**:
+  ```bash
+  gh release download foureyes-haiku-v1.0 --repo aidan-neel/foureyes
+  ```

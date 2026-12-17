@@ -13,8 +13,13 @@
 - **Defense v6 (`v6_fable_91_30fps` / `v6_sonnet_89_142fps`)** — **SHIPPING** (PR #4, Release `foureyes-v6.0`, frozen in `runs/defense_v6/`):
   - **Motion-robust detection + `<0.4 ms` temporal tracking**: Active-viewport overscan motion physics (`v6_motion_comp.py`, `v6_data.py`), 50/50 `r11+r10` weight-soup for `v6_fable_91_30fps` (`89%` worst-cell motion stress, `20/22` recorded, `99.6%` `dust2_fni`, `96.1%` photoreal) and distilled `r11c` for `v6_sonnet_89_142fps` (`92%` worst-cell motion stress, `+16.7 pts` peak-motion localized clip recall with 4× fewer benign frame FPs, `20/22` recorded with **0 regressions vs v3/v4/v5 fast**).
   - **Forge Website upgrades**: Live `v6 / v5 / v4 / v3` switcher, session-scoped `Motion tracking (temporal)` toggle, simplified Claude-tier names (`v<N>_<tier>_<score>_<fps>fps`), and clean-frame zero-duplicate JPEG/YOLO speedup.
-- **Next — `v6_haiku` (`Turbo-512`, `~1,400 FPS` / `0.69 ms` on RTX 3060) & Binary WebSocket Forge Streaming**:
-  - Astra's 10× speed blueprint verified `Turbo-512` (`1.35M` params, `1.64 GMAC`, pure 3×3 Conv+ReLU stride-4 CNN, 100% CoreML ANE-native) at **`0.69 ms` (`1,459 FPS`)** on RTX 3060 FP16 (`16.2×` over `sonnet` eager, `10.2×` over compiled). Ready to distill as `v6_haiku_<score>_1400fps` + add algebraic FPN collapse & binary WebSocket streaming.
+- **Defense Haiku (`v5_haiku_66_574fps` & `v6_haiku_64_571fps`)** — **SHIPPING** (PR #5, Release `foureyes-haiku-v1.0`, frozen in `runs/defense_v5_haiku/` & `runs/defense_v6_haiku/`):
+  - **570+ FPS BN-Folded ResNet18-TinyFPN @ 512 (zero YOLO, zero forensics, 100% CoreML ANE-native FP16-safe, `45–80 MB` VRAM)**: `1.74 ms` graph / `1.85 ms` eager on RTX 3060 (`6.4×` over Sonnet eager, `4.0×` over compiled, `23×` over v3 Fable).
+  - **`v5_haiku_66_574fps`**: `14/22` recorded (`0/24` blank, `0/14` clean — beats `v3_fable` and matches `v4_sonnet` at 5× speed), `68.9%` APRICOT, `91.7%` `dust2_fni`, `1.4%` `coco_reserved`.
+  - **`v6_haiku_64_571fps`**: **`+11 pts`** `val_motion_stress` worst-cell (`72% → 83%`), **`+20 pts`** `webcam_motion_combo` (`72% → 92%`, matching `v6_sonnet`!), `+4 pts` APRICOT (`72.9%`), `+16.7 pts` peak-motion video recall, `1.0%` `coco_reserved`, `12/22` recorded (`0/24` blank, `0/14` clean).
+  - **Forge UI**: Added live 3rd speed tier **`Haiku (570 FPS)`** alongside `Fable` & `Sonnet (142 FPS)` for v5 & v6, plus BN-folded + TorchScript downloads.
+- **Next — `v7` / `Turbo-512` (`1,459 FPS`) & Binary WebSocket Forge Streaming**:
+  - Combine Haiku (`1.74 ms`) + Sonnet (`7.0 ms`) into a ~500 FPS zero-drop screener cascade, fix v6 Fable's 1 static backlit frame (`#16`), and add binary WebSocket streaming to Forge.
 
 ## Related Work
 - **FPI Master Uncompressed Zip**: GitHub Release `fpi-apex-v5-master` (`fpi_apex_v5_master_uncompressed.zip`, 22.0 MB `ZIP_STORED`).

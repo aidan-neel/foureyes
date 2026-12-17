@@ -32,6 +32,10 @@ VERSION_DOWNLOAD_NAMES: dict[LiveVersion, tuple[str, str]] = {
     "v4": ("v4_sonnet_75_114fps", "v4_fable_72_25fps"),
     "v3": ("v3_opus_59_45fps", "v3_fable_59_25fps"),
 }
+HAIKU_DOWNLOAD_NAMES: dict[LiveVersion, str] = {
+    "v6": "v6_haiku_64_571fps",
+    "v5": "v5_haiku_66_574fps",
+}
 
 
 class LiveVersionInfo(BaseModel):
@@ -43,6 +47,9 @@ class LiveVersionInfo(BaseModel):
     thr_at_5: float
     fast_thr_at_1: float
     fast_thr_at_5: float
+    has_haiku: bool = False
+    haiku_thr_at_1: float | None = None
+    haiku_thr_at_5: float | None = None
 
 
 @dataclass
@@ -59,6 +66,11 @@ class VersionState:
     config_path: Path
     checkpoints: tuple[Path, ...]
     fast_checkpoints: tuple[Path, ...]
+    haiku_config: V3InferenceConfig | None = None
+    haiku_checkpoints: tuple[Path, ...] = ()
+    haiku_thr_at_1: float | None = None
+    haiku_thr_at_5: float | None = None
+    haiku_config_path: Path | None = None
 
     def info(self) -> LiveVersionInfo:
         return LiveVersionInfo(
@@ -70,6 +82,9 @@ class VersionState:
             thr_at_5=self.thr_at_5,
             fast_thr_at_1=self.fast_thr_at_1,
             fast_thr_at_5=self.fast_thr_at_5,
+            has_haiku=self.haiku_config is not None,
+            haiku_thr_at_1=self.haiku_thr_at_1,
+            haiku_thr_at_5=self.haiku_thr_at_5,
         )
 
 
@@ -115,6 +130,21 @@ def _load_version(
         missing.append(str(weights_dir / render.YOLO_WEIGHTS))
     if missing:
         raise ValueError("missing weights: " + ", ".join(missing))
+    haiku_cfg: V3InferenceConfig | None = None
+    haiku_ckpts: tuple[Path, ...] = ()
+    haiku_t1: float | None = None
+    haiku_t5: float | None = None
+    haiku_path = runs_dir / f"{VERSION_DIRS[version]}_haiku" / "frozen_operating_points.json"
+    if haiku_path.is_file():
+        try:
+            hfrozen = json.loads(haiku_path.read_text(encoding="utf-8"))
+            h_cfg, h_res = _parse_inference(runs_dir, hfrozen["inference"])
+            if all(item.is_file() for item in h_res):
+                haiku_cfg, haiku_ckpts = h_cfg, h_res
+                haiku_t1 = float(hfrozen["val"]["thr_at_1"])
+                haiku_t5 = float(hfrozen["val"]["thr_at_5"])
+        except (OSError, KeyError, TypeError, ValueError):
+            haiku_cfg = None
     return VersionState(
         id=version,
         config=config,
@@ -128,6 +158,11 @@ def _load_version(
         config_path=path,
         checkpoints=resolved,
         fast_checkpoints=fast_resolved,
+        haiku_config=haiku_cfg,
+        haiku_checkpoints=haiku_ckpts,
+        haiku_thr_at_1=haiku_t1,
+        haiku_thr_at_5=haiku_t5,
+        haiku_config_path=haiku_path if haiku_cfg is not None else None,
     )
 
 
@@ -183,6 +218,22 @@ def _append_foureyes_downloads(
 ) -> None:
     prefix = state.id
     sonnet_name, fable_name = VERSION_DOWNLOAD_NAMES[prefix]
+    haiku_name = HAIKU_DOWNLOAD_NAMES.get(prefix)
+    if state.haiku_checkpoints and haiku_name:
+        h_exports = runs_dir / f"{VERSION_DIRS[prefix]}_haiku" / "exports"
+        folded = h_exports / "last_ema_512_folded.pt"
+        ts_h = h_exports / "last_ema_512_folded_ts.pt"
+        entries[f"foureyes_{prefix}_haiku"] = (
+            folded if folded.is_file() else state.haiku_checkpoints[0],
+            f"{haiku_name}.pt",
+            f"{haiku_name} (BN-Folded, No YOLO)",
+        )
+        if ts_h.is_file():
+            entries[f"foureyes_{prefix}_haiku_ts"] = (
+                ts_h,
+                f"{haiku_name}_ts.pt",
+                f"{haiku_name} TorchScript (ANE/CoreML)",
+            )
     if state.fast_checkpoints:
         entries[f"foureyes_{prefix}_fast"] = (
             state.fast_checkpoints[0],

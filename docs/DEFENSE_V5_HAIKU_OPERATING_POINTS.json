@@ -1,0 +1,62 @@
+{
+  "version": "v5_haiku",
+  "frozen_utc": "2026-12-17T13:58:16.559424+00:00",
+  "git_head": "5493181a76a9bdfbbb342e9bbc07f3ce39976e2b",
+  "checkpoints": {
+    "runs/defense_v5_haiku/train_runs/v5_haiku_r18_512/last_ema.pt": "6d6118ce1513661840b417a2693d6f168968e3ab19a7b3fe3165d8b716ce309a"
+  },
+  "inference": {
+    "checkpoints": [
+      "runs/defense_v5_haiku/train_runs/v5_haiku_r18_512/last_ema.pt"
+    ],
+    "use_recon_ae": false,
+    "recon_ae_checkpoint": null,
+    "weights": [
+      1.0
+    ],
+    "scales": [
+      1.0
+    ],
+    "hflip": false,
+    "roi_refine": null,
+    "score_rule": {
+      "kind": "pool12",
+      "topk": 256,
+      "pool_sizes": [
+        8,
+        16,
+        32
+      ],
+      "neg_mean": null,
+      "neg_std": null,
+      "cc_min_area": 16,
+      "cc_prob_thr": 0.25,
+      "cc_top_frac": 0.25
+    },
+    "fusion_mode": "prob",
+    "scale_fusion": "mean",
+    "cascade_gray_zone": null,
+    "input_size": 512,
+    "mps_fp16": true,
+    "compile_models": false
+  },
+  "val": {
+    "thr_at_1": 4.85659,
+    "thr_at_5": 1.1782,
+    "pixel_threshold": 0.3,
+    "flagged_pixel_threshold": 0.15,
+    "J": 0.5136,
+    "preP": 0.6145,
+    "clean_coco_fpr_at_5": 0.0146,
+    "web_worst_tpr_at_5": 0.76,
+    "motion_worst_tpr_at_5": 0.72,
+    "confirm_motion_worst_tpr_at_5": 0.7333333333333333
+  },
+  "speed_rtx3060_folded_fp16": {
+    "eager_ms": 1.886,
+    "eager_fps": 530.3,
+    "graph_ms": 1.742,
+    "graph_fps": 574.0,
+    "peak_vram_mb": 45.3
+  }
+}

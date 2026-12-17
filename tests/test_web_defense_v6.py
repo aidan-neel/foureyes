@@ -254,3 +254,53 @@ def test_v6_temporal_session_isolation(v6_setup):
     assert coast_a["flagged"] is True and coast_a["track_state"] == "coasting"
     still_b = _frame(client, query_b).json()
     assert still_b["flagged"] is False and still_b["track_state"] == "clean"
+
+
+def test_haiku_sibling_discovery_downloads_and_mode(tmp_path: Path):
+    runs, weights = tmp_path / "runs", tmp_path / "weights"
+    _write_version_frozen(runs, weights, "v6", with_fast=True, with_torchscript=True)
+    haiku_dir = runs / "defense_v6_haiku"
+    haiku_dir.mkdir(parents=True, exist_ok=True)
+    (haiku_dir / "haiku.pt").write_bytes(b"fake-haiku")
+    (haiku_dir / "exports").mkdir(exist_ok=True)
+    (haiku_dir / "exports" / "last_ema_512_folded.pt").write_bytes(b"fake-folded")
+    (haiku_dir / "exports" / "last_ema_512_folded_ts.pt").write_bytes(b"fake-ts")
+    (haiku_dir / "frozen_operating_points.json").write_text(
+        json.dumps(
+            {
+                "version": "v6_haiku",
+                "inference": {
+                    "checkpoints": ["runs/defense_v6_haiku/haiku.pt"],
+                    "weights": [1.0],
+                    "scales": [1.0],
+                    "score_rule": {"kind": "pool12"},
+                    "input_size": 512,
+                },
+                "val": {"thr_at_1": 5.0, "thr_at_5": 1.3},
+            }
+        )
+    )
+    seg = ScriptedSegmenter()
+    engine = LiveDefenseEngine(
+        runs,
+        weights,
+        device="cpu",
+        loader=lambda config, _w, device: LiveModels(cascade=seg, fast=seg, haiku=seg, yolo=None),
+    )
+    forge = ForgeSettings(
+        runs_dir=runs, weights_dir=weights, coco_dir=tmp_path / "coco", device="cpu"
+    )
+    web = WebSettings(
+        web_dist_dir=tmp_path / "dist",
+        tester_cache_dir=tmp_path / "cache",
+        patch_dataset_dir=tmp_path / "v1",
+    )
+    with TestClient(create_app(web, forge, IdleBackend(), engine)) as client:
+        status = client.get("/api/defense/live/status").json()
+        assert status["available_versions"][0]["has_haiku"] is True
+        downloads = {item["id"]: item for item in status["downloads"]}
+        assert downloads["foureyes_v6_haiku"]["filename"] == "v6_haiku_64_571fps.pt"
+        assert downloads["foureyes_v6_haiku_ts"]["filename"] == "v6_haiku_64_571fps_ts.pt"
+        resp = _frame(client, "?version=v6&mode=haiku&gate=recall").json()
+        assert resp["mode"] == "haiku" and resp["threshold"] == pytest.approx(1.3)
+        assert resp["flagged"] is True
