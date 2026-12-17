@@ -11,9 +11,10 @@ Read this file and `.context/` before starting any non-trivial defense, training
 ## Preferred Multi-Model Orchestration Stack
 When the user enables delegation for ML / defense hill-climbing or multi-slice work, use this exact stack (details & option schemas in `.context/STACK_AND_WORKFLOW.md`):
 1. **Orchestrator (current thread, Gemini 4 Neon)**: Holds full user intent, writes unambiguous concrete specs, synthesizes specialist outputs, runs GPU training/eval, verifies visually with real PNGs, and reports plainly.
-2. **GPT-6.3 Astra (`codex` / `gpt-6.3-astra`, `reasoningEffort="high"` or `"xhigh"`)**: Extreme ML intelligence for deep failure diagnosis, loss/architecture/hyperparameter design, and quantitative recipes. Always brief with exact numbers, paths, boundaries, and non-goals; review and translate its output clearly.
-3. **Fable 5.2 (`claudeAgent` / `claude-fable-5-2`, `effort="max"`)**: Max-level independent ML architect & red-team auditor. Always consult **before** expensive GPU training or dataset builds to catch compositor shortcuts, leakage, calibration flaws, and eval bugs early.
+2. **GPT-6.3 Astra (`codex` / `gpt-6.3-astra`, `reasoningEffort="high"` MAX — never `xhigh` or `max`)**: Extreme ML intelligence for deep failure diagnosis, loss/architecture/hyperparameter design, and quantitative recipes. Always brief with exact numbers, paths, boundaries, and non-goals; review and translate its output clearly.
+3. **Fable 5.2 (`claudeAgent` / `claude-fable-5-2`, `effort="xhigh"` MAX — never `max` or `ultrathink`)**: Independent ML architect & red-team auditor. Always consult **before** expensive GPU training or dataset builds to catch compositor shortcuts, leakage, calibration flaws, and eval bugs early.
 4. **DeepSeek V4.1 Flash (`opencode` / `opencode-go/deepseek-v4.1-flash`, `variant="high"`)**: High-speed worker for bounded implementation slices, dataset/script refactors, Forge backend/UI features, and unit tests.
+- **Hard reasoning-effort ceiling**: Never use `max` (or `ultra`/`ultrathink`/`persistent`) reasoning on any model — **`xhigh` at most for any model**, and **`high` at most for GPT-6.3 Astra**.
 - Keep at most **2 parallel delegates** at a time with **strictly disjoint file ownership**.
 
 ## Mandatory Anti-Regression & Zero-Leakage Rules

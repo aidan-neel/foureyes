@@ -3,10 +3,12 @@
 ## Exact T3 Code Delegation Targets
 Always call `orchestrator_capabilities` once per thread before the first `delegate_task`.
 
+**Strict reasoning-effort ceilings**: Never use `max` (or `ultra`/`ultrathink`/`persistent`) on any model. **`xhigh` at most for any model**, and **`high` at most for GPT-6.3 Astra**.
+
 | Role | `providerInstanceId` | `model` | `options` | Typical Usage |
 |---|---|---|---|---|
-| **GPT-6.3 Astra** (Extreme ML) | `codex` | `gpt-6.3-astra` | `{"reasoningEffort": "high"}` (`"xhigh"` for escalation) | Root-cause ML diagnosis, loss/training/inference recipes, quantitative ablations |
-| **Fable 5.2** (Max Red-Team / Architect) | `claudeAgent` | `claude-fable-5-2` | `{"effort": "max"}` | Independent red-team of datasets, compositors, shortcuts, eval bugs, and recipes before GPU runs |
+| **GPT-6.3 Astra** (Extreme ML) | `codex` | `gpt-6.3-astra` | `{"reasoningEffort": "high"}` (hard ceiling: `high`) | Root-cause ML diagnosis, loss/training/inference recipes, quantitative ablations |
+| **Fable 5.2** (Red-Team / Architect) | `claudeAgent` | `claude-fable-5-2` | `{"effort": "xhigh"}` (hard ceiling: `xhigh`, NEVER `max`) | Independent red-team of datasets, compositors, shortcuts, eval bugs, and recipes before GPU runs |
 | **DeepSeek V4.1 Flash** (Worker) | `opencode` | `opencode-go/deepseek-v4.1-flash` | `{"variant": "high"}` (`"low"` for quick lookups) | Bounded code implementation, scripts, web/UI features, unit tests (CPU-only when GPU is busy) |
 
 ### Briefing & Safety Discipline
