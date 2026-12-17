@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -15,6 +16,11 @@ from pydantic import BaseModel, Field
 
 from yolo_patch_forge.defense.detectors.segnet_v3 import V3InferenceConfig
 from yolo_patch_forge.defense.mitigate import FillMethod
+from yolo_patch_forge.defense.v6_temporal import (
+    TemporalPatchTracker,
+    TemporalTrackerConfig,
+    TrackedPatchBox,
+)
 from yolo_patch_forge.web import catalog
 from yolo_patch_forge.web import defense_live_render as render
 from yolo_patch_forge.web.defense_live_render import LiveDetection, LiveModels, load_live_models
@@ -52,6 +58,8 @@ class LiveFrameOptions(BaseModel):
     dilation_px: int = Field(default=12, ge=0, le=64)
     pixel_threshold: float | None = Field(default=None, gt=0, lt=1)
     run_yolo: bool = True
+    temporal: bool = False
+    session_id: str = Field(default="default", min_length=1, max_length=64)
 
 
 class LiveDownloadFile(BaseModel):
@@ -99,6 +107,10 @@ class LiveFrameResponse(BaseModel):
     before_jpeg_b64: str
     heatmap_jpeg_b64: str
     after_jpeg_b64: str
+    raw_score: float | None = None
+    raw_flagged: bool | None = None
+    track_state: Literal["clean", "tentative", "confirmed", "coasting"] = "clean"
+    tracked_boxes: list[TrackedPatchBox] = Field(default_factory=list)
 
 
 class LiveDefenseEngine:
@@ -123,6 +135,28 @@ class LiveDefenseEngine:
             (version for version in VERSION_ORDER if version in self._states), None
         )
         self._downloads = build_downloads(runs_dir, weights_dir, self._states)
+        self._trackers: OrderedDict[str, TemporalPatchTracker] = OrderedDict()
+        self._max_trackers = 16
+        self._tracker_config = TemporalTrackerConfig()
+
+    def reset_tracker(self, session_id: str | None = None) -> bool:
+        with self._lock:
+            if session_id is None:
+                had = bool(self._trackers)
+                self._trackers.clear()
+                return had
+            return self._trackers.pop(session_id, None) is not None
+
+    def _tracker_locked(self, session_id: str) -> TemporalPatchTracker:
+        tracker = self._trackers.get(session_id)
+        if tracker is None:
+            tracker = TemporalPatchTracker(self._tracker_config)
+            self._trackers[session_id] = tracker
+        else:
+            self._trackers.move_to_end(session_id)
+        while len(self._trackers) > self._max_trackers:
+            self._trackers.popitem(last=False)
+        return tracker
 
     def download_file(self, file_id: str) -> tuple[Path, str]:
         entry = self._downloads.get(file_id)
@@ -246,17 +280,40 @@ class LiveDefenseEngine:
         engine = models.cascade if opts.mode == "cascade" else models.fast
         probability, score = render.segment(engine, canvas)
         if opts.mode == "fast":
-            threshold = state.fast_thr_at_5 if opts.gate == "recall" else state.fast_thr_at_1
+            thr_5, thr_1 = state.fast_thr_at_5, state.fast_thr_at_1
         else:
-            threshold = state.thr_at_5 if opts.gate == "recall" else state.thr_at_1
-        flagged = bool(score >= threshold)
+            thr_5, thr_1 = state.thr_at_5, state.thr_at_1
+        threshold = thr_5 if opts.gate == "recall" else thr_1
+        raw_flagged = bool(score >= threshold)
+        flagged = raw_flagged
         cutoff = (
             opts.pixel_threshold
             if opts.pixel_threshold is not None
-            else (FLAGGED_PIXEL_THRESHOLD if flagged else CLEAN_PIXEL_THRESHOLD)
+            else (FLAGGED_PIXEL_THRESHOLD if raw_flagged else CLEAN_PIXEL_THRESHOLD)
         )
         prob = probability[top : top + new_h, left : left + new_w]
-        mask, filled = render.mitigate(display, prob, flagged, cutoff, opts.fill, opts.dilation_px)
+        track_state: Literal["clean", "tentative", "confirmed", "coasting"] = "clean"
+        tracked_boxes: list[TrackedPatchBox] = []
+        extra_dilation = 0
+        if opts.temporal:
+            tracker = self._tracker_locked(opts.session_id)
+            update = tracker.update(
+                prob,
+                score,
+                thr_1=thr_1,
+                thr_5=thr_5,
+                pixel_threshold=cutoff,
+                context_key=f"{version}:{opts.mode}:{opts.gate}",
+            )
+            prob = update.prob_map
+            flagged = update.flagged
+            track_state = update.track_state
+            tracked_boxes = update.boxes
+            extra_dilation = update.extra_dilation_px
+        effective_dilation = opts.dilation_px + extra_dilation
+        mask, filled = render.mitigate(
+            display, prob, flagged, cutoff, opts.fill, effective_dilation
+        )
         heatmap = render.heatmap_overlay(display, prob)
 
         before_dets: list[LiveDetection] = []
@@ -274,7 +331,7 @@ class LiveDefenseEngine:
             gate=opts.gate,
             mode=opts.mode,
             fill=opts.fill,
-            dilation_px=opts.dilation_px,
+            dilation_px=effective_dilation,
             pixel_threshold=cutoff,
             mask_pixels=mask_pixels,
             mask_frac=round(mask_pixels / mask.size, 5) if mask.size else 0.0,
@@ -288,4 +345,8 @@ class LiveDefenseEngine:
             after_jpeg_b64=render.jpeg_data_url(
                 render.draw_boxes(filled, after_dets, render.AFTER_BOX)
             ),
+            raw_score=round(score, 4),
+            raw_flagged=raw_flagged,
+            track_state=track_state,
+            tracked_boxes=tracked_boxes,
         )

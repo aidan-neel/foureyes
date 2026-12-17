@@ -12,19 +12,22 @@ from pydantic import BaseModel
 from yolo_patch_forge.defense.detectors.segnet_v3 import V3InferenceConfig
 from yolo_patch_forge.web import defense_live_render as render
 
-LiveVersion = Literal["v3", "v4", "v5"]
-VERSION_ORDER: tuple[LiveVersion, ...] = ("v5", "v4", "v3")
+LiveVersion = Literal["v3", "v4", "v5", "v6"]
+VERSION_ORDER: tuple[LiveVersion, ...] = ("v6", "v5", "v4", "v3")
 VERSION_DIRS: dict[LiveVersion, str] = {
+    "v6": "defense_v6",
     "v5": "defense_v5",
     "v4": "defense_v4",
     "v3": "defense_v3",
 }
 VERSION_LABELS: dict[LiveVersion, str] = {
+    "v6": "v6 (Motion)",
     "v5": "v5 (Webcam)",
     "v4": "v4 (Physical)",
     "v3": "v3 (Legacy)",
 }
 VERSION_FPS_LABELS: dict[LiveVersion, str] = {
+    "v6": "142 FPS",
     "v5": "100+ FPS",
     "v4": "114 FPS",
     "v3": "35+ FPS",

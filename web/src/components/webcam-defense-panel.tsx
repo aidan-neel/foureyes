@@ -6,6 +6,7 @@ import {
   analyzeRtspFrame,
   getLiveDefenseStatus,
   type LiveFrameParams,
+  resetLiveTracker,
   startRtspStream,
   stopRtspStream,
 } from "../api/client";
@@ -21,23 +22,29 @@ import {
   formatScore,
   GATE_OPTIONS,
   MODE_OPTIONS,
+  newSessionId,
   PANEL,
   THRESHOLD_OPTIONS,
   type ThresholdValue,
+  TRACK_STATE_LABELS,
+  trackStateTone,
 } from "./live-defense-parts";
 import { Stat, ZoomImage } from "./media";
 
 export function WebcamDefensePanel() {
   const { state, reload } = useResource(getLiveDefenseStatus);
   const status = state.status === "ready" ? state.data : null;
-  const [version, setVersion] = useState<LiveVersion>("v5");
+  const [version, setVersion] = useState<LiveVersion>("v6");
   const [mode, setMode] = useState<LiveMode>("cascade");
   const [gate, setGate] = useState<LiveGate>("recall");
   const [fill, setFill] = useState<LiveFill>("gray");
   const [dilation, setDilation] = useState<DilationValue>("12");
   const [threshold, setThreshold] = useState<ThresholdValue>("0.15");
   const [runYolo, setRunYolo] = useState(true);
+  const [temporal, setTemporal] = useState(true);
   const [rtspUrl, setRtspUrl] = useState("");
+  const sessionIdRef = useRef<string>("");
+  if (!sessionIdRef.current) sessionIdRef.current = newSessionId();
   const availableVersions = status?.available_versions ?? [];
   const versionReady = availableVersions.some((item) => item.id === version);
   const selectedVersion = versionReady ? version : (status?.default_version ?? version);
@@ -53,10 +60,15 @@ export function WebcamDefensePanel() {
       dilationPx: Number(dilation),
       pixelThreshold: Number(threshold),
       runYolo,
+      temporal,
+      sessionId: sessionIdRef.current,
     }),
-    [selectedVersion, mode, gate, fill, dilation, threshold, runYolo],
+    [selectedVersion, mode, gate, fill, dilation, threshold, runYolo, temporal],
   );
   const optionsRef = useRef(options);
+  const resetTracker = useCallback(() => {
+    void resetLiveTracker(sessionIdRef.current).catch(() => undefined);
+  }, []);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -93,17 +105,19 @@ export function WebcamDefensePanel() {
     const video = videoRef.current;
     if (video) video.srcObject = null;
     lastTimeRef.current = null;
+    resetTracker();
     setLive(false);
     setFps(null);
-  }, []);
+  }, [resetTracker]);
 
   const stopRtsp = useCallback(() => {
     rtspLoopRef.current = false;
     lastTimeRef.current = null;
+    resetTracker();
     setRtspActive(false);
     setFps(null);
     void stopRtspStream().catch(() => undefined);
-  }, []);
+  }, [resetTracker]);
 
   useEffect(
     () => () => {
@@ -196,6 +210,7 @@ export function WebcamDefensePanel() {
       video.srcObject = stream;
       await video.play();
       lastTimeRef.current = null;
+      resetTracker();
       loopRef.current = true;
       setLive(true);
       void pump();
@@ -217,6 +232,7 @@ export function WebcamDefensePanel() {
     try {
       await startRtspStream(url);
       lastTimeRef.current = null;
+      resetTracker();
       rtspLoopRef.current = true;
       setRtspActive(true);
       void rtspPump();
@@ -238,7 +254,7 @@ export function WebcamDefensePanel() {
     setError(null);
     setTesting(true);
     try {
-      setFrame(await analyzeLiveFrame(file, optionsRef.current));
+      setFrame(await analyzeLiveFrame(file, { ...optionsRef.current, temporal: false }));
       setFps(null);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -298,7 +314,10 @@ export function WebcamDefensePanel() {
             label="Defense version"
             options={versionOptions}
             value={selectedVersion}
-            onChange={setVersion}
+            onChange={(next) => {
+              setVersion(next);
+              resetTracker();
+            }}
           />
         ) : null}
         <Choice label="Model speed" options={MODE_OPTIONS} value={mode} onChange={setMode} />
@@ -323,6 +342,15 @@ export function WebcamDefensePanel() {
             label={runYolo ? "On" : "Off"}
             checked={runYolo}
             onCheckedChange={(checked) => setRunYolo(checked)}
+          />
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-fg-muted text-meta">Motion tracking (temporal)</span>
+          <Switch
+            size="sm"
+            label={temporal ? "On" : "Off"}
+            checked={temporal}
+            onCheckedChange={(checked) => setTemporal(checked)}
           />
         </div>
       </section>
@@ -389,6 +417,11 @@ export function WebcamDefensePanel() {
           <Pill tone={frame ? (frame.flagged ? "danger" : "success") : "neutral"} dot>
             {frame ? (frame.flagged ? "PATCH DETECTED" : "CLEAN") : "READY"}
           </Pill>
+          {frame && temporal && frame.track_state && frame.track_state !== "clean" ? (
+            <Pill size="sm" tone={trackStateTone(frame.track_state)} dot>
+              {TRACK_STATE_LABELS[frame.track_state]}
+            </Pill>
+          ) : null}
           <span className="text-fg-muted text-meta">
             {frame
               ? `${frame.mode === "cascade" ? "Cascade" : "Fast single"} · ${FILL_LABELS[frame.fill]} · dilation ${frame.dilation_px} px · pixel ${frame.pixel_threshold.toFixed(2)}`
