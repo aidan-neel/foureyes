@@ -352,7 +352,7 @@ def test_live_downloads_include_v5_v4_and_v3_ids(multi_setup):
     expected |= {"v4_convnext_s", "v4_swinv2_t", "v4_config"}
     expected |= {"convnext", "swinv2", "yolo11n", "config"}
     assert expected <= downloads.keys()
-    assert downloads["foureyes_v5_fast"]["filename"] == "foureyes_v5_fast.pt"
+    assert downloads["foureyes_v5_fast"]["filename"] == "v5_sonnet_90_142fps.pt"
     cfg = client.get(downloads["foureyes_v5_config"]["url"])
     assert cfg.status_code == 200 and json.loads(cfg.content)["git_head"] == "head-v5"
 

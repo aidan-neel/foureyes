@@ -20,6 +20,9 @@ This log prevents repeating solved mistakes or wasted GPU experiments.
 7. **`max(pool8, pool16)` mathematical dominance** *(caught by Fable 5.2 & Astra)*: Any `16×16` mean is the average of four `8×8` means, so `pool8` always dominates `max(pool8, pool16)`. Align loss & hard-neg mining with `pool12`.
 8. **Logit cache key omission** *(caught by Astra in v5)*: `v3_metrics.py` must include `input_size` and `scale_fusion` in cache keys so sweeps never collide.
 9. **YOLO patch vanishing gradient** *(caught in v4)*: Optimize YOLO patch objectives in logit space (`torch.logit(probs.clamp(1e-6, 1-1e-6))`), not saturated sigmoid probabilities.
+10. **CoreML FP16 `NaN` hazard in `ForensicDiscrepancyBranch`** *(caught by Astra in v6)*: `1e-4 ** 2 = 1e-8` underflows to `0` in FP16 (`0 * rsqrt(0) = NaN` on constant `114` gray bars). Keep forensics FP32 during CoreML conversion or distill it into RGB (`haiku` / `Turbo-512`).
+11. **Exact algebraic FPN collapse** *(discovered by Astra in v6)*: No nonlinearity sits between `_FPN.project (384→32)` and `_FPN.head (48→1)`. Folding `h[:32] @ P` into 4 scalar `96→1` heads cuts projection MACs `65.2×` (`1.3e-5` max FP32 diff, `~0.9 ms` saved, zero retraining).
+12. **Weight-soup safety valve for motion fine-tuning** *(recommended by Fable 5.2, proven in v6)*: Interpolating `0.50 * r11 + 0.50 * r10` recovered `val_webcam_stress` and backlit `recorded` `#15` (`19/22 → 20/22`) while keeping `+4 pts` motion stress gain and `0.24%` `clean_coco` FPR@5%.
 
 ## Abandoned Dead Ends (Do Not Retry Unprompted)
 - **`DINOv2-S/14` (`r8b_dinov2_s_v4`)**: Stride-14 crushed small-patch localization (`preP = 0.521`, `13.1%` worst-cell TPR@5%).

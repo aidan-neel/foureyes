@@ -659,3 +659,45 @@ Defense v5 (`docs/DEFENSE_V5_OPERATING_POINTS.json`, Release **`foureyes-v5.0`**
   ```bash
   gh release download foureyes-v5.0 --repo aidan-neel/foureyes
   ```
+
+---
+
+## 12. Defense v6 Upgrade — Motion Robustness, `<0.4 ms` Temporal Tracker & Simplified Claude-Tier Naming
+
+Defense v6 (`docs/DEFENSE_V6_OPERATING_POINTS.json`, Release **`foureyes-v6.0`**) adds real-world motion blur, rotational smear, and rolling-shutter robustness (`+4 to +7 pts` worst-cell motion stress, `+16.7 pts` peak-motion localized recall on accelerating 16-frame clips with 4× fewer benign frame FPs) plus a `<0.4 ms` quarter-resolution `TemporalPatchTracker` (`src/yolo_patch_forge/defense/v6_temporal.py`) — with **zero YOLO dependency** and **zero `v5_sonnet` regressions on `recorded` (`20/22`)**.
+
+### Simplified Naming Convention (`v<N>_<tier>_<physScore>_<fps>fps`)
+`<physScore>` is the integer average of **APRICOT Recall@5%** and **Recorded 22-frame Recall** (0–99), so every version is directly comparable on the same physical ruler:
+
+| Tier | Release Filename(s) | Size | RTX 3060 Speed | `val` Thresholds (`@5%` Recall / `@1%` Strict) | Highlights |
+|---|---|---:|---:|---|---|
+| **`v6_sonnet_89_142fps` (Recommended for M5 Pro Localizer)** | `v6_sonnet_89_142fps.pt` (`r11c` ConvNeXt-Tiny @ 512) + `v6_sonnet_89_142fps_ts.pt` (TorchScript `max_abs_diff=0.0`) | **108 MB** | **`7.0 ms` (`142 FPS`) compiled / `11.1 ms` (`90 FPS`) eager** | `-0.0705` / `+5.1829` | **`92.0%` worst-cell motion stress** (`+7 pts` vs v5, `rot_motion 95%`), **`88.9%` peak-motion clip recall** (`+16.7 pts`), **`20/22` recorded** (**0 regressions vs v3/v4/v5 fast**), `0.0% / 1.0%` Clean COCO FPR |
+| **`v6_fable_91_30fps` (Max Robustness Cascade)** | `v6_fable_91_30fps_p1.pt` + `v6_fable_91_30fps_p2.pt` (`50/50` `r11+r10` soup, `soft_or`, `512+640` max-scale) | 300 MB | `~30 FPS` (`~25–35 FPS` cascade) | `+2.5439` / `+7.5333` | **`89.0%` worst-cell motion stress** (`+4 pts` vs v5), **`20/22` recorded** (`0/24` blank FP, `0/14` clean FP), `99.6%` `dust2_fni`, `97.5%` `dust2_fresh`, `96.1%` Photoreal-Real, `92.1%` APRICOT, `0.2% / 0.8%` Clean COCO FPR |
+
+### Drop-In `<0.4 ms` Temporal Motion Tracker for Video Flows
+Copy `src/yolo_patch_forge/defense/v6_temporal.py` (398 lines, pure NumPy + OpenCV) into your Localizer node and wrap each video frame's `(prob_map, score)` output:
+```python
+from yolo_patch_forge.defense.v6_temporal import TemporalPatchTracker
+
+tracker = TemporalPatchTracker()  # one instance per camera / stream; call tracker.reset() on stream restart
+
+# Inside your per-frame Localizer loop (after V3DetectorEngine):
+upd = tracker.update(
+    prob_map=prob_640,          # float32 (H, W) in [0, 1]
+    score=score,                # float pool12 logit
+    thr_1=5.18289,              # strict @1% threshold (v6_sonnet_89_142fps)
+    thr_5=-0.070518,            # recall @5% threshold (v6_sonnet_89_142fps)
+    pixel_threshold=0.15,
+    context_key="cam0:v6:sonnet:recall",
+)
+# Use upd.flagged, upd.prob_map, upd.boxes, upd.track_state ("clean"|"tentative"|"confirmed"|"coasting"),
+# and effective_dilation = 12 + upd.extra_dilation_px
+```
+
+### Important M5 Pro CoreML ANE Notes (from Astra Performance Audit)
+- **FP16 Forensics `NaN` Guard**: `ForensicDiscrepancyBranch` uses `floor = 1e-4 ** 2 = 1e-8`, which underflows to `0` in pure FP16 on flat `114` gray letterbox bars (`0 * rsqrt(0) = NaN`). PyTorch `mps`/`cuda` is safe because `autocast(enabled=False)` keeps forensics in FP32, **but when converting `v6_sonnet_89_142fps_ts.pt` with `coremltools`**, pass `compute_precision=ct.precision.FLOAT32` (or keep forensic ops typed FP32) and verify zero NaNs on a letterboxed frame before deploying to ANE!
+- **Export Threshold Note**: `FusedPatchGuardModule` computes `pool12` at native `512×512` without RoI zoom; either resize logits to `640×640` before `pool12` or recalibrate a native-512 threshold on your Localizer stream.
+- **Download via GitHub CLI**:
+  ```bash
+  gh release download foureyes-v6.0 --repo aidan-neel/foureyes
+  ```

@@ -109,10 +109,12 @@ def _integrate_exposure(pre, alpha, gt, pivot, pose, border=cv2.BORDER_CONSTANT)
     return np.clip(pre_acc * inv, 0.0, 1.0), np.clip(alpha_acc * inv, 0.0, 1.0), gt_exp
 
 
-def generate_motion_clip(clip_id, kind, bg, cell, seed, texture=None, peak_speed_px=38.0):
+def generate_motion_clip(
+    clip_id, kind, bg, cell, seed, texture=None, peak_speed_px=38.0, motion_mode=None
+):
     """Render one 16-frame 30 FPS clip with sub-exposure motion smear."""
     rng = np.random.default_rng(seed)
-    motion_mode = "rotational" if seed % 2 else "linear"
+    motion_mode = motion_mode or ("rotational" if seed % 2 else "linear")
     disp = motion_velocity_profile(peak_speed_px, CLIP_FRAMES)
     plate = _render_plate(bg, cell, seed ^ 0x5A5A)
     has_object = kind != "clean_pan"
@@ -120,7 +122,11 @@ def generate_motion_clip(clip_id, kind, bg, cell, seed, texture=None, peak_speed
         blank = kind == "blank_foamboard"
         tex = texture if texture is not None else np.zeros((256, 256, 3), dtype=np.float32)
         premult, alpha, gt_raw = _extract_foreground(bg, tex, cell, seed, blank)
-        gt_src = gt_raw if kind == "positive" else np.zeros_like(gt_raw)
+        gt_src = (
+            gt_raw.astype(np.float32)
+            if kind == "positive"
+            else np.zeros(gt_raw.shape, dtype=np.float32)
+        )
         ys, xs = np.nonzero(alpha > 0.4)
         cx = float(xs.mean()) if xs.size else MODEL_INPUT * 0.5
         cy = float(ys.mean()) if ys.size else MODEL_INPUT * 0.5

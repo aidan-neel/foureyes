@@ -21,8 +21,8 @@ export function newSessionId(): string {
 }
 
 export const MODE_LABELS = {
-  cascade: "Cascade (Max Robust)",
-  fast: "Fast Single (100+ FPS)",
+  cascade: "Fable (Max Robust)",
+  fast: "Sonnet (142 FPS)",
 } as const;
 const MODE_VALUES = ["cascade", "fast"] as const;
 export const MODE_OPTIONS = MODE_VALUES.map((value) => ({

@@ -181,12 +181,10 @@ def test_v6_discovery_order_labels_and_foureyes_downloads(tmp_path: Path):
             "foureyes_v6_config",
         }
         assert expected <= downloads.keys()
-        assert downloads["foureyes_v6_fast"]["filename"] == "foureyes_v6_fast.pt"
-        assert "142 FPS" in downloads["foureyes_v6_fast"]["label"]
-        assert downloads["foureyes_v6_fast_ts"]["filename"] == "foureyes_v6_fast_512_ts.pt"
-        assert downloads["foureyes_v6_cascade_primary"]["filename"] == (
-            "foureyes_v6_cascade_primary.pt"
-        )
+        assert downloads["foureyes_v6_fast"]["filename"] == "v6_sonnet_89_142fps.pt"
+        assert "v6_sonnet_89_142fps" in downloads["foureyes_v6_fast"]["label"]
+        assert downloads["foureyes_v6_fast_ts"]["filename"] == "v6_sonnet_89_142fps_ts.pt"
+        assert downloads["foureyes_v6_cascade_primary"]["filename"] == "v6_fable_91_30fps_p1.pt"
         config = client.get(downloads["foureyes_v6_config"]["url"])
         assert config.status_code == 200
         assert json.loads(config.content)["git_head"] == "head-v6"

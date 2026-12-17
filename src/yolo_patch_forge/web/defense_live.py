@@ -320,9 +320,23 @@ class LiveDefenseEngine:
         after_dets: list[LiveDetection] = []
         if opts.run_yolo and models.yolo is not None:
             before_dets = render.detect(models.yolo, canvas, rect)
-            after_dets = render.detect(models.yolo, render.repad(filled, rect), rect)
+            after_dets = (
+                render.detect(models.yolo, render.repad(filled, rect), rect)
+                if flagged
+                else before_dets
+            )
 
         mask_pixels = int(mask.sum())
+        before_b64 = render.jpeg_data_url(
+            render.draw_boxes(display, before_dets, render.BEFORE_BOX) if before_dets else display
+        )
+        after_b64 = (
+            before_b64
+            if not flagged and not after_dets
+            else render.jpeg_data_url(
+                render.draw_boxes(filled, after_dets, render.AFTER_BOX) if after_dets else filled
+            )
+        )
         return LiveFrameResponse(
             version=version,
             score=round(score, 4),
@@ -338,13 +352,9 @@ class LiveDefenseEngine:
             latency_ms=0.0,
             before_detections=before_dets,
             after_detections=after_dets,
-            before_jpeg_b64=render.jpeg_data_url(
-                render.draw_boxes(display, before_dets, render.BEFORE_BOX)
-            ),
+            before_jpeg_b64=before_b64,
             heatmap_jpeg_b64=render.jpeg_data_url(heatmap),
-            after_jpeg_b64=render.jpeg_data_url(
-                render.draw_boxes(filled, after_dets, render.AFTER_BOX)
-            ),
+            after_jpeg_b64=after_b64,
             raw_score=round(score, 4),
             raw_flagged=raw_flagged,
             track_state=track_state,
