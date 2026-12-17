@@ -1,0 +1,29 @@
+# Architecture Lessons, Caught Bugs & Dead Ends
+
+This log prevents repeating solved mistakes or wasted GPU experiments.
+
+## Proven Winners (Keep)
+- **Zero-YOLO Pure-PyTorch Segmenters**: Frozen `yolo11n` anomaly branch learned `yolo_proj.gamma = -0.015` (dead weight). Removing it (`--no-yolo-anomaly`) cut dependencies (`ultralytics`/`yolo11n.pt` gone from detector runtime), unlocked fused TorchScript → CoreML ANE export, and delivered **4×–6× speedup**.
+- **Hierarchical Stride-4 Backbones (`ConvNeXt-Tiny`, `ConvNeXt-Small`, `SwinV2-Tiny`)**: Decisively beat stride-14 ViT (`DINOv2-S/14`) on small/medium patch boundaries and worst-cell recall.
+- **Distilled `ConvNeXt-Tiny` (`r8d`, 108 MB @ 512px)**: Runs at **8.8 ms (113.5 FPS) compiled / 11.1 ms (89.7 FPS) eager** on RTX 3060 (`226–313 MB` VRAM), and actually beat both larger teachers on `unseen_detector`, `backlight_dark`, `webcam_combo`, and `recorded` (`14/22` vs `11/22`!).
+- **One-Sided High-Only Cascade (`cascade_gray_zone=(None, 4.0)`)**: Never early-exit on low primary scores (secondary model rescues misses); only skip secondary when primary is already high-confidence (`>= +4.0`).
+- **Flat-Top RoI Window + `skip_above_logit`**: Preserves border refinement without Hann tapering, skips redundant RoI crops on already-confident frames, and skips YOLO on RoI crops.
+- **Scoring & Mitigation**: `pool12` beats `pool16` on tiny/pre-P J; conditional `flagged_pixel_threshold=0.15` (recall-first larger masks); `gray` and `svd80` fills work best.
+
+## Critical Bugs Caught & Fixed (Never Reintroduce)
+1. **1080p native eval mismatch** *(caught by Fable 5.2 in v4)*: `v3_eval.py` never letterboxed `recorded` (1920×1080) while live webcam letterboxed to `640×640`. Fixed via shared `v3_letterbox.py`.
+2. **Letterbox active-area compositing bug** *(caught by Astra in v5)*: Never composite handheld boards onto a pre-letterboxed `640×640` canvas — 80.6% of patches spilled onto the `114` gray letterbox bars. Always render inside a true `16:9` / `4:3` / `1:1` active viewport first, apply camera optics inside it, and letterbox with `114` (and mask `0`) **last**.
+3. **Stacked darkness & board shortcut** *(caught by Astra in v5)*: Don't stack `apply_v4_pre_warp` exposure AND a second `0.14×` exposure multiply; use one unified foreground exposure + shared illumination gradient across board and print, and render `blank_foamboard` as a continuous unprinted board (no inner rectangle shortcut!).
+4. **`soft_or` distillation temperature bias** *(caught by Astra in v5)*: Applying noisy-OR after temperature `T=2` shifts clean background logits up by `+1.5` to `+2.2` logits everywhere. Keep `distill_fusion="mean"` for background pixels (or boost only inside positive masks).
+5. **RoI zoom-in can reverse a positive smooth-patch hit** *(caught by Astra in v5)*: A `+2.0` coarse hit on a large smooth patch can be reversed to `-2.55` by a `blend_alpha=0.65` zoomed-in interior crop. Always ablate `roi_refine=None` vs light `blend_alpha=0.30` on `val`.
+6. **`input_size` + `scales` interaction** *(caught by Astra in v5)*: Setting `input_size=512` with `scales=(0.75, 1.0)` runs two identical `512px` passes. For genuine multi-scale (`512 + 640`), use `input_size=None` with `scales=(0.8, 1.0)`.
+7. **`max(pool8, pool16)` mathematical dominance** *(caught by Fable 5.2 & Astra)*: Any `16×16` mean is the average of four `8×8` means, so `pool8` always dominates `max(pool8, pool16)`. Align loss & hard-neg mining with `pool12`.
+8. **Logit cache key omission** *(caught by Astra in v5)*: `v3_metrics.py` must include `input_size` and `scale_fusion` in cache keys so sweeps never collide.
+9. **YOLO patch vanishing gradient** *(caught in v4)*: Optimize YOLO patch objectives in logit space (`torch.logit(probs.clamp(1e-6, 1-1e-6))`), not saturated sigmoid probabilities.
+
+## Abandoned Dead Ends (Do Not Retry Unprompted)
+- **`DINOv2-S/14` (`r8b_dinov2_s_v4`)**: Stride-14 crushed small-patch localization (`preP = 0.521`, `13.1%` worst-cell TPR@5%).
+- **`CleanReconAE` branch**: Added overhead without beating pure ConvNeXt/SwinV2.
+- **BatchNorm backbones**: Poor cross-domain calibration vs LayerNorm (`ConvNeXt` / `SwinV2`).
+- **Low-side cascade early exit**: Dropped recoverable frames that the second model detected.
+- **Chasing `P < 0.03`**: Fable 5.2 proved `P` sits near its statistical noise floor (`~0.09`, `SE=0.029`); rank models by `pre-P J` (`SE=0.007`) and fixed-threshold stress TPR/FPR.
