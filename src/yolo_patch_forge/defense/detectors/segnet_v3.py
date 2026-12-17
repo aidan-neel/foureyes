@@ -32,6 +32,7 @@ from yolo_patch_forge.defense.detectors.v3_signals import (
     share_yolo_extractors,
 )
 from yolo_patch_forge.defense.detectors.v4_dinov2 import DinoV2FPN
+from yolo_patch_forge.defense.detectors.v6_haiku import ResNet18TinyFPN, Turbo512Net
 
 V3SegArch = Literal[
     "lraspp_mnv3",
@@ -40,6 +41,8 @@ V3SegArch = Literal[
     "effnetv2_s_fpn",
     "swinv2_t_fpn",
     "dinov2_s_fpn",
+    "resnet18_tinyfpn",
+    "turbo_512",
 ]
 _BUILDERS = {
     "convnext_tiny_fpn": models.convnext_tiny,
@@ -152,6 +155,10 @@ class PatchSegNetV3(nn.Module):
             self.net = PatchSegNet(arch, pretrained_backbone).net
         elif arch == "dinov2_s_fpn":
             self.net = DinoV2FPN(pretrained_backbone)
+        elif arch == "resnet18_tinyfpn":
+            self.net = ResNet18TinyFPN(pretrained_backbone)
+        elif arch == "turbo_512":
+            self.net = Turbo512Net()
         else:
             self.net = _FPN(arch, pretrained_backbone)
 
