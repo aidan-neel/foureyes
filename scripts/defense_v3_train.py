@@ -61,6 +61,7 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--loss", type=json.loads, help="JSON V3LossConfig object")
     train.add_argument("--domain-shares", type=json.loads, help="JSON group to weight mapping")
     train.add_argument("--zoom", type=float, nargs=2)
+    train.add_argument("--full-frame-sizes", type=int, nargs="+")
     train.add_argument("--use-highpass", action=argparse.BooleanOptionalAction)
     train.add_argument("--use-forensics", action=argparse.BooleanOptionalAction)
     train.add_argument("--use-yolo-anomaly", action=argparse.BooleanOptionalAction)
@@ -81,6 +82,7 @@ def _parser() -> argparse.ArgumentParser:
             "loss",
             "domain_shares",
             "zoom",
+            "full_frame_sizes",
             "use_highpass",
             "use_recon_ae",
             "recon_ae_checkpoint",
@@ -100,7 +102,7 @@ def _parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--batch-size", type=int, default=2)
     evaluate.add_argument("--num-workers", type=int, default=4)
     evaluate.add_argument("--pixel-threshold", type=float, default=0.5)
-    evaluate.add_argument("--fusion-mode", choices=["logit", "prob"], default="logit")
+    evaluate.add_argument("--fusion-mode", choices=["logit", "prob", "soft_or"], default="logit")
     evaluate.add_argument("--cascade-gray-zone", type=float, nargs=2, metavar=("LO", "HI"))
     evaluate.add_argument("--flagged-pixel-threshold", type=float)
     evaluate.add_argument(

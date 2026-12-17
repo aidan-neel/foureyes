@@ -358,7 +358,8 @@ def _cache_dirs(engine: V3DetectorEngine, cache: Path | None, suite: ValSuite) -
 
     ae = sha256_file(cfg.recon_ae_checkpoint) if cfg.recon_ae_checkpoint else None
     for path in cfg.checkpoints:
-        key = (sha256_file(path), cfg.scales, cfg.hflip, engine.device.type, ae)
+        extra = (cfg.input_size, cfg.scale_fusion)
+        key = (sha256_file(path), cfg.scales, cfg.hflip, engine.device.type, ae) + extra
         folder = cache / suite / hashlib.sha256(repr(key).encode()).hexdigest()
         folder.mkdir(parents=True, exist_ok=True)
         folders.append(folder)

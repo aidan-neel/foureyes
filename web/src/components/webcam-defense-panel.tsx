@@ -1,72 +1,52 @@
 import { Download, Upload } from "@mynaui/icons-react";
-import { Button, Pill, SegmentedControl, Spinner, StatusNotice, Switch } from "@neel-ui/react";
+import { Button, Pill, Spinner, StatusNotice, Switch } from "@neel-ui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { analyzeLiveFrame, getLiveDefenseStatus, type LiveFrameParams } from "../api/client";
-import type { LiveFill, LiveFrameResponse, LiveGate, LiveMode } from "../api/schema";
+import {
+  analyzeLiveFrame,
+  analyzeRtspFrame,
+  getLiveDefenseStatus,
+  type LiveFrameParams,
+  startRtspStream,
+  stopRtspStream,
+} from "../api/client";
+import type { LiveFill, LiveFrameResponse, LiveGate, LiveMode, LiveVersion } from "../api/schema";
 import { errorMessage, useResource } from "../hooks/use-resource";
+import {
+  Choice,
+  DILATION_OPTIONS,
+  type DilationValue,
+  FILL_LABELS,
+  FILL_OPTIONS,
+  formatBytes,
+  formatScore,
+  GATE_OPTIONS,
+  MODE_OPTIONS,
+  PANEL,
+  THRESHOLD_OPTIONS,
+  type ThresholdValue,
+} from "./live-defense-parts";
 import { Stat, ZoomImage } from "./media";
-
-const MODE_LABELS = { cascade: "Cascade (Max Robust)", fast: "Fast Single (35+ FPS)" } as const;
-const MODE_VALUES = ["cascade", "fast"] as const;
-const MODE_OPTIONS = MODE_VALUES.map((value) => ({ value, label: MODE_LABELS[value] }));
-
-const GATE_LABELS = { recall: "High Recall (@5%)", strict: "Strict (@1%)" } as const;
-const GATE_VALUES = ["recall", "strict"] as const;
-const GATE_OPTIONS = GATE_VALUES.map((value) => ({ value, label: GATE_LABELS[value] }));
-
-const FILL_LABELS = { gray: "Gray-Out", svd80: "0.8 SVD", blur: "Blur", telea: "Telea" } as const;
-const FILL_VALUES = ["gray", "svd80", "blur", "telea"] as const;
-const FILL_OPTIONS = FILL_VALUES.map((value) => ({ value, label: FILL_LABELS[value] }));
-
-const DILATION_VALUES = ["0", "4", "12", "20"] as const;
-const DILATION_OPTIONS = DILATION_VALUES.map((value) => ({ value, label: `${value} px` }));
-
-const THRESHOLD_VALUES = ["0.10", "0.15", "0.20", "0.30"] as const;
-const THRESHOLD_OPTIONS = THRESHOLD_VALUES.map((value) => ({ value, label: value }));
-
-type DilationValue = (typeof DILATION_VALUES)[number];
-type ThresholdValue = (typeof THRESHOLD_VALUES)[number];
-const PANEL = "rounded-card bg-chrome p-3 shadow-[inset_0_0_0_1px_var(--color-line)]";
-const formatScore = (value: number | null) => (value === null ? "–" : value.toFixed(3));
-const formatBytes = (bytes: number) => {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${bytes} B`;
-};
-
-interface ChoiceProps<Value extends string> {
-  readonly label: string;
-  readonly options: readonly { readonly value: Value; readonly label: string }[];
-  readonly value: Value;
-  readonly onChange: (value: Value) => void;
-}
-
-function Choice<Value extends string>({ label, options, value, onChange }: ChoiceProps<Value>) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <span className="text-fg-muted text-meta">{label}</span>
-      <SegmentedControl
-        size="sm"
-        fullWidth
-        options={options}
-        value={value}
-        onValueChange={onChange}
-      />
-    </div>
-  );
-}
 
 export function WebcamDefensePanel() {
   const { state, reload } = useResource(getLiveDefenseStatus);
   const status = state.status === "ready" ? state.data : null;
+  const [version, setVersion] = useState<LiveVersion>("v5");
   const [mode, setMode] = useState<LiveMode>("cascade");
   const [gate, setGate] = useState<LiveGate>("recall");
   const [fill, setFill] = useState<LiveFill>("gray");
   const [dilation, setDilation] = useState<DilationValue>("12");
   const [threshold, setThreshold] = useState<ThresholdValue>("0.15");
   const [runYolo, setRunYolo] = useState(true);
+  const [rtspUrl, setRtspUrl] = useState("");
+  const availableVersions = status?.available_versions ?? [];
+  const versionReady = availableVersions.some((item) => item.id === version);
+  const selectedVersion = versionReady ? version : (status?.default_version ?? version);
+  const versionInfo =
+    availableVersions.find((item) => item.id === selectedVersion) ?? availableVersions[0] ?? null;
+  const versionOptions = availableVersions.map((item) => ({ value: item.id, label: item.id }));
   const options: LiveFrameParams = useMemo(
     () => ({
+      version: selectedVersion,
       mode,
       gate,
       fill,
@@ -74,16 +54,19 @@ export function WebcamDefensePanel() {
       pixelThreshold: Number(threshold),
       runYolo,
     }),
-    [mode, gate, fill, dilation, threshold, runYolo],
+    [selectedVersion, mode, gate, fill, dilation, threshold, runYolo],
   );
   const optionsRef = useRef(options);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const loopRef = useRef(false);
+  const rtspLoopRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const lastTimeRef = useRef<number | null>(null);
   const [live, setLive] = useState(false);
+  const [rtspActive, setRtspActive] = useState(false);
+  const [rtspConnecting, setRtspConnecting] = useState(false);
   const [testing, setTesting] = useState(false);
   const [frame, setFrame] = useState<LiveFrameResponse | null>(null);
   const [fps, setFps] = useState<number | null>(null);
@@ -92,6 +75,15 @@ export function WebcamDefensePanel() {
   useEffect(() => {
     optionsRef.current = options;
   }, [options]);
+
+  useEffect(() => {
+    if (!status) return;
+    const ids = status.available_versions.map((item) => item.id);
+    if (ids.length > 0 && !ids.includes(version)) {
+      const fallback = status.default_version ?? ids[0];
+      if (fallback) setVersion(fallback);
+    }
+  }, [status, version]);
 
   const stopWebcam = useCallback(() => {
     loopRef.current = false;
@@ -105,7 +97,30 @@ export function WebcamDefensePanel() {
     setFps(null);
   }, []);
 
-  useEffect(() => () => stopWebcam(), [stopWebcam]);
+  const stopRtsp = useCallback(() => {
+    rtspLoopRef.current = false;
+    lastTimeRef.current = null;
+    setRtspActive(false);
+    setFps(null);
+    void stopRtspStream().catch(() => undefined);
+  }, []);
+
+  useEffect(
+    () => () => {
+      stopWebcam();
+      stopRtsp();
+    },
+    [stopWebcam, stopRtsp],
+  );
+
+  const applyResult = useCallback((result: LiveFrameResponse, now: number) => {
+    const previous = lastTimeRef.current;
+    lastTimeRef.current = now;
+    setFrame(result);
+    setError(null);
+    if (previous === null) setFps(result.latency_ms > 0 ? 1000 / result.latency_ms : null);
+    else setFps(1000 / Math.max(now - previous, 1));
+  }, []);
 
   const pump = useCallback(async () => {
     while (loopRef.current) {
@@ -135,23 +150,32 @@ export function WebcamDefensePanel() {
       try {
         const result = await analyzeLiveFrame(blob, optionsRef.current);
         if (!loopRef.current) break;
-        const now = performance.now();
-        const previous = lastTimeRef.current;
-        lastTimeRef.current = now;
-        setFrame(result);
-        setError(null);
-        if (previous === null) setFps(result.latency_ms > 0 ? 1000 / result.latency_ms : null);
-        else setFps(1000 / Math.max(now - previous, 1));
+        applyResult(result, performance.now());
       } catch (cause) {
         if (!loopRef.current) break;
         setError(errorMessage(cause));
         await new Promise((resolve) => window.setTimeout(resolve, 250));
       }
     }
-  }, []);
+  }, [applyResult]);
+
+  const rtspPump = useCallback(async () => {
+    while (rtspLoopRef.current) {
+      try {
+        const result = await analyzeRtspFrame(optionsRef.current);
+        if (!rtspLoopRef.current) break;
+        applyResult(result, performance.now());
+      } catch (cause) {
+        if (!rtspLoopRef.current) break;
+        setError(errorMessage(cause));
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
+      }
+    }
+  }, [applyResult]);
 
   const startWebcam = async () => {
     setError(null);
+    stopRtsp();
     if (!navigator.mediaDevices?.getUserMedia) {
       setError("No webcam API here. Open Forge at http://127.0.0.1:8097.");
       return;
@@ -180,6 +204,29 @@ export function WebcamDefensePanel() {
     }
   };
 
+  const startRtsp = async () => {
+    const url = rtspUrl.trim();
+    if (!url) {
+      setError("Enter an rtsp:// or rtsps:// stream URL.");
+      return;
+    }
+    stopWebcam();
+    rtspLoopRef.current = false;
+    setError(null);
+    setRtspConnecting(true);
+    try {
+      await startRtspStream(url);
+      lastTimeRef.current = null;
+      rtspLoopRef.current = true;
+      setRtspActive(true);
+      void rtspPump();
+    } catch (cause) {
+      setError(`RTSP stream unavailable: ${errorMessage(cause)}`);
+    } finally {
+      setRtspConnecting(false);
+    }
+  };
+
   const analyzeFile = async (file: File) => {
     if (file.type !== "image/jpeg" && file.type !== "image/png") {
       setError(`${file.name} is not a JPEG or PNG. Export it and retry.`);
@@ -187,6 +234,7 @@ export function WebcamDefensePanel() {
     }
 
     stopWebcam();
+    stopRtsp();
     setError(null);
     setTesting(true);
     try {
@@ -203,15 +251,16 @@ export function WebcamDefensePanel() {
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="font-semibold text-title">Live Webcam Defense v3</h2>
+        <h2 className="font-semibold text-title">Live Webcam Defense</h2>
         {status ? (
           <>
             <Pill size="sm" tone={status.ready ? "success" : "warning"} dot>
-              {status.ready ? "Frozen v3 ready" : "Not ready"}
+              {status.ready ? `Frozen ${selectedVersion} ready` : "Not ready"}
             </Pill>
             <Pill size="sm" face="code" title={status.git_head ?? undefined}>
               {status.device} · {status.models_loaded ? "loaded" : "lazy"} · thr@5{" "}
-              {formatScore(status.thr_at_5)} · thr@1 {formatScore(status.thr_at_1)}
+              {formatScore(versionInfo?.thr_at_5 ?? status.thr_at_5)} · thr@1{" "}
+              {formatScore(versionInfo?.thr_at_1 ?? status.thr_at_1)}
             </Pill>
           </>
         ) : null}
@@ -228,7 +277,7 @@ export function WebcamDefensePanel() {
       {status && !status.ready ? (
         <StatusNotice
           tone="warning"
-          title="Defense v3 is not ready"
+          title="Defense is not ready"
           description={status.error ?? "Frozen operating points are missing."}
         />
       ) : null}
@@ -244,6 +293,14 @@ export function WebcamDefensePanel() {
         aria-label="Defense controls"
         className={`grid gap-4 sm:grid-cols-2 lg:grid-cols-3 ${PANEL}`}
       >
+        {versionOptions.length > 0 ? (
+          <Choice
+            label="Defense version"
+            options={versionOptions}
+            value={selectedVersion}
+            onChange={setVersion}
+          />
+        ) : null}
         <Choice label="Model speed" options={MODE_OPTIONS} value={mode} onChange={setMode} />
         <Choice label="Detection gate" options={GATE_OPTIONS} value={gate} onChange={setGate} />
         <Choice label="Mitigation fill" options={FILL_OPTIONS} value={fill} onChange={setFill} />
@@ -304,6 +361,29 @@ export function WebcamDefensePanel() {
         <video ref={videoRef} autoPlay playsInline muted className="hidden" />
         <canvas ref={canvasRef} className="hidden" />
       </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="text"
+          value={rtspUrl}
+          onChange={(event) => setRtspUrl(event.target.value)}
+          placeholder="rtsp://user:pass@host/stream"
+          aria-label="RTSP stream URL"
+          className="min-w-[220px] flex-1 rounded-md bg-surface px-2.5 py-1.5 text-fg text-label shadow-[inset_0_0_0_1px_var(--color-line)] outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        />
+        <Button
+          variant={rtspActive ? "destructive" : "secondary"}
+          status={rtspConnecting ? "pending" : "idle"}
+          pendingLabel="Connecting…"
+          onClick={() => (rtspActive ? stopRtsp() : void startRtsp())}
+        >
+          {rtspActive ? "Stop RTSP" : "Start RTSP"}
+        </Button>
+        {rtspActive ? (
+          <Pill size="sm" tone="success" dot>
+            RTSP live
+          </Pill>
+        ) : null}
+      </div>
       <section aria-label="Live readout" className={`flex flex-col gap-3 ${PANEL}`}>
         <div className="flex flex-wrap items-center gap-2">
           <Pill tone={frame ? (frame.flagged ? "danger" : "success") : "neutral"} dot>
@@ -312,7 +392,7 @@ export function WebcamDefensePanel() {
           <span className="text-fg-muted text-meta">
             {frame
               ? `${frame.mode === "cascade" ? "Cascade" : "Fast single"} · ${FILL_LABELS[frame.fill]} · dilation ${frame.dilation_px} px · pixel ${frame.pixel_threshold.toFixed(2)}`
-              : "Start the webcam or upload a photo to see live patch detection."}
+              : "Start the webcam, start an RTSP stream, or upload a photo to see live patch detection."}
           </span>
         </div>
         {frame ? (
@@ -340,7 +420,7 @@ export function WebcamDefensePanel() {
         />
         <ZoomImage
           src={frame?.heatmap_jpeg_b64 ?? null}
-          title="Defense v3 heatmap"
+          title={`Defense ${frame?.version ?? version} heatmap`}
           aspect="aspect-[4/3]"
         />
         <ZoomImage

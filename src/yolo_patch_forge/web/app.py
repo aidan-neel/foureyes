@@ -27,6 +27,13 @@ from yolo_patch_forge.web.defense_live import (
     LiveFrameResponse,
     LiveGate,
     LiveMode,
+    LiveVersion,
+)
+from yolo_patch_forge.web.defense_live_rtsp import (
+    RtspError,
+    RtspStartRequest,
+    RtspStatus,
+    RtspStreamManager,
 )
 from yolo_patch_forge.web.gpu import (
     BusyError,
@@ -63,6 +70,7 @@ _ERROR_STATUS: dict[type[Exception], int] = {
     QueueFullError: 503,
     UnavailableError: 503,
     RenderTimeoutError: 504,
+    RtspError: 400,
 }
 
 
@@ -130,6 +138,7 @@ def _add_api_routes(
     queue: GpuQueue,
     live: LiveDefenseEngine,
     live_queue: GpuQueue,
+    rtsp: RtspStreamManager,
 ) -> None:
     runs_dir = forge.runs_dir
 
@@ -204,6 +213,7 @@ def _add_api_routes(
     @app.post("/api/defense/live/frame")
     async def defense_live_frame(
         request: Request,
+        version: Annotated[LiveVersion | None, Query()] = None,
         mode: Annotated[LiveMode, Query()] = "cascade",
         gate: Annotated[LiveGate, Query()] = "recall",
         fill: Annotated[FillMethod, Query()] = "gray",
@@ -213,6 +223,7 @@ def _add_api_routes(
     ) -> LiveFrameResponse:
         data = await _read_upload(request)
         opts = LiveFrameOptions(
+            version=version,
             mode=mode,
             gate=gate,
             fill=fill,
@@ -222,6 +233,41 @@ def _add_api_routes(
         )
 
         return await live_queue.submit(lambda: live.analyze_frame(data, opts))
+
+    @app.get("/api/defense/live/rtsp/status")
+    def defense_live_rtsp_status() -> RtspStatus:
+        return rtsp.status()
+
+    @app.post("/api/defense/live/rtsp/start")
+    async def defense_live_rtsp_start(request: RtspStartRequest) -> RtspStatus:
+        return await asyncio.to_thread(rtsp.start, request.url)
+
+    @app.post("/api/defense/live/rtsp/stop")
+    async def defense_live_rtsp_stop() -> dict[str, bool]:
+        return {"stopped": await asyncio.to_thread(rtsp.stop)}
+
+    @app.post("/api/defense/live/rtsp/frame")
+    async def defense_live_rtsp_frame(
+        version: Annotated[LiveVersion | None, Query()] = None,
+        mode: Annotated[LiveMode, Query()] = "cascade",
+        gate: Annotated[LiveGate, Query()] = "recall",
+        fill: Annotated[FillMethod, Query()] = "gray",
+        dilation_px: Annotated[int, Query(ge=0, le=64)] = 12,
+        pixel_threshold: Annotated[float | None, Query(gt=0, lt=1)] = None,
+        run_yolo: Annotated[bool, Query()] = True,
+    ) -> LiveFrameResponse:
+        rgb = await asyncio.to_thread(rtsp.latest_frame)
+        opts = LiveFrameOptions(
+            version=version,
+            mode=mode,
+            gate=gate,
+            fill=fill,
+            dilation_px=dilation_px,
+            pixel_threshold=pixel_threshold,
+            run_yolo=run_yolo,
+        )
+
+        return await live_queue.submit(lambda: live.analyze_rgb(rgb, opts))
 
     @app.post("/api/defense/live/unload")
     async def defense_live_unload() -> dict[str, bool]:
@@ -268,6 +314,7 @@ def create_app(
     forge: ForgeSettings | None = None,
     backend: TesterBackend | None = None,
     live_engine: LiveDefenseEngine | None = None,
+    rtsp_manager: RtspStreamManager | None = None,
 ) -> FastAPI:
     web = web or WebSettings()
     forge = forge or ForgeSettings()
@@ -282,6 +329,7 @@ def create_app(
         web.render_timeout_seconds,
     )
     live = live_engine or LiveDefenseEngine(forge.runs_dir, forge.weights_dir, forge.device)
+    rtsp = rtsp_manager or RtspStreamManager()
     queue = GpuQueue(engine, web.idle_unload_seconds, web.render_timeout_seconds)
     live_queue = GpuQueue(live, web.idle_unload_seconds, web.render_timeout_seconds)
 
@@ -299,15 +347,17 @@ def create_app(
             for task in unloaders:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            rtsp.stop()
 
     app = FastAPI(title="yolo-patch-forge", lifespan=lifespan)
     app.state.gpu_queue = queue
     app.state.live_queue = live_queue
     app.state.live_engine = live
+    app.state.rtsp_manager = rtsp
     for error_type in _ERROR_STATUS:
         app.add_exception_handler(error_type, _handle_known_error)
 
-    _add_api_routes(app, forge, photoreal, gallery, engine, queue, live, live_queue)
+    _add_api_routes(app, forge, photoreal, gallery, engine, queue, live, live_queue, rtsp)
     _add_spa_routes(app, web.web_dist_dir)
 
     return app

@@ -640,3 +640,22 @@ Defense v4 (`docs/DEFENSE_V4_OPERATING_POINTS.json`) drops the unused frozen YOL
   )
   mlmodel.save("patchguard_v4_fast_512.mlpackage")
   ```
+
+---
+
+## 11. Defense v5 (`foureyes_v5`) Upgrade — Real Handheld Webcam Breakthrough (21/22 Cascade, 20/22 Fast @ 142 FPS)
+
+Defense v5 (`docs/DEFENSE_V5_OPERATING_POINTS.json`, Release **`foureyes-v5.0`**) solves real-world handheld backlit webcam misses (edge-cropped foamboards, ±60° steep tilt/perspective, dark low-chroma×blur close-ups) while keeping **zero YOLO dependency**, **zero regressions vs v3 & v4**, and **142 FPS compiled / 90 FPS eager** single-model speed on RTX 3060:
+
+| Tier | Release Filename | Size | RTX 3060 Speed | `val` Thresholds (`@5%` Recall / `@1%` Strict) | Held-Out & Webcam Highlights |
+|---|---|---:|---:|---|---|
+| **`foureyes_v5_fast` (Recommended for M5 Pro Localizer)** | `foureyes_v5_fast.pt` (`r10d` ConvNeXt-Tiny, `input_size=512`) | **108 MB** | **`7.04 ms` (`142.0 FPS`) compiled / `11.13 ms` (`89.8 FPS`) eager** (`227–315 MB` VRAM) | `-0.4934` / `+4.8929` | **`20 / 22` (`90.9%`) genuine recorded frames** (`0/14` clean FP), `0.0% / 0.8%` Clean COCO FPR, **`90.0%` APRICOT TPR@5%**, `97.9%` `test_id` |
+| **`foureyes_v5_cascade` (Max Accuracy)** | `foureyes_v5_cascade_primary.pt` (`r10b` ConvNeXt-S) + `foureyes_v5_cascade_secondary.pt` (`r10c` SwinV2-T), `fusion_mode="soft_or"`, `scales=(0.8, 1.0)`, `scale_fusion="max"`, high-only exit `(None, 4.0)` | 300 MB | `~95 ms` (`10.5 FPS` eager) | `+2.0572` / `+6.9351` | **`21 / 22` (`95.5%`) genuine recorded frames** (`0/24` blank-board FP, `0/14` clean FP, **0 regressions vs v3/v4**), `0.2% / 0.8%` Clean COCO FPR, `92.4%` APRICOT, `95.6%` Photoreal-Real (`0.905` fIoU) |
+
+### Runtime Porting Notes for `foureyes_v5`
+- **Same pure-PyTorch files as v4**: update `v3_scoring.py` (adds `fusion_mode="soft_or"`) and `segnet_v3.py` (adds `scale_fusion="max"`). Still **zero `ultralytics` / `yolo11n.pt`**!
+- **CoreML ANE Export**: Download `foureyes_v5_fast_512_ts.pt` (`max_abs_diff = 0.0`) from Release `foureyes-v5.0` or Forge `/api/defense/live/downloads/foureyes_v5_fast_ts` and run the exact same 3-line `coremltools` snippet above.
+- **Download via GitHub CLI**:
+  ```bash
+  gh release download foureyes-v5.0 --repo aidan-neel/foureyes
+  ```
