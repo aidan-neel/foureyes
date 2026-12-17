@@ -1,7 +1,9 @@
 import io
 import json
+import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 from fastapi.testclient import TestClient
@@ -12,6 +14,12 @@ from yolo_patch_forge.models.yolo_adapter import Detection
 from yolo_patch_forge.web.app import WebSettings, create_app
 from yolo_patch_forge.web.defense_live import LiveDefenseEngine
 from yolo_patch_forge.web.defense_live_render import LiveModels
+from yolo_patch_forge.web.defense_live_rtsp import (
+    RtspStreamManager,
+    redact_rtsp_url,
+    validate_rtsp_url,
+)
+from yolo_patch_forge.web.gpu import UnavailableError
 
 
 def _jpeg() -> bytes:
@@ -211,3 +219,274 @@ def test_live_downloads_serve_allowlisted_checkpoints_and_reject_unknown(setup):
 
     assert client.get("/api/defense/live/downloads/not_a_real_id").status_code == 404
     assert client.get("/api/defense/live/downloads/..").status_code == 404
+
+
+def _write_version_frozen(
+    runs: Path,
+    weights: Path,
+    version: str,
+    *,
+    with_fast: bool = False,
+    with_torchscript: bool = False,
+) -> None:
+    defense = runs / f"defense_{version}"
+    defense.mkdir(parents=True, exist_ok=True)
+    weights.mkdir(parents=True, exist_ok=True)
+    (weights / "yolo11n.pt").write_bytes(b"fake")
+    names = {
+        "convnext": f"ckpt_{version}_convnext.pt",
+        "swinv2": f"ckpt_{version}_swinv2.pt",
+    }
+    for name in names.values():
+        (defense / name).write_bytes(b"fake")
+    thresholds = {"v3": (0.4, -2.0), "v4": (1.4, -1.0), "v5": (2.4, 0.5)}[version]
+    frozen: dict = {
+        "version": f"defense_{version}",
+        "frozen_utc": f"2026-12-17T00:00:0{version[-1]}+00:00",
+        "git_head": f"head-{version}",
+        "inference": {
+            "checkpoints": [
+                f"runs/defense_{version}/{names['convnext']}",
+                f"runs/defense_{version}/{names['swinv2']}",
+            ],
+            "weights": [0.5, 0.5],
+            "scales": [1.0],
+            "score_rule": {"kind": "pool12"},
+            "fusion_mode": "prob",
+            "cascade_gray_zone": [-6.0, 4.0],
+        },
+        "val": {"thr_at_1": thresholds[0], "thr_at_5": thresholds[1]},
+    }
+    if with_fast:
+        fast_name = f"ckpt_{version}_fast_convnext.pt"
+        (defense / fast_name).write_bytes(b"fake")
+        frozen["fast_inference"] = {
+            "checkpoints": [f"runs/defense_{version}/{fast_name}"],
+            "weights": [1.0],
+            "scales": [1.0],
+            "score_rule": {"kind": "pool12"},
+            "fusion_mode": "prob",
+            "cascade_gray_zone": None,
+            "input_size": 512,
+        }
+        frozen["val"]["fast_thr_at_1"] = thresholds[0] + 0.1
+        frozen["val"]["fast_thr_at_5"] = thresholds[1] + 0.1
+    if with_torchscript:
+        exports = defense / "exports"
+        exports.mkdir(parents=True, exist_ok=True)
+        (exports / "last_ema_512.pt").write_bytes(b"fake")
+    (defense / "frozen_operating_points.json").write_text(json.dumps(frozen))
+
+
+@pytest.fixture
+def multi_setup(tmp_path: Path):
+    runs, weights = tmp_path / "runs", tmp_path / "weights"
+    _write_version_frozen(runs, weights, "v3")
+    _write_version_frozen(runs, weights, "v4", with_fast=True)
+    _write_version_frozen(runs, weights, "v5", with_fast=True, with_torchscript=True)
+    loads: list[str] = []
+    observed_models: list[object] = []
+    holder: dict[str, LiveDefenseEngine] = {}
+
+    def loader(config, _weights_dir, device):
+        loads.append(Path(config.checkpoints[0]).name)
+        observed_models.append(holder["engine"]._models)
+        return LiveModels(cascade=FakeSegmenter(0.0), fast=FakeSegmenter(0.0), yolo=FakeYolo())
+
+    engine = LiveDefenseEngine(runs, weights, device="cpu", loader=loader)
+    holder["engine"] = engine
+    forge = ForgeSettings(
+        runs_dir=runs, weights_dir=weights, coco_dir=tmp_path / "coco", device="cpu"
+    )
+    web = WebSettings(
+        web_dist_dir=tmp_path / "dist",
+        tester_cache_dir=tmp_path / "cache",
+        patch_dataset_dir=tmp_path / "v1",
+    )
+    with TestClient(create_app(web, forge, IdleBackend(), engine)) as client:
+        yield client, engine, loads, observed_models
+
+
+def test_live_status_discovers_all_versions_and_switches_cleanly(multi_setup):
+    client, engine, loads, observed_models = multi_setup
+    status = client.get("/api/defense/live/status").json()
+
+    assert status["ready"] is True and status["error"] is None
+    assert status["default_version"] == "v5" and status["active_version"] is None
+    assert [item["id"] for item in status["available_versions"]] == ["v5", "v4", "v3"]
+    assert status["thr_at_1"] == pytest.approx(2.4)
+    assert status["thr_at_5"] == pytest.approx(0.5)
+    assert status["available_versions"][0]["label"] == "v5 (Webcam)"
+    assert status["available_versions"][1]["label"] == "v4 (Physical)"
+    assert status["available_versions"][2]["label"] == "v3 (Legacy)"
+
+    responses = []
+    for version in ("v5", "v4", "v3", "v5"):
+        response = _frame(client, f"?version={version}").json()
+        responses.append(response)
+        assert response["version"] == version
+        active = client.get("/api/defense/live/status").json()["active_version"]
+        assert active == version
+    assert [item["threshold"] for item in responses] == pytest.approx([0.5, -1.0, -2.0, 0.5])
+    assert len(loads) == 4
+    for load, version in zip(loads, ("v5", "v4", "v3", "v5"), strict=True):
+        assert version in load
+    assert observed_models == [None, None, None, None]
+
+
+def test_live_unavailable_requested_version_returns_503(setup):
+    client, loads = setup
+    response = _frame(client, "?version=v5")
+    assert response.status_code == 503
+    assert "defense v5 is not available" in response.json()["detail"]
+    assert _frame(client, "?version=v2").status_code == 422
+    assert loads == []
+
+
+def test_live_downloads_include_v5_v4_and_v3_ids(multi_setup):
+    client, _, _, _ = multi_setup
+    status = client.get("/api/defense/live/status").json()
+    downloads = {item["id"]: item for item in status["downloads"]}
+    expected = {"v5_fast_convnext_t", "v5_fast_torchscript", "v5_convnext_s"}
+    expected |= {"v5_swinv2_t", "v5_config", "v4_fast_convnext_t"}
+    expected |= {"v4_convnext_s", "v4_swinv2_t", "v4_config"}
+    expected |= {"convnext", "swinv2", "yolo11n", "config"}
+    assert expected <= downloads.keys()
+    cfg = client.get(downloads["v5_config"]["url"])
+    assert cfg.status_code == 200 and json.loads(cfg.content)["git_head"] == "head-v5"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "   ",
+        "http://cam.local/stream",
+        "file:///etc/passwd",
+        "rtsp:///stream",
+        "rtsp://cam.local/a\nb",
+        "rtsp://cam.local/" + "a" * 600,
+    ],
+)
+def test_validate_rtsp_url_rejects_bad_urls(raw: str):
+    with pytest.raises(ValueError):
+        validate_rtsp_url(raw)
+
+
+def test_redact_rtsp_url_hides_credentials():
+    redacted = redact_rtsp_url("rtsp://user:secret@cam.local:554/live?x=1")
+    assert redacted == "rtsp://***@cam.local:554/live?x=1" and "user" not in redacted
+    assert redact_rtsp_url("rtsp://cam.local/live") == "rtsp://cam.local/live"
+
+
+class FakeRtspCapture:
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.released = False
+
+    def isOpened(self) -> bool:
+        return True
+
+    def read(self):
+        if self.released:
+            return False, None
+        return True, np.full((240, 320, 3), (10, 20, 30), dtype=np.uint8)
+
+    def release(self) -> None:
+        self.released = True
+
+
+@pytest.fixture
+def rtsp_setup(tmp_path: Path):
+    runs, weights = tmp_path / "runs", tmp_path / "weights"
+    _write_frozen(runs, weights)
+    captures: list[FakeRtspCapture] = []
+
+    def factory(url: str) -> FakeRtspCapture:
+        capture = FakeRtspCapture(url)
+        captures.append(capture)
+        return capture
+
+    engine = LiveDefenseEngine(
+        runs,
+        weights,
+        device="cpu",
+        loader=lambda config, _weights_dir, device: LiveModels(
+            cascade=FakeSegmenter(0.0), fast=FakeSegmenter(0.0), yolo=FakeYolo()
+        ),
+    )
+    forge = ForgeSettings(
+        runs_dir=runs, weights_dir=weights, coco_dir=tmp_path / "coco", device="cpu"
+    )
+    web = WebSettings(
+        web_dist_dir=tmp_path / "dist",
+        tester_cache_dir=tmp_path / "cache",
+        patch_dataset_dir=tmp_path / "v1",
+    )
+    manager = RtspStreamManager(capture_factory=factory, idle_timeout_s=60.0)
+    with TestClient(create_app(web, forge, IdleBackend(), engine, manager)) as client:
+        yield client, captures, manager
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://cam.local/stream", "file:///etc/passwd", "", "rtsp://cam.local/a\nb"],
+)
+def test_rtsp_start_rejects_invalid_url_with_400(rtsp_setup, url):
+    client, captures, _ = rtsp_setup
+    response = client.post("/api/defense/live/rtsp/start", json={"url": url})
+    assert response.status_code == 400
+    assert captures == []
+
+
+def test_rtsp_start_frame_stop_flow_and_redaction(rtsp_setup):
+    client, captures, _ = rtsp_setup
+    initial = client.get("/api/defense/live/rtsp/status").json()
+    assert initial == {"active": False, "url_redacted": None, "frame_count": 0, "error": None}
+    url = "rtsp://user:secret@cam.local:554/live"
+    started = client.post("/api/defense/live/rtsp/start", json={"url": url})
+    assert started.status_code == 200
+    body = started.json()
+    assert body["active"] is True and body["error"] is None
+    assert body["url_redacted"] == "rtsp://***@cam.local:554/live"
+    assert "secret" not in json.dumps(body)
+    assert captures[0].url == url and body["frame_count"] >= 1
+
+    frame = client.post("/api/defense/live/rtsp/frame?version=v3&gate=recall")
+    assert frame.status_code == 200
+    payload = frame.json()
+    assert payload["version"] == "v3" and payload["flagged"] is True
+    assert payload["before_jpeg_b64"].startswith("data:image/jpeg;base64,")
+    assert payload["before_detections"][0]["class_name"] == "cat"
+
+    fast = client.post("/api/defense/live/rtsp/frame?mode=fast&run_yolo=false").json()
+    assert fast["mode"] == "fast" and fast["before_detections"] == []
+
+    stopped = client.post("/api/defense/live/rtsp/stop")
+    assert stopped.json() == {"stopped": True}
+    assert captures[0].released is True
+    status = client.get("/api/defense/live/rtsp/status").json()
+    assert status["active"] is False and status["frame_count"] == 0
+    assert client.post("/api/defense/live/rtsp/stop").json() == {"stopped": False}
+    assert client.post("/api/defense/live/rtsp/frame").status_code == 503
+    assert "secret" not in json.dumps(client.get("/api/defense/live/rtsp/status").json())
+
+
+def test_rtsp_idle_reaper_stops_stream():
+    captures: list[FakeRtspCapture] = []
+
+    def factory(url: str) -> FakeRtspCapture:
+        capture = FakeRtspCapture(url)
+        captures.append(capture)
+        return capture
+
+    manager = RtspStreamManager(capture_factory=factory, idle_timeout_s=0.05)
+    manager.start("rtsp://cam.local/live")
+    deadline = time.monotonic() + 2.0
+    while manager.status().active and time.monotonic() < deadline:
+        time.sleep(0.01)
+    status = manager.status()
+    assert status.active is False and status.error and "idle" in status.error
+    assert captures[0].released is True
+    with pytest.raises(UnavailableError):
+        manager.latest_frame()

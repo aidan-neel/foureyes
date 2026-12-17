@@ -1,0 +1,263 @@
+"""Frozen defense version discovery, metadata, and allow-listed download catalogs."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel
+
+from yolo_patch_forge.defense.detectors.segnet_v3 import V3InferenceConfig
+from yolo_patch_forge.web import defense_live_render as render
+
+LiveVersion = Literal["v3", "v4", "v5"]
+VERSION_ORDER: tuple[LiveVersion, ...] = ("v5", "v4", "v3")
+VERSION_DIRS: dict[LiveVersion, str] = {
+    "v5": "defense_v5",
+    "v4": "defense_v4",
+    "v3": "defense_v3",
+}
+VERSION_LABELS: dict[LiveVersion, str] = {
+    "v5": "v5 (Webcam)",
+    "v4": "v4 (Physical)",
+    "v3": "v3 (Legacy)",
+}
+VERSION_FPS_LABELS: dict[LiveVersion, str] = {
+    "v5": "100+ FPS",
+    "v4": "114 FPS",
+    "v3": "35+ FPS",
+}
+
+
+class LiveVersionInfo(BaseModel):
+    id: LiveVersion
+    label: str
+    frozen_utc: str | None = None
+    git_head: str | None = None
+    thr_at_1: float
+    thr_at_5: float
+    fast_thr_at_1: float
+    fast_thr_at_5: float
+
+
+@dataclass
+class VersionState:
+    id: LiveVersion
+    config: V3InferenceConfig
+    fast_config: V3InferenceConfig | None
+    frozen_utc: str | None
+    git_head: str | None
+    thr_at_1: float
+    thr_at_5: float
+    fast_thr_at_1: float
+    fast_thr_at_5: float
+    config_path: Path
+    checkpoints: tuple[Path, ...]
+    fast_checkpoints: tuple[Path, ...]
+
+    def info(self) -> LiveVersionInfo:
+        return LiveVersionInfo(
+            id=self.id,
+            label=VERSION_LABELS[self.id],
+            frozen_utc=self.frozen_utc,
+            git_head=self.git_head,
+            thr_at_1=self.thr_at_1,
+            thr_at_5=self.thr_at_5,
+            fast_thr_at_1=self.fast_thr_at_1,
+            fast_thr_at_5=self.fast_thr_at_5,
+        )
+
+
+def resolve_path(runs_dir: Path, raw: Path) -> Path:
+    if raw.is_absolute():
+        return raw
+    for candidate in (runs_dir.parent / raw, runs_dir / raw):
+        if candidate.is_file():
+            return candidate
+    return runs_dir.parent / raw
+
+
+def _parse_inference(runs_dir: Path, raw: dict) -> tuple[V3InferenceConfig, tuple[Path, ...]]:
+    inference = dict(raw)
+    resolved = tuple(
+        resolve_path(runs_dir, Path(item)) for item in inference.get("checkpoints", [])
+    )
+    if not resolved:
+        raise ValueError("frozen inference lists no checkpoints")
+    inference["checkpoints"] = resolved
+    if inference.get("recon_ae_checkpoint"):
+        inference["recon_ae_checkpoint"] = resolve_path(
+            runs_dir, Path(inference["recon_ae_checkpoint"])
+        )
+    return V3InferenceConfig.model_validate(inference), resolved
+
+
+def _load_version(
+    runs_dir: Path, weights_dir: Path, version: LiveVersion, path: Path
+) -> VersionState:
+    frozen = json.loads(path.read_text(encoding="utf-8"))
+    config, resolved = _parse_inference(runs_dir, frozen["inference"])
+    fast_config: V3InferenceConfig | None = None
+    fast_resolved: tuple[Path, ...] = ()
+    if frozen.get("fast_inference"):
+        fast_config, fast_resolved = _parse_inference(runs_dir, frozen["fast_inference"])
+    val = frozen["val"]
+    thr_at_1, thr_at_5 = float(val["thr_at_1"]), float(val["thr_at_5"])
+    fast_thr_1 = float(val["fast_thr_at_1"]) if val.get("fast_thr_at_1") is not None else thr_at_1
+    fast_thr_5 = float(val["fast_thr_at_5"]) if val.get("fast_thr_at_5") is not None else thr_at_5
+    missing = [str(item) for item in (*resolved, *fast_resolved) if not item.is_file()]
+    if not (weights_dir / render.YOLO_WEIGHTS).is_file():
+        missing.append(str(weights_dir / render.YOLO_WEIGHTS))
+    if missing:
+        raise ValueError("missing weights: " + ", ".join(missing))
+    return VersionState(
+        id=version,
+        config=config,
+        fast_config=fast_config,
+        frozen_utc=frozen.get("frozen_utc"),
+        git_head=frozen.get("git_head"),
+        thr_at_1=thr_at_1,
+        thr_at_5=thr_at_5,
+        fast_thr_at_1=fast_thr_1,
+        fast_thr_at_5=fast_thr_5,
+        config_path=path,
+        checkpoints=resolved,
+        fast_checkpoints=fast_resolved,
+    )
+
+
+def scan_versions(
+    runs_dir: Path, weights_dir: Path
+) -> tuple[dict[LiveVersion, VersionState], str | None]:
+    states: dict[LiveVersion, VersionState] = {}
+    errors: list[str] = []
+    for version in VERSION_ORDER:
+        path = runs_dir / VERSION_DIRS[version] / "frozen_operating_points.json"
+        if not path.is_file():
+            continue
+        try:
+            states[version] = _load_version(runs_dir, weights_dir, version, path)
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            errors.append(f"invalid frozen operating points at {path}: {error}")
+    if states:
+        return states, None
+    if errors:
+        return states, errors[0]
+    v3_path = runs_dir / VERSION_DIRS["v3"] / "frozen_operating_points.json"
+    return states, f"missing frozen operating points at {v3_path}"
+
+
+def _add_versioned_checkpoint(
+    entries: dict[str, tuple[Path, str, str]],
+    prefix: str,
+    ckpt: Path,
+    kind: str,
+) -> None:
+    if kind == "convnext":
+        key = f"{prefix}_convnext_s"
+        if key not in entries:
+            entries[key] = (
+                ckpt,
+                f"patchguard_{prefix}_convnext_small.pt",
+                f"{prefix} ConvNeXt-S (Cascade #1, No YOLO)",
+            )
+    else:
+        key = f"{prefix}_swinv2_t"
+        if key not in entries:
+            entries[key] = (
+                ckpt,
+                f"patchguard_{prefix}_swinv2_t.pt",
+                f"{prefix} SwinV2-T (Cascade #2, No YOLO)",
+            )
+
+
+def _append_versioned_downloads(
+    entries: dict[str, tuple[Path, str, str]],
+    runs_dir: Path,
+    state: VersionState,
+) -> None:
+    prefix = state.id
+    fps_label = VERSION_FPS_LABELS[prefix]
+    if state.fast_checkpoints:
+        entries[f"{prefix}_fast_convnext_t"] = (
+            state.fast_checkpoints[0],
+            f"patchguard_{prefix}_fast_convnext_tiny.pt",
+            f"{prefix} Ultra-Fast ConvNeXt-Tiny ({fps_label}, No YOLO)",
+        )
+    ts_path = runs_dir / VERSION_DIRS[prefix] / "exports" / "last_ema_512.pt"
+    if ts_path.is_file():
+        entries[f"{prefix}_fast_torchscript"] = (
+            ts_path,
+            f"patchguard_{prefix}_fast_512_torchscript.pt",
+            f"{prefix} Fast 512 TorchScript (ANE/CoreML Ready)",
+        )
+    matched: set[Path] = set()
+    for ckpt in state.checkpoints:
+        lower = str(ckpt).lower()
+        if "convnext" in lower and f"{prefix}_convnext_s" not in entries:
+            _add_versioned_checkpoint(entries, prefix, ckpt, "convnext")
+            matched.add(ckpt)
+        elif "swinv2" in lower and f"{prefix}_swinv2_t" not in entries:
+            _add_versioned_checkpoint(entries, prefix, ckpt, "swinv2")
+            matched.add(ckpt)
+    for ckpt in state.checkpoints:
+        if ckpt in matched:
+            continue
+        kind = "convnext" if f"{prefix}_convnext_s" not in entries else "swinv2"
+        _add_versioned_checkpoint(entries, prefix, ckpt, kind)
+    entries[f"{prefix}_config"] = (
+        state.config_path,
+        f"defense_{prefix}_operating_points.json",
+        f"{prefix} Operating Points JSON",
+    )
+
+
+def _append_v3_downloads(
+    entries: dict[str, tuple[Path, str, str]], weights_dir: Path, state: VersionState
+) -> None:
+    ordered = sorted(state.checkpoints, key=lambda p: 0 if "convnext" in str(p).lower() else 1)
+    for idx, ckpt in enumerate(ordered):
+        lower = str(ckpt).lower()
+        if "convnext" in lower and "convnext" not in entries:
+            entries["convnext"] = (
+                ckpt,
+                "patchguard_v3_convnext_small.pt",
+                "v3 ConvNeXt-S (Fast & Cascade #2)",
+            )
+        elif "swinv2" in lower and "swinv2" not in entries:
+            entries["swinv2"] = (
+                ckpt,
+                "patchguard_v3_swinv2_t.pt",
+                "v3 SwinV2-T (Cascade #1)",
+            )
+        else:
+            key = f"ckpt_{idx}"
+            entries[key] = (ckpt, f"{ckpt.parent.name}_{ckpt.name}", ckpt.parent.name)
+    entries["yolo11n"] = (
+        weights_dir / render.YOLO_WEIGHTS,
+        render.YOLO_WEIGHTS,
+        "YOLO11n (v3 Anomaly / Live Overlay)",
+    )
+    entries["config"] = (
+        state.config_path,
+        "frozen_operating_points.json",
+        "v3 Operating Points JSON",
+    )
+
+
+def build_downloads(
+    runs_dir: Path, weights_dir: Path, states: dict[LiveVersion, VersionState]
+) -> dict[str, tuple[Path, str, str]]:
+    entries: dict[str, tuple[Path, str, str]] = {}
+    for version in VERSION_ORDER:
+        if version == "v3":
+            continue
+        state = states.get(version)
+        if state is not None:
+            _append_versioned_downloads(entries, runs_dir, state)
+    v3_state = states.get("v3")
+    if v3_state is not None:
+        _append_v3_downloads(entries, weights_dir, v3_state)
+    return entries

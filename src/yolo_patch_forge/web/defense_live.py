@@ -1,9 +1,8 @@
-"""Live webcam defense v3: frozen cascade or fast single detector plus fill mitigation."""
+"""Live webcam defense: frozen v3/v4/v5 cascade or fast detector plus fill mitigation."""
 
 from __future__ import annotations
 
 import gc
-import json
 import threading
 import time
 from collections.abc import Callable
@@ -19,15 +18,34 @@ from yolo_patch_forge.defense.mitigate import FillMethod
 from yolo_patch_forge.web import catalog
 from yolo_patch_forge.web import defense_live_render as render
 from yolo_patch_forge.web.defense_live_render import LiveDetection, LiveModels, load_live_models
+from yolo_patch_forge.web.defense_live_versions import (
+    VERSION_ORDER,
+    LiveVersion,
+    LiveVersionInfo,
+    VersionState,
+    build_downloads,
+    scan_versions,
+)
 from yolo_patch_forge.web.gpu import UnavailableError
 
 LiveMode = Literal["cascade", "fast"]
 LiveGate = Literal["recall", "strict"]
 FLAGGED_PIXEL_THRESHOLD = 0.15
 CLEAN_PIXEL_THRESHOLD = 0.50
+__all__ = [
+    "LiveDefenseEngine",
+    "LiveDefenseStatus",
+    "LiveFrameOptions",
+    "LiveFrameResponse",
+    "LiveGate",
+    "LiveMode",
+    "LiveVersion",
+    "LiveVersionInfo",
+]
 
 
 class LiveFrameOptions(BaseModel):
+    version: LiveVersion | None = None
     mode: LiveMode = "cascade"
     gate: LiveGate = "recall"
     fill: FillMethod = "gray"
@@ -58,9 +76,13 @@ class LiveDefenseStatus(BaseModel):
     device: str = "cpu"
     error: str | None = None
     downloads: list[LiveDownloadFile] = Field(default_factory=list)
+    default_version: LiveVersion | None = None
+    active_version: LiveVersion | None = None
+    available_versions: list[LiveVersionInfo] = Field(default_factory=list)
 
 
 class LiveFrameResponse(BaseModel):
+    version: LiveVersion = "v3"
     score: float
     threshold: float
     flagged: bool
@@ -80,7 +102,7 @@ class LiveFrameResponse(BaseModel):
 
 
 class LiveDefenseEngine:
-    """Loads the frozen defense v3 models on first frame and releases them when idle."""
+    """Loads one frozen defense version at a time and swaps lazily on request."""
 
     def __init__(
         self,
@@ -95,166 +117,12 @@ class LiveDefenseEngine:
         self._lock = threading.RLock()
         self._models: LiveModels | None = None
         self._active_device: str | None = None
-        self._config: V3InferenceConfig | None = None
-        self._fast_config: V3InferenceConfig | None = None
-        self._version: str = "defense_v3"
-        self._frozen_utc: str | None = None
-        self._git_head: str | None = None
-        self._thr_at_1: float | None = None
-        self._thr_at_5: float | None = None
-        self._fast_thr_at_1: float | None = None
-        self._fast_thr_at_5: float | None = None
-        self._error: str | None = None
-        self._downloads: dict[str, tuple[Path, str, str]] = {}
-        self._read_frozen()
-
-    def _resolve(self, raw: Path) -> Path:
-        if raw.is_absolute():
-            return raw
-        for candidate in (self.runs_dir.parent / raw, self.runs_dir / raw):
-            if candidate.is_file():
-                return candidate
-        return self.runs_dir.parent / raw
-
-    def _parse_inference(self, raw: dict) -> tuple[V3InferenceConfig, tuple[Path, ...]]:
-        inference = dict(raw)
-        resolved = tuple(self._resolve(Path(item)) for item in inference.get("checkpoints", []))
-        if not resolved:
-            raise ValueError("frozen inference lists no checkpoints")
-        inference["checkpoints"] = resolved
-        if inference.get("recon_ae_checkpoint"):
-            inference["recon_ae_checkpoint"] = self._resolve(Path(inference["recon_ae_checkpoint"]))
-        return V3InferenceConfig.model_validate(inference), resolved
-
-    def _read_frozen(self) -> None:
-        v4_path = self.runs_dir / "defense_v4" / "frozen_operating_points.json"
-        v3_path = self.runs_dir / "defense_v3" / "frozen_operating_points.json"
-        path = v4_path if v4_path.is_file() else v3_path
-        if not path.is_file():
-            self._error = f"missing frozen operating points at {v3_path}"
-            return
-        try:
-            frozen = json.loads(path.read_text(encoding="utf-8"))
-            config, resolved = self._parse_inference(frozen["inference"])
-            fast_config: V3InferenceConfig | None = None
-            fast_resolved: tuple[Path, ...] = ()
-            if frozen.get("fast_inference"):
-                fast_config, fast_resolved = self._parse_inference(frozen["fast_inference"])
-            val = frozen["val"]
-            thr_at_1, thr_at_5 = float(val["thr_at_1"]), float(val["thr_at_5"])
-            fast_thr_1 = (
-                float(val["fast_thr_at_1"]) if val.get("fast_thr_at_1") is not None else thr_at_1
-            )
-            fast_thr_5 = (
-                float(val["fast_thr_at_5"]) if val.get("fast_thr_at_5") is not None else thr_at_5
-            )
-            missing = [str(item) for item in (*resolved, *fast_resolved) if not item.is_file()]
-            if not (self.weights_dir / render.YOLO_WEIGHTS).is_file():
-                missing.append(str(self.weights_dir / render.YOLO_WEIGHTS))
-            if missing:
-                raise ValueError("missing weights: " + ", ".join(missing))
-        except (OSError, KeyError, TypeError, ValueError) as error:
-            self._error = f"invalid frozen operating points at {path}: {error}"
-            return
-        self._version = str(
-            frozen.get("version") or ("defense_v4" if path == v4_path else "defense_v3")
+        self._active_version: LiveVersion | None = None
+        self._states, self._error = scan_versions(runs_dir, weights_dir)
+        self._default_version = next(
+            (version for version in VERSION_ORDER if version in self._states), None
         )
-        self._config, self._fast_config = config, fast_config
-        self._thr_at_1, self._thr_at_5 = thr_at_1, thr_at_5
-        self._fast_thr_at_1, self._fast_thr_at_5 = fast_thr_1, fast_thr_5
-        self._frozen_utc, self._git_head = frozen.get("frozen_utc"), frozen.get("git_head")
-        self._downloads = self._build_downloads(resolved, fast_resolved, path, v3_path)
-
-    def _build_downloads(
-        self,
-        checkpoints: tuple[Path, ...],
-        fast_checkpoints: tuple[Path, ...],
-        config_path: Path,
-        v3_config_path: Path,
-    ) -> dict[str, tuple[Path, str, str]]:
-        entries: dict[str, tuple[Path, str, str]] = {}
-        if self._version == "defense_v4":
-            if fast_checkpoints:
-                entries["v4_fast_convnext_t"] = (
-                    fast_checkpoints[0],
-                    "patchguard_v4_fast_convnext_tiny.pt",
-                    "v4 Ultra-Fast ConvNeXt-Tiny (114 FPS, No YOLO)",
-                )
-            ts_path = self.runs_dir / "defense_v4" / "exports" / "last_ema_512.pt"
-            if ts_path.is_file():
-                entries["v4_fast_torchscript"] = (
-                    ts_path,
-                    "patchguard_v4_fast_512_torchscript.pt",
-                    "v4 Fast 512 TorchScript (ANE/CoreML Ready)",
-                )
-            for ckpt in checkpoints:
-                lower = str(ckpt).lower()
-                if "convnext" in lower and "v4_convnext_s" not in entries:
-                    entries["v4_convnext_s"] = (
-                        ckpt,
-                        "patchguard_v4_convnext_small.pt",
-                        "v4 ConvNeXt-S (Cascade #1, No YOLO)",
-                    )
-                elif "swinv2" in lower and "v4_swinv2_t" not in entries:
-                    entries["v4_swinv2_t"] = (
-                        ckpt,
-                        "patchguard_v4_swinv2_t.pt",
-                        "v4 SwinV2-T (Cascade #2, No YOLO)",
-                    )
-            entries["v4_config"] = (
-                config_path,
-                "defense_v4_operating_points.json",
-                "v4 Operating Points JSON",
-            )
-            if v3_config_path.is_file():
-                self._append_v3_downloads(entries, v3_config_path)
-            return entries
-
-        self._append_v3_downloads(entries, config_path, checkpoints)
-        return entries
-
-    def _append_v3_downloads(
-        self,
-        entries: dict[str, tuple[Path, str, str]],
-        v3_config_path: Path,
-        checkpoints: tuple[Path, ...] | None = None,
-    ) -> None:
-        if checkpoints is None:
-            try:
-                frozen = json.loads(v3_config_path.read_text(encoding="utf-8"))
-                checkpoints = tuple(
-                    self._resolve(Path(p)) for p in frozen["inference"].get("checkpoints", [])
-                )
-            except (OSError, KeyError, TypeError, ValueError):
-                checkpoints = ()
-        ordered = sorted(checkpoints, key=lambda p: 0 if "convnext" in str(p).lower() else 1)
-        for idx, ckpt in enumerate(ordered):
-            lower = str(ckpt).lower()
-            if "convnext" in lower and "convnext" not in entries:
-                entries["convnext"] = (
-                    ckpt,
-                    "patchguard_v3_convnext_small.pt",
-                    "v3 ConvNeXt-S (Fast & Cascade #2)",
-                )
-            elif "swinv2" in lower and "swinv2" not in entries:
-                entries["swinv2"] = (
-                    ckpt,
-                    "patchguard_v3_swinv2_t.pt",
-                    "v3 SwinV2-T (Cascade #1)",
-                )
-            elif self._version != "defense_v4":
-                key = f"ckpt_{idx}"
-                entries[key] = (ckpt, f"{ckpt.parent.name}_{ckpt.name}", ckpt.parent.name)
-        entries["yolo11n"] = (
-            self.weights_dir / render.YOLO_WEIGHTS,
-            render.YOLO_WEIGHTS,
-            "YOLO11n (v3 Anomaly / Live Overlay)",
-        )
-        entries["config"] = (
-            v3_config_path,
-            "frozen_operating_points.json",
-            "v3 Operating Points JSON",
-        )
+        self._downloads = build_downloads(runs_dir, weights_dir, self._states)
 
     def download_file(self, file_id: str) -> tuple[Path, str]:
         entry = self._downloads.get(file_id)
@@ -288,62 +156,89 @@ class LiveDefenseEngine:
     def status(self) -> LiveDefenseStatus:
         with self._lock:
             loaded, device = self._models is not None, self._active_device or self._requested_device
+            active_version = self._active_version
+        state = self._states.get(self._default_version) if self._default_version else None
+        available = [
+            self._states[version].info() for version in VERSION_ORDER if version in self._states
+        ]
         return LiveDefenseStatus(
-            ready=self._config is not None,
-            frozen_utc=self._frozen_utc,
-            git_head=self._git_head,
-            thr_at_1=self._thr_at_1,
-            thr_at_5=self._thr_at_5,
+            ready=self._default_version is not None,
+            frozen_utc=state.frozen_utc if state else None,
+            git_head=state.git_head if state else None,
+            thr_at_1=state.thr_at_1 if state else None,
+            thr_at_5=state.thr_at_5 if state else None,
             models_loaded=loaded,
             device=device,
             error=self._error,
             downloads=self._download_list(),
+            default_version=self._default_version,
+            active_version=active_version,
+            available_versions=available,
         )
+
+    def _release_models_locked(self) -> None:
+        self._models = None
+        self._active_version = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     def unload(self) -> bool:
         with self._lock:
             had_models = self._models is not None
-            self._models = None
             if had_models:
-                gc.collect()
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+                self._release_models_locked()
+            else:
+                self._active_version = None
             return had_models
 
-    def _ensure_loaded(self) -> LiveModels:
+    def _ensure_loaded(self, version: LiveVersion) -> tuple[LiveModels, VersionState]:
+        state = self._states.get(version)
+        if state is None:
+            raise UnavailableError(f"defense {version} is not available")
+        if self._models is not None and self._active_version == version:
+            return self._models, state
         if self._models is not None:
-            return self._models
-        if self._config is None:
-            raise UnavailableError(self._error or "defense v3 is unavailable")
+            self._release_models_locked()
         device = self._requested_device
         if device.startswith("cuda") and not torch.cuda.is_available():
             device = "cpu"
         try:
-            models = (
-                self._loader(self._config, self.weights_dir, device)
-                if self._fast_config is None or self._loader is not load_live_models
-                else load_live_models(
-                    self._config, self.weights_dir, device, fast_config=self._fast_config
+            if state.fast_config is None or self._loader is not load_live_models:
+                models = self._loader(state.config, self.weights_dir, device)
+            else:
+                models = load_live_models(
+                    state.config, self.weights_dir, device, fast_config=state.fast_config
                 )
-            )
         except Exception as error:
             raise UnavailableError(
-                f"could not load defense v3 models on {device}: {error}"
+                f"could not load defense {version} models on {device}: {error}"
             ) from error
-        self._models, self._active_device = models, device
-        return models
+        self._models, self._active_version, self._active_device = models, version, device
+        return models, state
 
-    def analyze_frame(self, image_bytes: bytes, opts: LiveFrameOptions) -> LiveFrameResponse:
+    def analyze_rgb(self, rgb: np.ndarray, opts: LiveFrameOptions) -> LiveFrameResponse:
         started = time.perf_counter()
-        rgb = render.decode_image(image_bytes)
+        version = opts.version or self._default_version
         with self._lock:
-            models = self._ensure_loaded()
-            response = self._analyze(models, rgb, opts)
+            if version is None:
+                raise UnavailableError(self._error or "missing frozen operating points")
+            models, state = self._ensure_loaded(version)
+            response = self._analyze(models, state, version, rgb, opts)
         latency = round((time.perf_counter() - started) * 1000.0, 1)
         return response.model_copy(update={"latency_ms": latency})
 
+    def analyze_frame(self, image_bytes: bytes, opts: LiveFrameOptions) -> LiveFrameResponse:
+        rgb = render.decode_image(image_bytes)
+        return self.analyze_rgb(rgb, opts)
+
     def _analyze(
-        self, models: LiveModels, rgb: np.ndarray, opts: LiveFrameOptions
+        self,
+        models: LiveModels,
+        state: VersionState,
+        version: LiveVersion,
+        rgb: np.ndarray,
+        opts: LiveFrameOptions,
     ) -> LiveFrameResponse:
         canvas, rect = render.letterbox(rgb)
         left, top, new_w, new_h = rect
@@ -351,11 +246,9 @@ class LiveDefenseEngine:
         engine = models.cascade if opts.mode == "cascade" else models.fast
         probability, score = render.segment(engine, canvas)
         if opts.mode == "fast":
-            threshold = self._fast_thr_at_5 if opts.gate == "recall" else self._fast_thr_at_1
+            threshold = state.fast_thr_at_5 if opts.gate == "recall" else state.fast_thr_at_1
         else:
-            threshold = self._thr_at_5 if opts.gate == "recall" else self._thr_at_1
-        if threshold is None:
-            raise UnavailableError("frozen thresholds are unavailable")
+            threshold = state.thr_at_5 if opts.gate == "recall" else state.thr_at_1
         flagged = bool(score >= threshold)
         cutoff = (
             opts.pixel_threshold
@@ -374,6 +267,7 @@ class LiveDefenseEngine:
 
         mask_pixels = int(mask.sum())
         return LiveFrameResponse(
+            version=version,
             score=round(score, 4),
             threshold=round(float(threshold), 4),
             flagged=flagged,

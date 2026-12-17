@@ -129,6 +129,9 @@ export type DefenseRun = z.infer<typeof defenseRunSchema>;
 export const defenseSchema = z.object({ runs: z.array(defenseRunSchema) });
 export type Defense = z.infer<typeof defenseSchema>;
 
+export const LIVE_VERSIONS = ["v5", "v4", "v3"] as const;
+export type LiveVersion = (typeof LIVE_VERSIONS)[number];
+
 export const LIVE_MODES = ["cascade", "fast"] as const;
 export type LiveMode = (typeof LIVE_MODES)[number];
 
@@ -158,6 +161,18 @@ const liveDownloadFileSchema = z.object({
 });
 export type LiveDownloadFile = z.infer<typeof liveDownloadFileSchema>;
 
+export const liveVersionInfoSchema = z.object({
+  id: z.enum(LIVE_VERSIONS),
+  label: z.string(),
+  frozen_utc: z.string().nullable(),
+  git_head: z.string().nullable(),
+  thr_at_1: z.number(),
+  thr_at_5: z.number(),
+  fast_thr_at_1: z.number(),
+  fast_thr_at_5: z.number(),
+});
+export type LiveVersionInfo = z.infer<typeof liveVersionInfoSchema>;
+
 export const liveDefenseStatusSchema = z.object({
   ready: z.boolean(),
   frozen_utc: z.string().nullable(),
@@ -172,12 +187,26 @@ export const liveDefenseStatusSchema = z.object({
   device: z.string(),
   error: z.string().nullable(),
   downloads: z.array(liveDownloadFileSchema).default([]),
+  default_version: z.enum(LIVE_VERSIONS).nullable().optional(),
+  active_version: z.enum(LIVE_VERSIONS).nullable().optional(),
+  available_versions: z.array(liveVersionInfoSchema).default([]),
 });
 export type LiveDefenseStatus = z.infer<typeof liveDefenseStatusSchema>;
+
+export const rtspStatusSchema = z.object({
+  active: z.boolean(),
+  url_redacted: z.string().nullable(),
+  frame_count: z.number(),
+  error: z.string().nullable(),
+});
+export type RtspStatus = z.infer<typeof rtspStatusSchema>;
+
+export const rtspStopSchema = z.object({ stopped: z.boolean() });
 
 const jpegDataUrl = z.string().startsWith("data:image/jpeg;base64,");
 
 export const liveFrameResponseSchema = z.object({
+  version: z.enum(LIVE_VERSIONS).optional(),
   score: z.number(),
   threshold: z.number(),
   flagged: z.boolean(),

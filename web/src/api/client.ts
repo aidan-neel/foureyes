@@ -13,8 +13,11 @@ import {
   type LiveFill,
   type LiveGate,
   type LiveMode,
+  type LiveVersion,
   liveDefenseStatusSchema,
   liveFrameResponseSchema,
+  rtspStatusSchema,
+  rtspStopSchema,
 } from "./schema";
 
 async function errorDetail(response: Response): Promise<string> {
@@ -62,6 +65,7 @@ export const getLiveDefenseStatus = () =>
   request("/api/defense/live/status", liveDefenseStatusSchema);
 
 export interface LiveFrameParams {
+  readonly version?: LiveVersion;
   readonly mode: LiveMode;
   readonly gate: LiveGate;
   readonly fill: LiveFill;
@@ -70,7 +74,7 @@ export interface LiveFrameParams {
   readonly runYolo: boolean;
 }
 
-export const analyzeLiveFrame = (image: Blob, params: LiveFrameParams) => {
+function liveFrameQuery(params: LiveFrameParams): string {
   const query = new URLSearchParams({
     mode: params.mode,
     gate: params.gate,
@@ -79,10 +83,31 @@ export const analyzeLiveFrame = (image: Blob, params: LiveFrameParams) => {
     pixel_threshold: String(params.pixelThreshold),
     run_yolo: String(params.runYolo),
   });
+  if (params.version) query.set("version", params.version);
 
-  return request(`/api/defense/live/frame?${query.toString()}`, liveFrameResponseSchema, {
+  return query.toString();
+}
+
+export const analyzeLiveFrame = (image: Blob, params: LiveFrameParams) =>
+  request(`/api/defense/live/frame?${liveFrameQuery(params)}`, liveFrameResponseSchema, {
     method: "POST",
     headers: { "Content-Type": image.type || "image/jpeg" },
     body: image,
   });
-};
+
+export const getRtspStatus = () => request("/api/defense/live/rtsp/status", rtspStatusSchema);
+
+export const startRtspStream = (url: string) =>
+  request("/api/defense/live/rtsp/start", rtspStatusSchema, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+
+export const stopRtspStream = () =>
+  request("/api/defense/live/rtsp/stop", rtspStopSchema, { method: "POST" });
+
+export const analyzeRtspFrame = (params: LiveFrameParams) =>
+  request(`/api/defense/live/rtsp/frame?${liveFrameQuery(params)}`, liveFrameResponseSchema, {
+    method: "POST",
+  });
