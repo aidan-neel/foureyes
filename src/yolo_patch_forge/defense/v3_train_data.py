@@ -54,6 +54,32 @@ _DOMAINS = (
 )
 
 
+def _v6_cell(record: V3SampleRecord) -> str:
+    tag = (record.view_id or "").removeprefix("v6_motion:")
+    return tag.split("_benign_", 1)[0]
+
+
+def _sampling_groups(records: Sequence[V3SampleRecord], shares: Mapping[str, float]) -> list[str]:
+    real = shares.get("photoreal_real:1", 0) > 0 or shares.get("photoreal_real:0", 0) > 0
+    v4_active = shares.get("v4_train:1", 0) > 0 or shares.get("v4_train:0", 0) > 0
+    v5_active = shares.get("v5_webcam:1", 0) > 0 or shares.get("v5_webcam:0", 0) > 0
+    v6_active = shares.get("v6_motion:1", 0) > 0 or shares.get("v6_motion:0", 0) > 0
+    groups = []
+    for record in records:
+        view_id = record.view_id or ""
+        if real and view_id.startswith("photoreal_real:"):
+            groups.append(f"photoreal_real:{record.label}")
+        elif v6_active and view_id.startswith("v6_motion:"):
+            groups.append(f"v6_motion:{record.label}")
+        elif v5_active and view_id.startswith("v5_webcam:"):
+            groups.append(f"v5_webcam:{record.label}")
+        elif v4_active and view_id.startswith("v4_train:"):
+            groups.append(f"v4_train:{record.label}")
+        else:
+            groups.append(f"{record.domain}:{record.label}")
+    return groups
+
+
 def sample_weights(
     records: Sequence[V3SampleRecord],
     shares: Mapping[str, float],
@@ -64,31 +90,20 @@ def sample_weights(
     if any(r.suite != "train" for r in records):
         raise ValueError("training sampler accepts train records only")
 
-    real = shares.get("photoreal_real:1", 0) > 0 or shares.get("photoreal_real:0", 0) > 0
-    v4_active = shares.get("v4_train:1", 0) > 0 or shares.get("v4_train:0", 0) > 0
-    v5_active = shares.get("v5_webcam:1", 0) > 0 or shares.get("v5_webcam:0", 0) > 0
     views = [(r.view_id or "").removeprefix("photoreal_real:") for r in records]
-    groups = []
-    for r in records:
-        view_id = r.view_id or ""
-        if real and view_id.startswith("photoreal_real:"):
-            groups.append(f"photoreal_real:{r.label}")
-        elif v5_active and view_id.startswith("v5_webcam:"):
-            groups.append(f"v5_webcam:{r.label}")
-        elif v4_active and view_id.startswith("v4_train:"):
-            groups.append(f"v4_train:{r.label}")
+    groups = _sampling_groups(records, shares)
+    keys = []
+    for record, view, group in zip(records, views, groups, strict=True):
+        if group == "photoreal_real:1":
+            keys.append(("photoreal_real", view, record.lineage_id or record.sample_id))
+        elif group == "v5_webcam:1":
+            keys.append(("v5_webcam", record.lineage_id or record.sample_id))
+        elif group == "v4_train:1":
+            keys.append(("v4_train", record.lineage_id or record.sample_id))
+        elif group == "v6_motion:1":
+            keys.append(("v6_motion", _v6_cell(record), record.lineage_id or record.sample_id))
         else:
-            groups.append(f"{r.domain}:{r.label}")
-    keys = [
-        ("photoreal_real", view, r.lineage_id or r.sample_id)
-        if g == "photoreal_real:1"
-        else ("v5_webcam", r.lineage_id or r.sample_id)
-        if g == "v5_webcam:1"
-        else ("v4_train", r.lineage_id or r.sample_id)
-        if g == "v4_train:1"
-        else (r.domain, r.lineage_id or r.sample_id)
-        for r, view, g in zip(records, views, groups, strict=True)
-    ]
+            keys.append((record.domain, record.lineage_id or record.sample_id))
     counts = Counter(key for key, r in zip(keys, records, strict=True) if r.label)
     weights = np.array(
         [1.0 / counts.get(k, 1) if r.label else 1.0 for k, r in zip(keys, records, strict=True)]
@@ -161,11 +176,12 @@ def draw_epoch(
     pos, neg = cfg.photoreal_real_pos_share, cfg.photoreal_real_neg_share
     v4_pos, v4_neg = cfg.v4_train_pos_share, cfg.v4_train_neg_share
     v5_pos, v5_neg = cfg.v5_webcam_pos_share, cfg.v5_webcam_neg_share
+    v6_pos, v6_neg = cfg.v6_motion_pos_share, cfg.v6_motion_neg_share
     shares = dict(cfg.domain_shares)
-    extra_total = pos + neg + v4_pos + v4_neg + v5_pos + v5_neg
+    extra_total = pos + neg + v4_pos + v4_neg + v5_pos + v5_neg + v6_pos + v6_neg
     if extra_total > 0:
         if extra_total >= 1.0:
-            raise ValueError("photoreal_real + v4_train + v5_webcam shares must sum to < 1.0")
+            raise ValueError("extra dataset shares must sum to < 1.0")
         rest = 1.0 - extra_total
         total = sum(shares.values())
         shares = {name: value / total * rest for name, value in shares.items()}
@@ -175,6 +191,8 @@ def draw_epoch(
             shares["v4_train:1"], shares["v4_train:0"] = v4_pos, v4_neg
         if v5_pos > 0 or v5_neg > 0:
             shares["v5_webcam:1"], shares["v5_webcam:0"] = v5_pos, v5_neg
+        if v6_pos > 0 or v6_neg > 0:
+            shares["v6_motion:1"], shares["v6_motion:0"] = v6_pos, v6_neg
 
     weights = sample_weights(
         records, shares, cfg.tiny_pos_boost, cfg.tiny_neg_boost, cfg.photoreal_real_v5_frac
@@ -186,17 +204,18 @@ def draw_epoch(
     if not hardness or not quota:
         return _cap_negative_repeats(draws, records, weights, cfg.hard_neg_max_repeats, rng)
 
+    groups = _sampling_groups(records, shares)
     hardest: dict[str, list[int]] = defaultdict(list)
     for i in sorted(hardness, key=hardness.__getitem__, reverse=True):
         if not records[i].label:
-            hardest[records[i].domain].append(i)
+            hardest[groups[i]].append(i)
 
     used = Counter()
     for slot in rng.choice(slots, size=quota, replace=False):
-        domain = records[draws[slot]].domain
-        if used[domain] < len(hardest[domain]):
-            draws[slot] = hardest[domain][used[domain]]
-            used[domain] += 1
+        group = groups[int(draws[slot])]
+        if used[group] < len(hardest[group]):
+            draws[slot] = hardest[group][used[group]]
+            used[group] += 1
 
     return _cap_negative_repeats(draws, records, weights, cfg.hard_neg_max_repeats, rng)
 
