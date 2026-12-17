@@ -347,12 +347,13 @@ def test_live_downloads_include_v5_v4_and_v3_ids(multi_setup):
     client, _, _, _ = multi_setup
     status = client.get("/api/defense/live/status").json()
     downloads = {item["id"]: item for item in status["downloads"]}
-    expected = {"v5_fast_convnext_t", "v5_fast_torchscript", "v5_convnext_s"}
-    expected |= {"v5_swinv2_t", "v5_config", "v4_fast_convnext_t"}
+    expected = {"foureyes_v5_fast", "foureyes_v5_fast_ts", "foureyes_v5_cascade_primary"}
+    expected |= {"foureyes_v5_cascade_secondary", "foureyes_v5_config", "v4_fast_convnext_t"}
     expected |= {"v4_convnext_s", "v4_swinv2_t", "v4_config"}
     expected |= {"convnext", "swinv2", "yolo11n", "config"}
     assert expected <= downloads.keys()
-    cfg = client.get(downloads["v5_config"]["url"])
+    assert downloads["foureyes_v5_fast"]["filename"] == "foureyes_v5_fast.pt"
+    cfg = client.get(downloads["foureyes_v5_config"]["url"])
     assert cfg.status_code == 200 and json.loads(cfg.content)["git_head"] == "head-v5"
 
 

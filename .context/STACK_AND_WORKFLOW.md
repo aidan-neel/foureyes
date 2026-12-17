@@ -42,7 +42,10 @@ cd web && npx tsc --noEmit && npx biome check src && npm run build
   ```bash
   curl -sf -X POST http://127.0.0.1:8097/api/defense/live/unload
   ```
-- **GitHub Releases** (repo `aidan-neel/foureyes` is private — downloads require `gh release download` or GitHub auth; Tailnet users can also download directly from Forge `/api/defense/live/downloads/<id>`):
+- **Checkpoint & Release Naming Convention (`v5+`)**:
+  - Release tags: `foureyes-vN.0` (e.g. `foureyes-v5.0`, `foureyes-v6.0`; keep legacy `defense-v3.0` / `defense-v4.0` untouched).
+  - Checkpoint filenames: `foureyes_vN_fast.pt`, `foureyes_vN_fast_512_ts.pt`, `foureyes_vN_cascade_primary.pt`, `foureyes_vN_cascade_secondary.pt`, `foureyes_vN_operating_points.json`.
+  - GitHub Releases (repo `aidan-neel/foureyes` is private — downloads require `gh release download` or GitHub auth; Tailnet users can also download directly from Forge `/api/defense/live/downloads/<id>`):
   ```bash
-  gh release create defense-vN.0 --repo aidan-neel/foureyes --title "..." --notes "..." <files...>
+  gh release create foureyes-vN.0 --repo aidan-neel/foureyes --title "..." --notes "..." <files...>
   ```

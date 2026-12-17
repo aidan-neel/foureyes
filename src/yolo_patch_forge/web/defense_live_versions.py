@@ -173,11 +173,49 @@ def _add_versioned_checkpoint(
             )
 
 
+def _append_foureyes_downloads(
+    entries: dict[str, tuple[Path, str, str]],
+    runs_dir: Path,
+    state: VersionState,
+) -> None:
+    prefix = state.id
+    fps_label = VERSION_FPS_LABELS[prefix]
+    if state.fast_checkpoints:
+        entries[f"foureyes_{prefix}_fast"] = (
+            state.fast_checkpoints[0],
+            f"foureyes_{prefix}_fast.pt",
+            f"foureyes_{prefix}_fast ({fps_label}, No YOLO)",
+        )
+    ts_path = runs_dir / VERSION_DIRS[prefix] / "exports" / "last_ema_512.pt"
+    if ts_path.is_file():
+        entries[f"foureyes_{prefix}_fast_ts"] = (
+            ts_path,
+            f"foureyes_{prefix}_fast_512_ts.pt",
+            f"foureyes_{prefix}_fast TorchScript (ANE/CoreML)",
+        )
+    roles = ("primary", "secondary")
+    for idx, ckpt in enumerate(state.checkpoints[:2]):
+        role = roles[idx]
+        entries[f"foureyes_{prefix}_cascade_{role}"] = (
+            ckpt,
+            f"foureyes_{prefix}_cascade_{role}.pt",
+            f"foureyes_{prefix}_cascade ({role}, No YOLO)",
+        )
+    entries[f"foureyes_{prefix}_config"] = (
+        state.config_path,
+        f"foureyes_{prefix}_operating_points.json",
+        f"foureyes_{prefix} Operating Points JSON",
+    )
+
+
 def _append_versioned_downloads(
     entries: dict[str, tuple[Path, str, str]],
     runs_dir: Path,
     state: VersionState,
 ) -> None:
+    if state.id != "v4":
+        _append_foureyes_downloads(entries, runs_dir, state)
+        return
     prefix = state.id
     fps_label = VERSION_FPS_LABELS[prefix]
     if state.fast_checkpoints:
