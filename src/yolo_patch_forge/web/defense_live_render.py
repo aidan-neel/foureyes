@@ -61,6 +61,7 @@ class LiveModels:
     cascade: Callable[[Tensor], tuple[Tensor, Tensor, Tensor]]
     fast: Callable[[Tensor], tuple[Tensor, Tensor, Tensor]]
     yolo: _YoloRunner | None = None
+    haiku: Callable[[Tensor], tuple[Tensor, Tensor, Tensor]] | None = None
 
 
 def load_live_models(
@@ -69,11 +70,15 @@ def load_live_models(
     device: str,
     *,
     fast_config: V3InferenceConfig | None = None,
+    haiku_config: V3InferenceConfig | None = None,
 ) -> LiveModels:
     cascade = V3DetectorEngine(config, device)
+    haiku = V3DetectorEngine(haiku_config, device) if haiku_config is not None else None
     if fast_config is not None:
         fast = V3DetectorEngine(fast_config, device)
-        return LiveModels(cascade=cascade, fast=fast, yolo=_YoloRunner(weights_dir, device))
+        return LiveModels(
+            cascade=cascade, fast=fast, yolo=_YoloRunner(weights_dir, device), haiku=haiku
+        )
     index = 1 if len(cascade.models) > 1 else 0
     derived = config.model_copy(
         update={
@@ -83,7 +88,9 @@ def load_live_models(
         }
     )
     fast = V3DetectorEngine(derived, device, models=[cascade.models[index]])
-    return LiveModels(cascade=cascade, fast=fast, yolo=_YoloRunner(weights_dir, device))
+    return LiveModels(
+        cascade=cascade, fast=fast, yolo=_YoloRunner(weights_dir, device), haiku=haiku
+    )
 
 
 def decode_image(data: bytes) -> np.ndarray:

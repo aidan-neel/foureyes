@@ -132,7 +132,7 @@ export type Defense = z.infer<typeof defenseSchema>;
 export const LIVE_VERSIONS = ["v6", "v5", "v4", "v3"] as const;
 export type LiveVersion = (typeof LIVE_VERSIONS)[number];
 
-export const LIVE_MODES = ["cascade", "fast"] as const;
+export const LIVE_MODES = ["cascade", "fast", "haiku"] as const;
 export type LiveMode = (typeof LIVE_MODES)[number];
 
 export const LIVE_GATES = ["recall", "strict"] as const;
@@ -170,6 +170,9 @@ export const liveVersionInfoSchema = z.object({
   thr_at_5: z.number(),
   fast_thr_at_1: z.number(),
   fast_thr_at_5: z.number(),
+  has_haiku: z.boolean().default(false),
+  haiku_thr_at_1: z.number().nullable().optional(),
+  haiku_thr_at_5: z.number().nullable().optional(),
 });
 export type LiveVersionInfo = z.infer<typeof liveVersionInfoSchema>;
 

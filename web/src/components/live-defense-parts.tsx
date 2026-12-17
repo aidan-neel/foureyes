@@ -21,10 +21,11 @@ export function newSessionId(): string {
 }
 
 export const MODE_LABELS = {
-  cascade: "Fable (Max Robust)",
+  cascade: "Fable",
   fast: "Sonnet (142 FPS)",
+  haiku: "Haiku (570 FPS)",
 } as const;
-const MODE_VALUES = ["cascade", "fast"] as const;
+const MODE_VALUES = ["cascade", "fast", "haiku"] as const;
 export const MODE_OPTIONS = MODE_VALUES.map((value) => ({
   value,
   label: MODE_LABELS[value],

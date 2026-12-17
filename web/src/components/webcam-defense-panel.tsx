@@ -51,10 +51,16 @@ export function WebcamDefensePanel() {
   const versionInfo =
     availableVersions.find((item) => item.id === selectedVersion) ?? availableVersions[0] ?? null;
   const versionOptions = availableVersions.map((item) => ({ value: item.id, label: item.id }));
+  const modeOptions = useMemo(
+    () =>
+      versionInfo?.has_haiku ? MODE_OPTIONS : MODE_OPTIONS.filter((item) => item.value !== "haiku"),
+    [versionInfo?.has_haiku],
+  );
+  const effectiveMode: LiveMode = mode === "haiku" && !versionInfo?.has_haiku ? "fast" : mode;
   const options: LiveFrameParams = useMemo(
     () => ({
       version: selectedVersion,
-      mode,
+      mode: effectiveMode,
       gate,
       fill,
       dilationPx: Number(dilation),
@@ -63,7 +69,7 @@ export function WebcamDefensePanel() {
       temporal,
       sessionId: sessionIdRef.current,
     }),
-    [selectedVersion, mode, gate, fill, dilation, threshold, runYolo, temporal],
+    [selectedVersion, effectiveMode, gate, fill, dilation, threshold, runYolo, temporal],
   );
   const optionsRef = useRef(options);
   const resetTracker = useCallback(() => {
@@ -320,7 +326,12 @@ export function WebcamDefensePanel() {
             }}
           />
         ) : null}
-        <Choice label="Model speed" options={MODE_OPTIONS} value={mode} onChange={setMode} />
+        <Choice
+          label="Model speed"
+          options={modeOptions}
+          value={effectiveMode}
+          onChange={setMode}
+        />
         <Choice label="Detection gate" options={GATE_OPTIONS} value={gate} onChange={setGate} />
         <Choice label="Mitigation fill" options={FILL_OPTIONS} value={fill} onChange={setFill} />
         <Choice
@@ -424,7 +435,7 @@ export function WebcamDefensePanel() {
           ) : null}
           <span className="text-fg-muted text-meta">
             {frame
-              ? `${frame.mode === "cascade" ? "Cascade" : "Fast single"} · ${FILL_LABELS[frame.fill]} · dilation ${frame.dilation_px} px · pixel ${frame.pixel_threshold.toFixed(2)}`
+              ? `${frame.mode === "cascade" ? "Fable" : frame.mode === "haiku" ? "Haiku" : "Sonnet"} · ${FILL_LABELS[frame.fill]} · dilation ${frame.dilation_px} px · pixel ${frame.pixel_threshold.toFixed(2)}`
               : "Start the webcam, start an RTSP stream, or upload a photo to see live patch detection."}
           </span>
         </div>

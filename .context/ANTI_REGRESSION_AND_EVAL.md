@@ -36,6 +36,8 @@ Every new defense version (`v4`, `v5`, `v6`, ...) MUST be evaluated side-by-side
 | **v5 Fast 512** (`v5_sonnet_90_142fps`) | `-0.493` | **9/11** (`#2,4-8,15,17,18`) | **11/11** (`all`) | **20 / 22 (90.9%)** | 1/24 (`#9` edge sliver) | **0/14** | vs v3/v4: **none** |
 | **v6 Fable** (`v6_fable_91_30fps`, 50/50 soup) | `+2.544` | **9/11** (`#2-8,15,17`) | **11/11** (`all`) | **20 / 22 (90.9%)** | **0/24** | **0/14** | vs v3/v4: **none**; vs v5c: `[#16]` |
 | **v6 Sonnet** (`v6_sonnet_89_142fps`, `r11c`) | `-0.071` | **9/11** (`#2,4-8,15,17,18`) | **11/11** (`all`) | **20 / 22 (90.9%)** | 1/24 (`#9` edge sliver) | **0/14** | vs v3/v4/v5f: **none** |
+| **v5 Haiku** (`v5_haiku_66_574fps`, ResNet18@512) | `+1.178` | 7/11 | 7/11 | **14 / 22 (63.6%)** | **0/24** | **0/14** | ultra-fast 574 FPS tier (`45 MB` VRAM, beats v3) |
+| **v6 Haiku** (`v6_haiku_64_571fps`, ResNet18@512) | `+1.307` | 6/11 | 6/11 | **12 / 22 (54.5%)** | **0/24** | **0/14** | `+11 pts` motion stress (`83%`), `+20 pts` combo (`92%`), `+4 pts` APRICOT (`72.9%`) |
 
 ### Motion Stress & Moving-Clip Video Scoreboard (`v5 → v6`)
 | Benchmark | `v5_fable_94_30fps` | `v5_sonnet_90_142fps` | **`v6_fable_91_30fps`** | **`v6_sonnet_89_142fps`** |
