@@ -69,6 +69,7 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     crop_size: int = Field(default=512, ge=32)
     full_frame_prob: float = Field(default=0.40, ge=0, le=1)
     full_frame_size: int = Field(default=640, ge=32)
+    full_frame_sizes: tuple[int, ...] = ()
     zoom: tuple[PositiveFloat, PositiveFloat] = (0.7, 1.5)
     photometric: float = Field(default=0.5, ge=0, le=1)
     backbone_lr: PositiveFloat = 1e-4
@@ -91,11 +92,14 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     photoreal_real_v5_frac: float = Field(default=0.5, ge=0.0, le=1.0)
     v4_train_pos_share: float = Field(default=0.0, ge=0.0, le=0.45)
     v4_train_neg_share: float = Field(default=0.0, ge=0.0, le=0.45)
+    v5_webcam_pos_share: float = Field(default=0.0, ge=0.0, le=0.45)
+    v5_webcam_neg_share: float = Field(default=0.0, ge=0.0, le=0.45)
     score_rule: ScoreRule = ScoreRule()
     pixel_threshold: float = Field(default=0.5, gt=0, lt=1)
     distill_teachers: str = ""
     distill_weight: NonNegativeFloat = 0.0
     distill_temp: PositiveFloat = 2.0
+    distill_fusion: Literal["mean", "soft_or"] = "mean"
     init_from: Path | None = None
     extra_train_index: Path | str | None = None
     seed: int = Field(default=7, ge=0)
@@ -133,6 +137,8 @@ class V3TrainSet(Dataset):
         self.draws = draw_epoch(records, cfg, hardness, rng)
         batches = math.ceil(len(self.draws) / cfg.micro_batch_size)
         self.full = rng.random(batches) < cfg.full_frame_prob
+        choices = cfg.full_frame_sizes or (cfg.full_frame_size,)
+        self.full_sizes = [int(choices[int(i)]) for i in rng.integers(len(choices), size=batches)]
 
     def __len__(self) -> int:
         return len(self.draws)
@@ -143,8 +149,9 @@ class V3TrainSet(Dataset):
         record = self.records[index]
         sample = load_v3_sample(record, self.cache_dir)
         rng = np.random.default_rng([cfg.seed, self.epoch, slot])
-        full = self.full[slot // cfg.micro_batch_size]
-        size = cfg.full_frame_size if full else cfg.crop_size
+        batch_idx = slot // cfg.micro_batch_size
+        full = self.full[batch_idx]
+        size = self.full_sizes[batch_idx] if full else cfg.crop_size
         zoom = cfg.zoom
 
         if full:
@@ -225,6 +232,7 @@ def teacher_probability(
     images: Tensor,
     temp: float,
     size: Sequence[int],
+    fusion: Literal["mean", "soft_or"] = "mean",
 ) -> Tensor:
     with torch.inference_mode():
         probs = []
@@ -234,8 +242,13 @@ def teacher_probability(
                 logits = F.interpolate(
                     logits, size=list(size), mode="bilinear", align_corners=False
                 )
-            probs.append((logits / temp).sigmoid())
+            probs.append((logits / temp).sigmoid().clamp(1e-6, 1.0 - 1e-6))
 
+    if fusion == "soft_or" and len(probs) > 1:
+        comp = torch.ones_like(probs[0])
+        for prob in probs:
+            comp = comp * (1.0 - prob)
+        return (1.0 - comp).clamp(1e-6, 1.0 - 1e-6)
     return torch.stack(probs).mean(0)
 
 
@@ -245,11 +258,12 @@ def distillation_loss(
     images: Tensor,
     weight: float,
     temp: float,
+    fusion: Literal["mean", "soft_or"] = "mean",
 ) -> Tensor:
     if not teachers or weight <= 0:
         return student_logits.new_zeros(())
 
-    target = teacher_probability(teachers, images, temp, student_logits.shape[-2:])
+    target = teacher_probability(teachers, images, temp, student_logits.shape[-2:], fusion=fusion)
     loss = F.binary_cross_entropy_with_logits(student_logits.float() / temp, target)
 
     return weight * (temp * temp) * loss
@@ -301,7 +315,7 @@ def _train_epoch(
         loss, components = compute_v3_loss(logits, masks, cfg.loss)
         if teachers and cfg.distill_weight > 0:
             distill = distillation_loss(
-                logits, teachers, images, cfg.distill_weight, cfg.distill_temp
+                logits, teachers, images, cfg.distill_weight, cfg.distill_temp, cfg.distill_fusion
             )
             loss = loss + distill
             components["distill"] = float(distill.detach())

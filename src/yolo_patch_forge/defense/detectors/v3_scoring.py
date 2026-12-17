@@ -85,6 +85,14 @@ def fuse_peaks(peaks: Tensor, rule: ScoreRule) -> Tensor:
 def _fuse_logits(
     logits_list: Sequence[Tensor], weights: Sequence[float], fusion_mode: str
 ) -> Tensor:
+    if fusion_mode == "soft_or":
+        probs = [x.sigmoid().clamp(1e-6, 1.0 - 1e-6) for x in logits_list]
+        count = float(len(probs))
+        complement = torch.ones_like(probs[0])
+        for prob, weight in zip(probs, weights, strict=True):
+            complement = complement * (1.0 - prob).pow(weight * count)
+        fused = (1.0 - complement).clamp(1e-6, 1.0 - 1e-6)
+        return torch.logit(fused)
     if fusion_mode == "prob":
         logits_list = [x.sigmoid() for x in logits_list]
     out = sum((x * w for x, w in zip(logits_list, weights, strict=True)), logits_list[0] * 0)

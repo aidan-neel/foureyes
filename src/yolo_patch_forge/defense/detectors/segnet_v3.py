@@ -275,7 +275,8 @@ class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     hflip: bool = False
     roi_refine: RoiRefineConfig | None = None
     score_rule: ScoreRule = ScoreRule()
-    fusion_mode: Literal["logit", "prob"] = "logit"
+    fusion_mode: Literal["logit", "prob", "soft_or"] = "logit"
+    scale_fusion: Literal["mean", "max"] = "mean"
     cascade_gray_zone: tuple[float | None, float | None] | None = None
     input_size: int | None = Field(default=None, ge=32)
     mps_fp16: bool = True
@@ -365,6 +366,7 @@ class V3DetectorEngine:
         images = images.to(self.device, memory_format=self.memory_format)
         h, w = images.shape[-2:]
         total = images.new_zeros((len(images), 1, h, w), dtype=torch.float32)
+        best: Tensor | None = None
         flips = (False, True) if self.config.hflip else (False,)
         target = self.config.input_size
 
@@ -383,9 +385,17 @@ class V3DetectorEngine:
                 if flip:
                     output = output.flip(-1)
 
-                total.add_(output if size == (h, w) else _resize(output, (h, w)))
+                aligned = output if size == (h, w) else _resize(output, (h, w))
+                if self.config.scale_fusion == "max":
+                    best = aligned if best is None else torch.maximum(best, aligned)
+                else:
+                    total.add_(aligned)
 
-        coarse = total / (len(flips) * len(self.config.scales))
+        coarse = (
+            best
+            if self.config.scale_fusion == "max" and best is not None
+            else total / (len(flips) * len(self.config.scales))
+        )
         if self.config.roi_refine is None:
             return coarse
 
