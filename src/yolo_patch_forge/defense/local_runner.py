@@ -181,7 +181,7 @@ class LocalPatchDetector:
                 max_rois=2,
                 crop_size=160,
                 roi_input_size=320,
-                blend_alpha=0.65,
+                blend_alpha=spec.roi_alpha,
                 window_kind="flat_top",
                 skip_yolo_on_roi=True,
                 skip_above_logit=4.0,

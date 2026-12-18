@@ -42,6 +42,7 @@ class LocalModelSpec:
     use_roi: bool
     is_haiku: bool = False
     collapse_fpn: bool = False
+    roi_alpha: float = 0.65
 
 
 MODEL_SPECS: dict[str, LocalModelSpec] = {

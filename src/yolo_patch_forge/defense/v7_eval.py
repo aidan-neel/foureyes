@@ -1,13 +1,14 @@
 """Defense v7 selection and freeze helpers: single-scale collapsed-FPN engines, fused export.
 
-Every v7 engine runs `collapse_fpn=True`, `roi_refine=None`, `scales=(1.0,)`, one `input_size`
-and pool12 scoring. Validation scoring only ever reads `val`, `val_*_stress` and `val_confirm*`
-suites; held-out suites live in `v7_heldout`.
+Every v7 engine runs `collapse_fpn=True`, `scales=(1.0,)`, one `input_size` and pool12 scoring;
+`roi_refine` is off unless a Round 2 `roi_alpha` is given. Validation scoring only ever reads
+`val`, `val_*_stress` and `val_confirm*` suites; held-out suites live in `v7_heldout`.
 """
 
 from __future__ import annotations
 
 import hashlib
+import math
 import time
 from collections import defaultdict
 from collections.abc import Sequence
@@ -20,10 +21,13 @@ from torch import Tensor, nn
 from torch.utils.data import DataLoader
 
 from yolo_patch_forge.defense.detectors.segnet_v3 import (
+    PatchSegNetV3,
     V3DetectorEngine,
     V3InferenceConfig,
     load_v3_models,
+    save_v3_checkpoint,
 )
+from yolo_patch_forge.defense.detectors.v3_roi_refine import RoiRefineConfig
 from yolo_patch_forge.defense.detectors.v3_scoring import ScoreRule, _fuse_logits, score_logits
 from yolo_patch_forge.defense.detectors.v3_signals import pool_peaks
 from yolo_patch_forge.defense.detectors.v7_fpn_collapse import collapse_fpn_eval
@@ -31,7 +35,11 @@ from yolo_patch_forge.defense.lineage import sha256_file
 from yolo_patch_forge.defense.metrics import auroc
 from yolo_patch_forge.defense.v3_letterbox import MODEL_INPUT, PAD_GRAY
 from yolo_patch_forge.defense.v3_metrics import sample_result
-from yolo_patch_forge.defense.v3_schema import V3SampleRecord, read_v3_fit_index
+from yolo_patch_forge.defense.v3_schema import (
+    POSITIVE_VAL_DOMAINS,
+    V3SampleRecord,
+    read_v3_fit_index,
+)
 from yolo_patch_forge.defense.v4_build import V4_CACHE_DIR, read_v4_suite
 from yolo_patch_forge.defense.v5_data import V5_CACHE_DIR
 from yolo_patch_forge.defense.v6_data import V6_CACHE_DIR
@@ -47,12 +55,24 @@ CONFIRM = {
     "val_confirm_motion": V6_CACHE_DIR,
 }
 PROBE_INPUTS = ("black", "white", "gray114", "random")
+STRIPPED_PREFIXES = ("forensics.", "forensic_proj.")
+
+
+def roi_refine_config(blend_alpha: float) -> RoiRefineConfig:
+    """The v6 RoI recipe; Round 2 only varies `blend_alpha`."""
+    recipe = {"trigger_prob": 0.06, "max_rois": 2, "crop_size": 160, "roi_input_size": 320}
+    extra = {"window_kind": "flat_top", "skip_yolo_on_roi": True, "skip_above_logit": 4.0}
+    return RoiRefineConfig(**recipe, **extra, blend_alpha=blend_alpha)
 
 
 def v7_config(
-    checkpoints: Sequence[Path] = (), *, fusion_mode: str = "logit", input_size: int = 512
+    checkpoints: Sequence[Path] = (),
+    *,
+    fusion_mode: str = "logit",
+    input_size: int = 512,
+    roi_alpha: float | None = None,
 ) -> V3InferenceConfig:
-    """The only v7 inference shape: single scale, no RoI, collapsed FPN, pool12."""
+    """The only v7 inference shape: single scale, collapsed FPN, pool12, optional RoI."""
     if fusion_mode not in FUSIONS:
         raise ValueError(f"v7 fusion must be one of {FUSIONS}; soft_or is banned")
     return V3InferenceConfig(
@@ -60,7 +80,7 @@ def v7_config(
         weights=None,
         scales=(1.0,),
         hflip=False,
-        roi_refine=None,
+        roi_refine=None if roi_alpha is None else roi_refine_config(roi_alpha),
         score_rule=POOL12,
         fusion_mode=fusion_mode,  # type: ignore[arg-type]
         scale_fusion="mean",
@@ -76,10 +96,73 @@ def load_collapsed(paths: Sequence[Path], device: str) -> list[nn.Module]:
 
 
 def v7_engine(
-    models: Sequence[nn.Module], device: str, *, fusion_mode: str = "logit", input_size: int = 512
+    models: Sequence[nn.Module],
+    device: str,
+    *,
+    fusion_mode: str = "logit",
+    input_size: int = 512,
+    roi_alpha: float | None = None,
 ) -> V3DetectorEngine:
-    cfg = v7_config(fusion_mode=fusion_mode, input_size=input_size)
+    cfg = v7_config(fusion_mode=fusion_mode, input_size=input_size, roi_alpha=roi_alpha)
     return V3DetectorEngine(cfg, device, models=list(models))
+
+
+def export_rgb_only_checkpoint(src_ckpt: Path, dst_ckpt: Path) -> Path:
+    """Save a pure-RGB copy of a single `PatchSegNetV3` checkpoint, dropping forensics keys.
+
+    Refuses to drop anything but `forensics.*` / `forensic_proj.*`, so highpass, YOLO or
+    reconstruction branches can never vanish silently.
+    """
+    payload = torch.load(src_ckpt, map_location="cpu", weights_only=True)
+    if payload.get("bundle") or payload.get("folded_bn") or "state_dict" not in payload:
+        raise ValueError(f"{src_ckpt} is not a plain single-model v3 checkpoint")
+    model = PatchSegNetV3(
+        payload["arch"],
+        pretrained_backbone=False,
+        use_highpass=False,
+        use_forensics=False,
+        use_yolo_anomaly=False,
+        use_recon_ae=False,
+    )
+    source = payload["state_dict"]
+    target = model.state_dict()
+    dropped = sorted(set(source) - set(target))
+    unexpected = [k for k in dropped if not k.startswith(STRIPPED_PREFIXES)]
+    missing = sorted(set(target) - set(source))
+    if unexpected or missing:
+        raise ValueError(f"cannot strip {src_ckpt}: extra {unexpected[:3]}, missing {missing[:3]}")
+    model.load_state_dict({k: source[k] for k in target}, strict=True)
+    dst_ckpt.parent.mkdir(parents=True, exist_ok=True)
+    save_v3_checkpoint(dst_ckpt, model, {"stripped_forensics_from": str(src_ckpt)})
+    return dst_ckpt
+
+
+def worst_lineage_recall(
+    records: Sequence[V3SampleRecord], scores: np.ndarray, thr_5: float, frac: float = 0.20
+) -> float:
+    """Mean Recall@5% over the lowest `ceil(frac * n)` positive lineages."""
+    if not 0 < frac <= 1:
+        raise ValueError("frac must be in (0, 1]")
+    groups: dict[str, list[float]] = defaultdict(list)
+    for record, score in zip(records, scores, strict=True):
+        if record.label and record.domain in POSITIVE_VAL_DOMAINS:
+            groups[record.lineage_id or record.sample_id].append(float(score))
+    if not groups:
+        raise ValueError("worst_lineage_recall needs positive val records")
+    recalls = sorted(float((np.asarray(v) >= thr_5).mean()) for v in groups.values())
+    count = max(1, math.ceil(round(frac * len(recalls), 9)))
+    return float(np.mean(recalls[:count]))
+
+
+def matched_fpr_recall(pos_scores: np.ndarray, neg_scores: np.ndarray, target_fpr: float) -> float:
+    """TPR at the strictest threshold whose `>=` FPR on `neg_scores` stays <= `target_fpr`."""
+    pos = np.asarray(pos_scores, dtype=np.float64)
+    neg = np.sort(np.asarray(neg_scores, dtype=np.float64))[::-1]
+    if not len(pos) or not len(neg) or not 0 <= target_fpr <= 1:
+        raise ValueError("matched_fpr_recall needs positives, negatives and 0 <= target_fpr <= 1")
+    allowed = math.floor(round(target_fpr * len(neg), 9))
+    thr = -np.inf if allowed >= len(neg) else np.nextafter(neg[allowed], np.inf)
+    return float((pos >= thr).mean())
 
 
 def _resize(x: Tensor, size: int) -> Tensor:
@@ -204,8 +287,33 @@ def load_confirm_suite(suite: str) -> tuple[list[V3SampleRecord], list[str], Pat
     return [r for r, _ in rows], cells, folder
 
 
-def suite_cache_path(root: Path, suite: str, name: str, paths: Sequence[Path], fusion: str) -> Path:
-    key = (tuple(sha256_file(Path(p))[:16] for p in paths), fusion, PIXEL_THRESHOLD, suite)
+def suite_cache_path(
+    root: Path,
+    suite: str,
+    name: str,
+    paths: Sequence[Path],
+    fusion: str,
+    *,
+    input_size: int | None,
+    roi_alpha: float | None = None,
+    collapse_fpn: bool = True,
+    drop_forensics: bool = False,
+    max_per_cell: int = 0,
+    extra: object = None,
+) -> Path:
+    """Score cache file whose digest covers every setting that changes the scores."""
+    key = (
+        tuple(sha256_file(Path(p))[:16] for p in paths),
+        fusion,
+        input_size,
+        roi_alpha,
+        collapse_fpn,
+        drop_forensics,
+        max_per_cell,
+        PIXEL_THRESHOLD,
+        suite,
+        extra,
+    )
     digest = hashlib.sha256(repr(key).encode()).hexdigest()[:16]
     safe = "".join(c if c.isalnum() else "_" for c in name)
     return root / suite / f"{safe}_{digest}.npz"

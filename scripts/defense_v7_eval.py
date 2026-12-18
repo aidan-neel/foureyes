@@ -2,6 +2,7 @@
 
 `select`   scores candidates on `val`, `val_*_stress` and `val_confirm*` only (val thresholds,
            unchanged on every other suite), benches 200 frames and checks FP16 finiteness.
+`select-r2` scores the 7 pre-registered Round 2 pure-RGB candidates against `v6_fable_ref`.
 `freeze`   bundles the chosen checkpoints, exports a fused TorchScript guard with FP32 parity
            and FP16 finite checks, and writes `frozen_operating_points.json`.
 `held-out` reads only the frozen file and scores every held-out suite plus the 22-frame
@@ -23,8 +24,6 @@ from yolo_patch_forge.defense.lineage import sha256_file
 from yolo_patch_forge.defense.v7_ablation import (
     PIXEL_THRESHOLD,
     STRESS,
-    VAL_CACHE,
-    load_val_suite,
     stress_metrics,
     val_metrics,
 )
@@ -34,13 +33,11 @@ from yolo_patch_forge.defense.v7_eval import (
     V7_DIR,
     FusedV7Guard,
     bench_engine,
-    cap_per_cell,
     engine_parity,
     export_torchscript,
     fixed_threshold_metrics,
     fp16_finite_report,
     load_collapsed,
-    load_confirm_suite,
     score_suite,
     selection_table,
     soup_checkpoints,
@@ -48,6 +45,7 @@ from yolo_patch_forge.defense.v7_eval import (
     v7_config,
     v7_engine,
 )
+from yolo_patch_forge.defense.v7_round2 import bench_canvases, load_val_data
 
 FROZEN_NAME = "frozen_operating_points.json"
 RESULTS_NAME = "held_out_results.json"
@@ -103,7 +101,15 @@ def _score_all(args, paths, cands, data) -> dict[str, dict[str, dict]]:
     for suite, (records, _, folder) in data.items():
         out[suite], todo = {}, {}
         for name, (keys, fusion) in cands.items():
-            path = suite_cache_path(root, suite, name, [paths[k] for k in keys], fusion)
+            path = suite_cache_path(
+                root,
+                suite,
+                name,
+                [paths[k] for k in keys],
+                fusion,
+                input_size=args.input_size,
+                max_per_cell=args.max_per_cell,
+            )
             if path.is_file():
                 out[suite][name] = dict(np.load(path))
             else:
@@ -132,13 +138,8 @@ def _score_all(args, paths, cands, data) -> dict[str, dict[str, dict]]:
 
 
 def cmd_select(args) -> int:
-    from yolo_patch_forge.defense.v3_schema import load_v3_sample
-
     paths, cands = _candidates(args)
-    data = {suite: load_val_suite(suite, args.max_per_cell) for suite in ("val", *STRESS)}
-    for suite in CONFIRM:
-        records, cells, folder = load_confirm_suite(suite)
-        data[suite] = (*cap_per_cell(records, cells, args.max_per_cell), folder)
+    data = load_val_data(args.max_per_cell)
     scores = _score_all(args, paths, cands, data)
 
     report = {}
@@ -167,11 +168,7 @@ def cmd_select(args) -> int:
         report[name] = entry
 
     if not args.skip_bench:
-        records = data["val"][0]
-        step = max(1, len(records) // args.bench_frames)
-        canvases = [
-            load_v3_sample(r, VAL_CACHE).image for r in records[::step][: args.bench_frames]
-        ]
+        canvases = bench_canvases(data["val"][0], args.bench_frames)
         for name, (keys, fusion) in cands.items():
             models = load_collapsed([paths[k] for k in keys], args.device)
             engine = v7_engine(models, args.device, fusion_mode=fusion, input_size=args.input_size)
@@ -198,11 +195,28 @@ def cmd_select(args) -> int:
     return 0
 
 
-def _match_summary(summary: dict, shas: list[str], fusion: str) -> tuple[str, dict] | None:
+def cmd_select_r2(args) -> int:
+    from yolo_patch_forge.defense.v7_round2 import select_r2
+
+    payload, table = select_r2(args)
+    path = args.output_dir / "val_selection_r2.json"
+    _write_json(path, payload)
+    print(table)
+    print(f"\nwrote {path}")
+    return 0
+
+
+def _match_summary(
+    summary: dict, shas: list[str], fusion: str, input_size: int, roi_alpha: float | None
+) -> tuple[str, dict] | None:
     want_fusion = fusion if len(shas) > 1 else "single"
     for name, entry in summary.get("candidates", {}).items():
         have = sorted(m["sha256"] for m in entry["members"])
-        if have == sorted(shas) and entry["fusion"] == want_fusion:
+        same = (entry.get("input_size", input_size), entry.get("roi_alpha")) == (
+            input_size,
+            roi_alpha,
+        )
+        if same and have == sorted(shas) and entry["fusion"] == want_fusion:
             return name, entry
     return None
 
@@ -211,10 +225,12 @@ def cmd_freeze(args) -> int:
     out_dir: Path = args.output_dir
     if (out_dir / RESULTS_NAME).exists():
         raise SystemExit(f"{out_dir / RESULTS_NAME} exists: refusing to re-freeze after held-out")
+    sources = [Path(p) for p in args.checkpoints.split(",") if p.strip()]
+    if args.roi_alpha is not None and len(sources) != 1:
+        raise SystemExit("--roi-alpha needs exactly one checkpoint")
     head, dirty = git_state(Path("."))
     if dirty and not args.allow_dirty:
         raise SystemExit("commit defense code before freezing (or pass --allow-dirty)")
-    sources = [Path(p) for p in args.checkpoints.split(",") if p.strip()]
     if not 1 <= len(sources) <= 2 or not all(p.is_file() for p in sources):
         raise SystemExit("--checkpoints needs one or two existing checkpoint paths")
     source_shas = {str(p): sha256_file(p) for p in sources}
@@ -245,6 +261,7 @@ def cmd_freeze(args) -> int:
         input_size=args.input_size,
     )
     ts["engine_parity_max_abs_diff"] = engine_parity(guard, engine, args.input_size)
+    ts["scope"] = "full" if args.roi_alpha is None else "coarse (RoI refine runs in the engine)"
     fp16 = fp16_finite_report(guard, args.input_size, args.device)
     print(
         f"[freeze] torchscript parity {ts['max_abs_diff']:.2e}, engine parity "
@@ -256,7 +273,9 @@ def cmd_freeze(args) -> int:
         raise SystemExit(f"FP16 outputs are not finite: {fp16}")
 
     summary = json.loads(args.val_summary.read_text())
-    match = _match_summary(summary, list(source_shas.values()), args.fusion_mode)
+    match = _match_summary(
+        summary, list(source_shas.values()), args.fusion_mode, args.input_size, args.roi_alpha
+    )
     val = {
         "thr_at_1": args.thr_at_1,
         "thr_at_5": args.thr_at_5,
@@ -273,7 +292,10 @@ def cmd_freeze(args) -> int:
         val |= {"candidate": name, "val_metrics": entry["val"], "stress": entry["stress"]}
         val |= {"confirm": entry["confirm"], "bench": entry.get("bench")}
 
-    config = v7_config([bundle], fusion_mode=args.fusion_mode, input_size=args.input_size)
+    config = v7_config(
+        [bundle], fusion_mode=args.fusion_mode, input_size=args.input_size, roi_alpha=args.roi_alpha
+    )
+    roi = config.roi_refine.model_dump(mode="json") if config.roi_refine else None
     frozen = {
         "version": "defense_v7",
         "release_prefix": "v7",
@@ -285,7 +307,7 @@ def cmd_freeze(args) -> int:
         "sources": source_shas,
         "collapse_fpn": True,
         "input_size": args.input_size,
-        "roi_refine": None,
+        "roi_refine": roi,
         "scales": [1.0],
         "fusion_mode": args.fusion_mode,
         "inference": config.model_dump(mode="json"),
@@ -377,6 +399,13 @@ def cmd_held_out(args) -> int:
     return 0
 
 
+def _unit_float(text: str) -> float:
+    value = float(text)
+    if not 0.0 <= value <= 1.0:
+        raise argparse.ArgumentTypeError(f"{text} is not in [0, 1]")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -407,7 +436,25 @@ def _parser() -> argparse.ArgumentParser:
     frz.add_argument("--docs-path", type=Path, default=DOCS_COPY)
     frz.add_argument("--device", default="cpu", help="device for the FP16 finite checks")
     frz.add_argument("--allow-dirty", action="store_true")
+    frz.add_argument(
+        "--roi-alpha", type=_unit_float, default=None, help="enable v6 RoI refine at this blend"
+    )
     frz.set_defaults(func=cmd_freeze)
+
+    r2 = sub.add_parser("select-r2", help="Round 2 pure-RGB candidates vs v6_fable_ref (val)")
+    r2.add_argument("--device", default="cuda")
+    r2.add_argument("--output-dir", type=Path, default=V7_DIR / "round2")
+    r2.add_argument("--r11a-soup", type=Path, default=DEFAULTS["r11a_soup"])
+    r2.add_argument(
+        "--r11b-soup", type=Path, default=Path("runs/defense_v6/soups/r11b_soup_a50.pt")
+    )
+    r2.add_argument("--v6-frozen", type=Path, default=Path("runs/defense_v6/" + FROZEN_NAME))
+    r2.add_argument("--max-per-cell", type=int, default=0, help="0 keeps every sample")
+    r2.add_argument("--skip-bench", action="store_true")
+    r2.add_argument("--bench-frames", type=int, default=200)
+    r2.add_argument("--batch-size", type=int, default=4)
+    r2.add_argument("--num-workers", type=int, default=4)
+    r2.set_defaults(func=cmd_select_r2)
 
     held = sub.add_parser("held-out", help="one-shot held-out + recorded anti-regression eval")
     held.add_argument("--device", default="cuda")
