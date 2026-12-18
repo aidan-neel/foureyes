@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import Literal, Self, get_args
+from typing import Literal, Self, cast, get_args
 
 import torch
 import torch.nn.functional as F
@@ -267,9 +267,7 @@ def _build_v3_payload(payload: dict, device: str) -> PatchSegNetV3:
         use_recon_ae=payload.get("use_recon_ae", False),
     )
     if payload.get("folded_bn"):
-        folded = fold_bn_eval(model)
-        assert isinstance(folded, PatchSegNetV3)
-        model = folded
+        model = cast(PatchSegNetV3, fold_bn_eval(model))
     model.load_state_dict(payload.get("state_dict", payload))
     return model.to(device).eval()
 
@@ -310,6 +308,7 @@ class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     input_size: int | None = Field(default=None, ge=32)
     mps_fp16: bool = True
     compile_models: bool = False
+    collapse_fpn: bool = False
 
     @model_validator(mode="after")
     def check_weights(self) -> Self:
@@ -346,10 +345,13 @@ class V3DetectorEngine:
     ) -> None:
         self.config = config
         self.device = torch.device(device)
-        self.cascade_total_frames = 0
-        self.cascade_secondary_calls = 0
+        self.reset_cascade_stats()
         if models is None:
             models = [load_v3_checkpoint(path, device) for path in config.checkpoints]
+        if config.collapse_fpn:  # lazy: v7_fpn_collapse imports this module
+            from yolo_patch_forge.defense.detectors.v7_fpn_collapse import collapse_fpn_eval
+
+            models = [collapse_fpn_eval(m) for m in models]
 
         weights = config.weights or (1.0,) * len(models)
         if not models or len(weights) != len(models):
