@@ -435,7 +435,7 @@ export function WebcamDefensePanel() {
           ) : null}
           <span className="text-fg-muted text-meta">
             {frame
-              ? `${frame.mode === "cascade" ? "Fable" : frame.mode === "haiku" ? "Haiku" : "Sonnet"} · ${FILL_LABELS[frame.fill]} · dilation ${frame.dilation_px} px · pixel ${frame.pixel_threshold.toFixed(2)}`
+              ? `${frame.mode === "cascade" ? "Fable" : frame.mode === "haiku" ? "Haiku" : "Opus"} · ${FILL_LABELS[frame.fill]} · dilation ${frame.dilation_px} px · pixel ${frame.pixel_threshold.toFixed(2)}`
               : "Start the webcam, start an RTSP stream, or upload a photo to see live patch detection."}
           </span>
         </div>

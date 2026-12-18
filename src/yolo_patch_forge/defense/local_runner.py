@@ -18,6 +18,7 @@ from yolo_patch_forge.defense.detectors.segnet_v3 import (
     V3DetectorEngine,
     V3InferenceConfig,
     load_v3_checkpoint,
+    load_v3_models,
 )
 from yolo_patch_forge.defense.detectors.v3_roi_refine import RoiRefineConfig
 from yolo_patch_forge.defense.detectors.v3_scoring import ScoreRule, score_logits
@@ -188,9 +189,10 @@ class LocalPatchDetector:
             if spec.use_roi and not disable_roi
             else None
         )
+        loaded_models = load_v3_models(checkpoints, str(self.device))
         cfg = V3InferenceConfig(
-            checkpoints=checkpoints,
-            weights=(1.0 / len(checkpoints),) * len(checkpoints),
+            checkpoints=(),
+            weights=(1.0 / len(loaded_models),) * len(loaded_models),
             scales=spec.scales,
             hflip=False,
             roi_refine=roi_cfg,
@@ -202,7 +204,7 @@ class LocalPatchDetector:
             mps_fp16=not fp32,
             compile_models=compile_models and self.device.type == "cuda",
         )
-        self._engine = V3DetectorEngine(cfg, str(self.device))
+        self._engine = V3DetectorEngine(cfg, str(self.device), models=loaded_models)
         if self.device.type == "cuda":
             self.backend_label = "CUDA Compile BF16" if compile_models else "CUDA BF16"
         elif self.device.type == "mps":
@@ -401,6 +403,18 @@ def run_frame_pipeline(
         total_pixels=int(mask.size),
     )
     return display, heatmap, mitigated, pred, rect
+
+
+def save_cascade_bundle(
+    out_path: Path, ckpt_paths: tuple[Path, Path], *, version: str, label: str
+) -> Path:
+    """Pack a 2-model Fable cascade (p1 + p2) into a single .pt bundle file."""
+    payloads = [torch.load(p, map_location="cpu", weights_only=True) for p in ckpt_paths]
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {"bundle": "cascade", "version": version, "label": label, "models": payloads}, out_path
+    )
+    return out_path
 
 
 def bench_coreml_haiku(

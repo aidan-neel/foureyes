@@ -15,6 +15,7 @@ import torch
 from yolo_patch_forge.defense.detectors.segnet_v3 import (
     PatchSegNetV3,
     load_v3_checkpoint,
+    load_v3_models,
     save_v3_checkpoint,
 )
 from yolo_patch_forge.defense.detectors.v6_haiku import fold_bn_eval
@@ -28,6 +29,7 @@ from yolo_patch_forge.defense.local_runner import (
     apply_fill,
     dilate_mask,
     run_frame_pipeline,
+    save_cascade_bundle,
 )
 from yolo_patch_forge.defense.v6_temporal import TemporalPatchTracker
 
@@ -53,7 +55,8 @@ def test_load_v3_checkpoint_supports_folded_bn(tmp_path: Path) -> None:
 
 def test_resolve_model_spec_aliases_and_errors() -> None:
     assert resolve_model_spec("haiku").name == "v6_haiku"
-    assert resolve_model_spec("sonnet").name == "v6_sonnet"
+    assert resolve_model_spec("opus").name == "v6_opus"
+    assert resolve_model_spec("sonnet").name == "v6_opus"
     assert resolve_model_spec("fable").name == "v6_fable"
     for name in MODEL_SPECS:
         assert resolve_model_spec(name).name == name
@@ -169,3 +172,29 @@ def test_cli_headless_image_and_bench(tmp_path: Path) -> None:
     )
     rows = json.loads(bench.stdout)
     assert len(rows) == 1 and rows[0]["model"] == "v6_haiku" and rows[0]["fps"] > 0
+
+
+def test_single_file_fable_cascade_bundle_parity(tmp_path: Path) -> None:
+    torch.manual_seed(0)
+    m1 = PatchSegNetV3("resnet18_tinyfpn", pretrained_backbone=False).eval()
+    m2 = PatchSegNetV3("resnet18_tinyfpn", pretrained_backbone=False).eval()
+    p1 = tmp_path / "p1.pt"
+    p2 = tmp_path / "p2.pt"
+    save_v3_checkpoint(p1, m1, {})
+    save_v3_checkpoint(p2, m2, {})
+
+    bundle = tmp_path / "v6_fable_91_30fps.pt"
+    save_cascade_bundle(bundle, (p1, p2), version="v6", label="v6_fable_91_30fps")
+    unpacked = load_v3_models((bundle,), "cpu")
+    assert len(unpacked) == 2
+
+    sample = torch.rand(1, 3, 128, 128)
+    with torch.inference_mode():
+        assert float((m1(sample) - unpacked[0](sample)).abs().max().item()) == 0.0
+        assert float((m2(sample) - unpacked[1](sample)).abs().max().item()) == 0.0
+
+    spec = resolve_model_spec("v6_fable")
+    det = LocalPatchDetector(spec, (bundle,), device="cpu", cuda_graph=False, disable_roi=True)
+    canvas = np.full((640, 640, 3), 114, dtype=np.uint8)
+    prob, score, ms = det.predict_canvas(canvas)
+    assert prob.shape == (640, 640) and np.isfinite(score) and ms > 0.0

@@ -14,14 +14,14 @@ All models share the same runtime code and naming rule `v<N>_<tier>_<physScore>_
 
 | Model ID | Release Name | Arch & Input | Weight Size | RTX 3060 Speed | M5 Pro Target | `thr@5%` (Recall) | `thr@1%` (Strict) | Best For |
 |---|---|---|---:|---:|---:|---:|---:|---|
-| **`v6_sonnet`** *(Recommended default)* | `v6_sonnet_89_142fps` | ConvNeXt-Tiny @ 512 (no YOLO) | 108 MB | **142 FPS** compiled / **90 FPS** eager | ~65–110 FPS (`mps` FP16) | `-0.070518` | `+5.182890` | **Best overall live Localizer**: `20/22` real webcam, `92%` motion stress, `0.0% / 1.0%` clean COCO FPR |
+| **`v6_opus`** *(Recommended default)* | `v6_opus_89_142fps` | ConvNeXt-Tiny @ 512 (no YOLO) | 108 MB | **142 FPS** compiled / **90 FPS** eager | ~65–110 FPS (`mps` FP16) | `-0.070518` | `+5.182890` | **Best overall live Localizer**: `20/22` real webcam, `92%` motion stress, `0.0% / 1.0%` clean COCO FPR |
 | **`v6_haiku`** *(Fastest / ANE-native)* | `v6_haiku_64_571fps` | BN-Folded ResNet18-TinyFPN @ 512 (pure RGB, no forensics, no RoI) | **44.9 MB** | **571 FPS** raw / **507 FPS** full pipeline (`31 MB` VRAM) | **180–400+ FPS** (`mps` / CoreML FP16 ANE) | `+1.307270` | `+5.015120` | Ultra-high FPS, multi-camera, low-power, or **CoreML FP16 ANE** (`83%` motion stress, `0/14` clean FP) |
-| **`v6_fable`** *(Max accuracy)* | `v6_fable_91_30fps` | 2-model 50/50 soup (`ConvNeXt-S` + `SwinV2-T`, `512+640`, `soft_or`) | 300 MB | ~11–30 FPS | ~15–30 FPS (`mps` FP16) | `+2.543852` | `+7.533321` | Highest-accuracy offline / low-FPS streams (`20/22` webcam, `92.1%` APRICOT, `99.6%` Dust2 FNI) |
-| **`v5_sonnet`** | `v5_sonnet_90_142fps` | ConvNeXt-Tiny @ 512 | 108 MB | **142 FPS** compiled / **90 FPS** eager | ~65–110 FPS | `-0.493370` | `+4.892929` | Static cameras without fast hand motion (`20/22` webcam, `90.0%` APRICOT) |
+| **`v6_fable`** *(Max accuracy, 1 file)* | `v6_fable_91_30fps` | Single-file cascade bundle (`ConvNeXt-S` + `SwinV2-T`, `512+640`, `soft_or`) | 299 MB | ~11–30 FPS | ~15–30 FPS (`mps` FP16) | `+2.543852` | `+7.533321` | Highest-accuracy offline / low-FPS streams (`20/22` webcam, `92.1%` APRICOT, `99.6%` Dust2 FNI) |
+| **`v5_opus`** | `v5_opus_90_142fps` | ConvNeXt-Tiny @ 512 | 108 MB | **142 FPS** compiled / **90 FPS** eager | ~65–110 FPS | `-0.493370` | `+4.892929` | Static cameras without fast hand motion (`20/22` webcam, `90.0%` APRICOT) |
 | **`v5_haiku`** | `v5_haiku_66_574fps` | BN-Folded ResNet18-TinyFPN @ 512 | **44.9 MB** | **574 FPS** raw / **510 FPS** full | **180–400+ FPS** (`mps` / CoreML FP16 ANE) | `+1.178200` | `+4.856590` | Static ultra-fast edge (`14/22` webcam, `0/14` clean FP) |
-| **`v5_fable`** | `v5_fable_94_30fps` | 2-model cascade (`ConvNeXt-S` + `SwinV2-T`) | 300 MB | ~11–30 FPS | ~15–30 FPS | `+2.057185` | `+6.935096` | Max static webcam recall (**`21/22` = 95.5%**, `0/24` blank FP, `0/14` clean FP) |
+| **`v5_fable`** *(1 file)* | `v5_fable_94_30fps` | Single-file cascade bundle (`ConvNeXt-S` + `SwinV2-T`) | 299 MB | ~11–30 FPS | ~15–30 FPS | `+2.057185` | `+6.935096` | Max static webcam recall (**`21/22` = 95.5%**, `0/24` blank FP, `0/14` clean FP) |
 
-> **Default recommendation for the Localizer node:** Expose `model_id` as a node dropdown defaulting to **`v6_sonnet`** (best accuracy + motion + real-time speed), with **`v6_haiku`** for ultra-fast / CoreML ANE flows and **`v6_fable`** for max robustness. Enable **`temporal=True`** (`<0.4 ms` tracker) for video/camera streams and **`temporal=False`** for single independent images.
+> **Default recommendation for the Localizer node:** Expose `model_id` as a node dropdown defaulting to **`v6_opus`** (best accuracy + motion + real-time speed), with **`v6_haiku`** for ultra-fast / CoreML ANE flows and **`v6_fable`** for max robustness. Every tier is a **single `.pt` file**. Enable **`temporal=True`** (`<0.4 ms` tracker) for video/camera streams and **`temporal=False`** for single independent images.
 
 ---
 
@@ -31,8 +31,8 @@ All models share the same runtime code and naming rule `v<N>_<tier>_<physScore>_
 2. **Letterbox to `640×640`** (`v3_letterbox.letterbox_rgb`) with aspect-ratio-preserving resize and constant gray padding **`114`**. **NEVER skip this.** Passing raw `1920×1080` breaks receptive fields, `pool12` scale, and RoI crop geometry by 3×.
 3. **Run `LocalPatchDetector.predict_canvas(canvas_640)`**:
    - **Haiku (`v6_haiku` / `v5_haiku`)**: Resizes `640 → 512`, runs BN-folded pure-RGB `ResNet18TinyFPN` in FP16 (`CUDA Graph FP16` on NVIDIA, `MPS FP16` on Apple Silicon), upsamples logits to `640×640`, scores with `pool12`.
-   - **Sonnet (`v6_sonnet` / `v5_sonnet`)**: Runs `ConvNeXt-Tiny` at `input_size=512` with `ForensicDiscrepancyBranch` (kept FP32 via `autocast(enabled=False)`), adaptive flat-top RoI refinement (`skip_above_logit=4.0`), upsamples to `640×640`, scores with `pool12`.
-   - **Fable (`v6_fable` / `v5_fable`)**: Runs 2-model multi-scale (`0.8, 1.0`, `scale_fusion="max"`) cascade with one-sided high-only exit `cascade_gray_zone=(None, 4.0)` and `fusion_mode="soft_or"`.
+   - **Opus (`v6_opus` / `v5_opus`)**: Runs `ConvNeXt-Tiny` at `input_size=512` with `ForensicDiscrepancyBranch` (kept FP32 via `autocast(enabled=False)`), adaptive flat-top RoI refinement (`skip_above_logit=4.0`), upsamples to `640×640`, scores with `pool12`.
+   - **Fable (`v6_fable` / `v5_fable`)**: Unpacks the single-file cascade bundle (`ConvNeXt-S` + `SwinV2-T`) via `load_v3_models()` and runs multi-scale (`0.8, 1.0`, `scale_fusion="max"`) with one-sided high-only exit `cascade_gray_zone=(None, 4.0)` and `fusion_mode="soft_or"`.
    - **Important**: `score` is a **logit** (roughly `-10` to `+12`), **NOT** a `0..1` probability.
 4. **Optional `<0.4 ms` Temporal Tracking** (`v6_temporal.TemporalPatchTracker`, video streams only):
    - Runs quarter-resolution connected components + bounded velocity coasting (max 3 frames / 150 ms for confirmed tracks, 1 frame for high-conf hits, hard ROI support gate so one false blip can NEVER latch forever) and computes velocity-adaptive `extra_dilation_px` (0–12 px).
@@ -69,7 +69,7 @@ foureyes/ (repo: aidan-neel/foureyes, branch: main)
 │
 ├── src/yolo_patch_forge/defense/
 │   ├── detectors/                           <-- [COPY ALL 8 FILES BELOW]
-│   │   ├── segnet_v3.py                     (484 lines) PatchSegNetV3, V3DetectorEngine, load_v3_checkpoint (supports folded_bn=True)
+│   │   ├── segnet_v3.py                     (498 lines) PatchSegNetV3, V3DetectorEngine, load_v3_models (supports folded_bn & Fable bundles)
 │   │   ├── segnet.py                        (112 lines) _MEAN, _STD, PatchSegNet, topk_score
 │   │   ├── v3_signals.py                    (282 lines) ForensicDiscrepancyBranch, pool_peaks (YOLO import is lazy & unused in v4+)
 │   │   ├── v3_scoring.py                    ( 99 lines) ScoreRule, score_logits, soft_or/prob/logit fusion
@@ -99,13 +99,13 @@ Weights are **NOT in git**. Download only the tier(s) you need via **GitHub CLI 
 
 | Model ID | File(s) to Download | Size | GitHub Release (`aidan-neel/foureyes`) | Forge Direct Download URL (`https://forge.aneel.dev/api/defense/live/downloads/<id>`) | Verified SHA-256 |
 |---|---|---:|---|---|---|
-| **`v6_sonnet`** | `v6_sonnet_89_142fps.pt` | 108 MB | `foureyes-v6.0` | `.../foureyes_v6_fast` | `fbe531415abf6dfbfad14aa9cac26c16944167fe36da765cc700cb4dc4f6bc5c` |
+| **`v6_opus`** | `v6_opus_89_142fps.pt` | 108 MB | `foureyes-v6.0` | `.../foureyes_v6_fast` | `fbe531415abf6dfbfad14aa9cac26c16944167fe36da765cc700cb4dc4f6bc5c` |
 | **`v6_haiku`** | `v6_haiku_64_571fps.pt` *(BN-folded)* | 44.9 MB | `foureyes-haiku-v1.0` | `.../foureyes_v6_haiku` | `84336e148431966f16d2dcf2c54b32bf7ee2125d94e8b7aed5774fc02f9edb86` |
 | **`v6_haiku` TS** | `v6_haiku_64_571fps_ts.pt` *(CoreML ANE)* | 45.0 MB | `foureyes-haiku-v1.0` | `.../foureyes_v6_haiku_ts` | *(see `SHA256SUMS.txt` in release)* |
-| **`v6_fable`** | `v6_fable_91_30fps_p1.pt`<br>`v6_fable_91_30fps_p2.pt` | 192 MB<br>108 MB | `foureyes-v6.0` | `.../foureyes_v6_cascade_primary`<br>`.../foureyes_v6_cascade_secondary` | `118220db33950dcc27061597317991ebc96791cef9d4548b1fd9b9a78b336cf2`<br>`3d342f2cc09517ca154474ec01f8c9d96f11ed9924ac10ebed3a238b8986002c` |
-| **`v5_sonnet`** | `foureyes_v5_fast.pt` | 108 MB | `foureyes-v5.0` | `.../foureyes_v5_fast` | `afd1f44faae9f6f02313174f91dcb733b79b007969901f36a15b5387ec69ac62` |
+| **`v6_fable`** | `v6_fable_91_30fps.pt` *(1-file bundle)* | 299 MB | `foureyes-v6.0` | `.../foureyes_v6_fable` | `7bd04c5392ff3a3b6c08b529108ca3253ed3cc9407b9a5e72c43a11de6b26b00` |
+| **`v5_opus`** | `v5_opus_90_142fps.pt` | 108 MB | `foureyes-v5.0` | `.../foureyes_v5_fast` | `afd1f44faae9f6f02313174f91dcb733b79b007969901f36a15b5387ec69ac62` |
 | **`v5_haiku`** | `v5_haiku_66_574fps.pt` *(BN-folded)* | 44.9 MB | `foureyes-haiku-v1.0` | `.../foureyes_v5_haiku` | `78ced581ab61e6e9384409fefcf41559046a483ce3df7dafb32e5366920eb370` |
-| **`v5_fable`** | `foureyes_v5_cascade_primary.pt`<br>`foureyes_v5_cascade_secondary.pt` | 192 MB<br>108 MB | `foureyes-v5.0` | `.../foureyes_v5_cascade_primary`<br>`.../foureyes_v5_cascade_secondary` | `b0e99ae6e1da22f120932a525f3ab33e137f4eb50aa097edd781372211779669`<br>`49bc09fa9f9ec99138b5528e54bd9afaef0dbcf95aa91e874a24bb7fb2d0bba3` |
+| **`v5_fable`** | `v5_fable_94_30fps.pt` *(1-file bundle)* | 299 MB | `foureyes-v5.0` | `.../foureyes_v5_fable` | `8d41fb7f56f9b80fcae69b759667dffa1a1caa48e2490cf442dba7060c59b7b4` |
 
 Quick download via GitHub CLI:
 ```bash
@@ -212,7 +212,7 @@ from .v3_letterbox import MODEL_INPUT, PAD_GRAY, letterbox_rgb
 from .v6_temporal import TemporalPatchTracker
 
 FillOption = Literal["none", "gray", "svd80"]
-ModelId = Literal["v6_sonnet", "v6_haiku", "v6_fable", "v5_sonnet", "v5_haiku", "v5_fable"]
+ModelId = Literal["v6_opus", "v6_haiku", "v6_fable", "v5_opus", "v5_haiku", "v5_fable"]
 
 
 @dataclass(frozen=True)
@@ -277,11 +277,11 @@ def _extract_detections(
 
 
 class FoureyesLocalizerNode:
-    """Thread-safe Localizer node supporting v6/v5 Haiku, Sonnet, and Fable on MPS/CUDA/CPU."""
+    """Thread-safe Localizer node supporting v6/v5 Haiku, Opus, and Fable on MPS/CUDA/CPU."""
 
     def __init__(
         self,
-        model_id: ModelId = "v6_sonnet",
+        model_id: ModelId = "v6_opus",
         *,
         checkpoints: tuple[str | Path, ...] | None = None,
         cache_dir: str | Path = DEFAULT_CACHE_DIR,
@@ -398,8 +398,8 @@ import numpy as np
 from localizers.foureyes.node import FoureyesLocalizerNode
 
 node = FoureyesLocalizerNode(
-    model_id="v6_sonnet",               # also test "v6_haiku"
-    checkpoints=("/path/to/v6_sonnet_89_142fps.pt",),
+    model_id="v6_opus",                 # also test "v6_haiku" or "v6_fable"
+    checkpoints=("/path/to/v6_opus_89_142fps.pt",),
     gate="recall",
     fill="gray",
     temporal=True,
@@ -441,10 +441,10 @@ print(f"OK! score={out.score:+.3f} (thr={out.threshold:+.3f}), {ms:.2f} ms/frame
     )
     mlmodel.save("v6_haiku_64_571fps_fp16.mlpackage")
     ```
-- **Sonnet (`v6_sonnet_89_142fps` / `v5_sonnet_90_142fps`) CoreML FP16 WARNING**:
+- **Opus (`v6_opus_89_142fps` / `v5_opus_90_142fps`) CoreML FP16 WARNING**:
   - `ForensicDiscrepancyBranch` uses `floor**2 = 1e-8`, which underflows to `0` in **pure FP16** on constant `114` gray letterbox bars (`0 * rsqrt(0) = NaN`).
   - PyTorch `mps` FP16 (`LocalPatchDetector`) is **completely safe** because `v3_signals.py:72` wraps forensics in `torch.autocast(..., enabled=False)`.
-  - If converting `v6_sonnet_89_142fps_ts.pt` to CoreML, pass **`compute_precision=ct.precision.FLOAT32`** (or keep forensic ops FP32) and verify `np.isfinite` on a constant-114 gray image!
+  - If converting `v6_opus_89_142fps_ts.pt` to CoreML, pass **`compute_precision=ct.precision.FLOAT32`** (or keep forensic ops FP32) and verify `np.isfinite` on a constant-114 gray image!
 - **TorchScript Threshold Parity Note**:
   - The exported `*_ts.pt` models compute `pool12` at native `512×512` (whereas `LocalPatchDetector` upsamples `512 → 640` before `pool12` so it matches the frozen `val` thresholds bit-for-bit). Use `LocalPatchDetector` (`mps` FP16) for exact threshold parity, or upsample CoreML logits `512 → 640` before `pool12`.
 

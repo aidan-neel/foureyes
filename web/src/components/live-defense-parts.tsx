@@ -22,7 +22,7 @@ export function newSessionId(): string {
 
 export const MODE_LABELS = {
   cascade: "Fable",
-  fast: "Sonnet (142 FPS)",
+  fast: "Opus (142 FPS)",
   haiku: "Haiku (570 FPS)",
 } as const;
 const MODE_VALUES = ["cascade", "fast", "haiku"] as const;

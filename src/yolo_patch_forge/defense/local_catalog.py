@@ -27,7 +27,7 @@ class CheckpointAsset:
 @dataclass(frozen=True)
 class LocalModelSpec:
     name: str
-    tier: Literal["haiku", "sonnet", "fable"]
+    tier: Literal["haiku", "opus", "fable"]
     label: str
     assets: tuple[CheckpointAsset, ...]
     thr_at_1: float
@@ -94,17 +94,17 @@ MODEL_SPECS: dict[str, LocalModelSpec] = {
         use_roi=False,
         is_haiku=True,
     ),
-    "v6_sonnet": LocalModelSpec(
-        name="v6_sonnet",
-        tier="sonnet",
-        label="v6_sonnet_89_142fps",
+    "v6_opus": LocalModelSpec(
+        name="v6_opus",
+        tier="opus",
+        label="v6_opus_89_142fps",
         assets=(
             CheckpointAsset(
                 local_rel="runs/defense_v6/train_runs/r11c_convnext_t_v6_distilled/last_ema.pt",
-                cache_name="v6_sonnet_89_142fps.pt",
+                cache_name="v6_opus_89_142fps.pt",
                 forge_id="foureyes_v6_fast",
                 release_tag="foureyes-v6.0",
-                release_asset="v6_sonnet_89_142fps.pt",
+                release_asset="v6_opus_89_142fps.pt",
             ),
         ),
         thr_at_1=5.18289,
@@ -118,17 +118,17 @@ MODEL_SPECS: dict[str, LocalModelSpec] = {
         cascade_gray_zone=None,
         use_roi=True,
     ),
-    "v5_sonnet": LocalModelSpec(
-        name="v5_sonnet",
-        tier="sonnet",
-        label="v5_sonnet_90_142fps",
+    "v5_opus": LocalModelSpec(
+        name="v5_opus",
+        tier="opus",
+        label="v5_opus_90_142fps",
         assets=(
             CheckpointAsset(
                 local_rel="runs/defense_v5/train_runs/r10d_convnext_t_v5_distilled/last_ema.pt",
-                cache_name="v5_sonnet_90_142fps.pt",
+                cache_name="v5_opus_90_142fps.pt",
                 forge_id="foureyes_v5_fast",
                 release_tag="foureyes-v5.0",
-                release_asset="foureyes_v5_fast.pt",
+                release_asset="v5_opus_90_142fps.pt",
             ),
         ),
         thr_at_1=4.892929,
@@ -148,18 +148,11 @@ MODEL_SPECS: dict[str, LocalModelSpec] = {
         label="v6_fable_91_30fps",
         assets=(
             CheckpointAsset(
-                local_rel="runs/defense_v6/soups/r11a_soup_a50.pt",
-                cache_name="v6_fable_91_30fps_p1.pt",
-                forge_id="foureyes_v6_cascade_primary",
+                local_rel="runs/defense_v6/exports/v6_fable_91_30fps.pt",
+                cache_name="v6_fable_91_30fps.pt",
+                forge_id="foureyes_v6_fable",
                 release_tag="foureyes-v6.0",
-                release_asset="v6_fable_91_30fps_p1.pt",
-            ),
-            CheckpointAsset(
-                local_rel="runs/defense_v6/soups/r11b_soup_a50.pt",
-                cache_name="v6_fable_91_30fps_p2.pt",
-                forge_id="foureyes_v6_cascade_secondary",
-                release_tag="foureyes-v6.0",
-                release_asset="v6_fable_91_30fps_p2.pt",
+                release_asset="v6_fable_91_30fps.pt",
             ),
         ),
         thr_at_1=7.533321,
@@ -179,18 +172,11 @@ MODEL_SPECS: dict[str, LocalModelSpec] = {
         label="v5_fable_94_30fps",
         assets=(
             CheckpointAsset(
-                local_rel="runs/defense_v5/train_runs/r10b_convnext_s_v5_comp/last_ema.pt",
-                cache_name="v5_fable_94_30fps_p1.pt",
-                forge_id="foureyes_v5_cascade_primary",
+                local_rel="runs/defense_v5/exports/v5_fable_94_30fps.pt",
+                cache_name="v5_fable_94_30fps.pt",
+                forge_id="foureyes_v5_fable",
                 release_tag="foureyes-v5.0",
-                release_asset="foureyes_v5_cascade_primary.pt",
-            ),
-            CheckpointAsset(
-                local_rel="runs/defense_v5/train_runs/r10c_swinv2_t_v5_comp/last_ema.pt",
-                cache_name="v5_fable_94_30fps_p2.pt",
-                forge_id="foureyes_v5_cascade_secondary",
-                release_tag="foureyes-v5.0",
-                release_asset="foureyes_v5_cascade_secondary.pt",
+                release_asset="v5_fable_94_30fps.pt",
             ),
         ),
         thr_at_1=6.935096,
@@ -208,7 +194,10 @@ MODEL_SPECS: dict[str, LocalModelSpec] = {
 
 MODEL_ALIASES: dict[str, str] = {
     "haiku": "v6_haiku",
-    "sonnet": "v6_sonnet",
+    "opus": "v6_opus",
+    "sonnet": "v6_opus",
+    "v6_sonnet": "v6_opus",
+    "v5_sonnet": "v5_opus",
     "fable": "v6_fable",
 }
 
