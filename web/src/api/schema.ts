@@ -129,7 +129,7 @@ export type DefenseRun = z.infer<typeof defenseRunSchema>;
 export const defenseSchema = z.object({ runs: z.array(defenseRunSchema) });
 export type Defense = z.infer<typeof defenseSchema>;
 
-export const LIVE_VERSIONS = ["v6", "v5", "v4", "v3"] as const;
+export const LIVE_VERSIONS = ["v7", "v6", "v5", "v4", "v3"] as const;
 export type LiveVersion = (typeof LIVE_VERSIONS)[number];
 
 export const LIVE_MODES = ["cascade", "fast", "haiku"] as const;

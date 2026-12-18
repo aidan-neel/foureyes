@@ -347,7 +347,7 @@ class V3DetectorEngine:
         self.device = torch.device(device)
         self.reset_cascade_stats()
         if models is None:
-            models = [load_v3_checkpoint(path, device) for path in config.checkpoints]
+            models = load_v3_models(config.checkpoints, device)
         if config.collapse_fpn:  # lazy: v7_fpn_collapse imports this module
             from yolo_patch_forge.defense.detectors.v7_fpn_collapse import collapse_fpn_eval
 

@@ -203,6 +203,7 @@ class LocalPatchDetector:
             input_size=spec.input_size,
             mps_fp16=not fp32,
             compile_models=compile_models and self.device.type == "cuda",
+            collapse_fpn=spec.collapse_fpn,
         )
         self._engine = V3DetectorEngine(cfg, str(self.device), models=loaded_models)
         if self.device.type == "cuda":
