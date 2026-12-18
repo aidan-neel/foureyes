@@ -19,7 +19,7 @@
 # torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32'" }]
 # torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32'" }]
 # ///
-"""Run Foureyes (Haiku 570 FPS / Sonnet 142 FPS / Fable 30 FPS) locally on MPS, CUDA, or CPU."""
+"""Run Foureyes (Haiku 570 FPS / Opus 142 FPS / Fable 30 FPS) locally on MPS, CUDA, or CPU."""
 
 from __future__ import annotations
 
@@ -133,7 +133,7 @@ def _render_hud(
     line2 = (
         f"Score: {pred.score:+.2f} / thr({gate}): {thr:+.2f} | "
         f"Mask: {pct:.1f}% ({fill_method}) | Track: {pred.track_state} | "
-        "[1]Haiku [2]Sonnet [3]Fable [T]Track [F]Fill [G]Gate [B]Bench [Q]Quit"
+        "[1]Haiku [2]Opus [3]Fable [T]Track [F]Fill [G]Gate [B]Bench [Q]Quit"
     )
     cv2.putText(
         canvas, line1, (14, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.60, status_color, 2, cv2.LINE_AA
@@ -193,7 +193,7 @@ def _bench_coreml_haiku(model_name: str, args: argparse.Namespace) -> dict[str, 
 
 
 def _run_bench(args: argparse.Namespace) -> int:
-    targets = ["v6_haiku", "v6_sonnet", "v6_fable"] if args.all else [args.model]
+    targets = ["v6_haiku", "v6_opus", "v6_fable"] if args.all else [args.model]
     rows: list[dict[str, float | str]] = []
     for name in targets:
         if args.coreml:
@@ -350,7 +350,7 @@ def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
             if key in (ord("q"), 27):
                 break
             if key in (ord("1"), ord("2"), ord("3")):
-                target = {ord("1"): "v6_haiku", ord("2"): "v6_sonnet", ord("3"): "v6_fable"}[key]
+                target = {ord("1"): "v6_haiku", ord("2"): "v6_opus", ord("3"): "v6_fable"}[key]
                 print(f"[foureyes] switching model -> {target} ...")
                 detector = _build_detector(target, args)
                 model_ms_ema = None
@@ -378,7 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         default="v6_haiku",
-        help=f"Model tier ({', '.join(MODEL_SPECS)} or haiku/sonnet/fable). Default: v6_haiku",
+        help=f"Model tier ({', '.join(MODEL_SPECS)} or haiku/opus/fable). Default: v6_haiku",
     )
     parser.add_argument(
         "--source", default="0", help="Webcam index (0), RTSP URL, video, or image."
@@ -388,7 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--bench", action="store_true", help="Run raw model throughput benchmark.")
     parser.add_argument(
-        "--all", action="store_true", help="With --bench, benchmark Haiku/Sonnet/Fable."
+        "--all", action="store_true", help="With --bench, benchmark Haiku/Opus/Fable."
     )
     parser.add_argument(
         "--coreml", action="store_true", help="With --bench on macOS, benchmark CoreML FP16 ANE."
@@ -405,13 +405,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--uncapped", action="store_true", help="Re-run inference without waiting on 30 FPS camera."
     )
     parser.add_argument(
-        "--compile", action="store_true", help="Enable torch.compile on CUDA (Sonnet ~142 FPS)."
+        "--compile", action="store_true", help="Enable torch.compile on CUDA (Opus ~142 FPS)."
     )
     parser.add_argument(
         "--no-cuda-graph", action="store_true", help="Disable CUDA Graph capture on Haiku."
     )
     parser.add_argument(
-        "--no-roi", action="store_true", help="Disable RoI zoom refinement (Sonnet/Fable)."
+        "--no-roi", action="store_true", help="Disable RoI zoom refinement (Opus/Fable)."
     )
     parser.add_argument("--fp32", action="store_true", help="Force FP32 inference.")
     parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR)

@@ -27,9 +27,9 @@ VERSION_LABELS: dict[LiveVersion, str] = {
     "v3": "v3 (Legacy)",
 }
 VERSION_DOWNLOAD_NAMES: dict[LiveVersion, tuple[str, str]] = {
-    "v6": ("v6_sonnet_89_142fps", "v6_fable_91_30fps"),
-    "v5": ("v5_sonnet_90_142fps", "v5_fable_94_30fps"),
-    "v4": ("v4_sonnet_75_114fps", "v4_fable_72_25fps"),
+    "v6": ("v6_opus_89_142fps", "v6_fable_91_30fps"),
+    "v5": ("v5_opus_90_142fps", "v5_fable_94_30fps"),
+    "v4": ("v4_opus_75_114fps", "v4_fable_72_25fps"),
     "v3": ("v3_opus_59_45fps", "v3_fable_59_25fps"),
 }
 HAIKU_DOWNLOAD_NAMES: dict[LiveVersion, str] = {
@@ -217,7 +217,7 @@ def _append_foureyes_downloads(
     state: VersionState,
 ) -> None:
     prefix = state.id
-    sonnet_name, fable_name = VERSION_DOWNLOAD_NAMES[prefix]
+    opus_name, fable_name = VERSION_DOWNLOAD_NAMES[prefix]
     haiku_name = HAIKU_DOWNLOAD_NAMES.get(prefix)
     if state.haiku_checkpoints and haiku_name:
         h_exports = runs_dir / f"{VERSION_DIRS[prefix]}_haiku" / "exports"
@@ -237,15 +237,22 @@ def _append_foureyes_downloads(
     if state.fast_checkpoints:
         entries[f"foureyes_{prefix}_fast"] = (
             state.fast_checkpoints[0],
-            f"{sonnet_name}.pt",
-            f"{sonnet_name} (No YOLO)",
+            f"{opus_name}.pt",
+            f"{opus_name} (No YOLO)",
         )
     ts_path = runs_dir / VERSION_DIRS[prefix] / "exports" / "last_ema_512.pt"
     if ts_path.is_file():
         entries[f"foureyes_{prefix}_fast_ts"] = (
             ts_path,
-            f"{sonnet_name}_ts.pt",
-            f"{sonnet_name} TorchScript (ANE/CoreML)",
+            f"{opus_name}_ts.pt",
+            f"{opus_name} TorchScript (ANE/CoreML)",
+        )
+    bundled_fable = runs_dir / VERSION_DIRS[prefix] / "exports" / f"{fable_name}.pt"
+    if bundled_fable.is_file():
+        entries[f"foureyes_{prefix}_fable"] = (
+            bundled_fable,
+            f"{fable_name}.pt",
+            f"{fable_name} (Single Bundle, No YOLO)",
         )
     roles = ("primary", "secondary")
     parts = ("p1", "p2")
@@ -273,12 +280,12 @@ def _append_versioned_downloads(
         _append_foureyes_downloads(entries, runs_dir, state)
         return
     prefix = state.id
-    sonnet_name, _ = VERSION_DOWNLOAD_NAMES[prefix]
+    opus_name, _ = VERSION_DOWNLOAD_NAMES[prefix]
     if state.fast_checkpoints:
         entries[f"{prefix}_fast_convnext_t"] = (
             state.fast_checkpoints[0],
-            f"{sonnet_name}.pt",
-            f"{sonnet_name} (No YOLO)",
+            f"{opus_name}.pt",
+            f"{opus_name} (No YOLO)",
         )
     ts_path = runs_dir / VERSION_DIRS[prefix] / "exports" / "last_ema_512.pt"
     if ts_path.is_file():

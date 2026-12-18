@@ -257,15 +257,9 @@ def save_v3_checkpoint(
     )
 
 
-def load_v3_checkpoint(path: Path, device: str) -> PatchSegNetV3 | PatchSegNet:
-    payload = torch.load(path, map_location="cpu", weights_only=True)
-    arch = payload.get("arch", "lraspp_mnv3")
-
-    if arch not in get_args(V3SegArch):
-        return load_segnet(path, device)
-
+def _build_v3_payload(payload: dict, device: str) -> PatchSegNetV3:
     model = PatchSegNetV3(
-        arch,
+        payload.get("arch", "lraspp_mnv3"),
         pretrained_backbone=False,
         use_highpass=payload.get("use_highpass", False),
         use_forensics=payload.get("use_forensics", False),
@@ -277,8 +271,28 @@ def load_v3_checkpoint(path: Path, device: str) -> PatchSegNetV3 | PatchSegNet:
         assert isinstance(folded, PatchSegNetV3)
         model = folded
     model.load_state_dict(payload.get("state_dict", payload))
-
     return model.to(device).eval()
+
+
+def load_v3_checkpoint(path: Path, device: str) -> PatchSegNetV3 | PatchSegNet:
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    if payload.get("arch", "lraspp_mnv3") not in get_args(V3SegArch):
+        return load_segnet(path, device)
+    return _build_v3_payload(payload, device)
+
+
+def load_v3_models(paths: Sequence[Path], device: str) -> list[PatchSegNetV3 | PatchSegNet]:
+    """Load one or more checkpoints, unpacking single-file cascade bundles automatically."""
+    loaded: list[PatchSegNetV3 | PatchSegNet] = []
+    for path in paths:
+        payload = torch.load(path, map_location="cpu", weights_only=True)
+        if payload.get("bundle") == "cascade" and isinstance(payload.get("models"), list):
+            loaded.extend(_build_v3_payload(item, device) for item in payload["models"])
+        elif payload.get("arch", "lraspp_mnv3") not in get_args(V3SegArch):
+            loaded.append(load_segnet(path, device))
+        else:
+            loaded.append(_build_v3_payload(payload, device))
+    return loaded
 
 
 class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):

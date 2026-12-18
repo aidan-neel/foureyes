@@ -44,9 +44,10 @@ cd web && npx tsc --noEmit && npx biome check src && npm run build
   ```
 - **Checkpoint & Release Naming Convention (`v6+`, Claude-tier ladder)**:
   - Format: `v<N>_<tier>_<physScore>_<fps>fps` where `<physScore> = round(mean(APRICOT@5%, Recorded 22-frame Recall))` (`0–99`).
-  - Tiers: `haiku` (`Turbo-512` ~1400fps ANE-native CNN), `sonnet` (distilled `ConvNeXt-Tiny` @ 512, ~142fps), `opus` (single heavy model), `fable` (full cascade ensemble, ~30fps).
-  - Release tags: `foureyes-vN.0` (e.g. `foureyes-v5.0`, `foureyes-v6.0`).
-  - Example v6 release files: `v6_sonnet_89_142fps.pt`, `v6_sonnet_89_142fps_ts.pt`, `v6_fable_91_30fps_p1.pt`, `v6_fable_91_30fps_p2.pt`, `v6_operating_points.json`, `SHA256SUMS.txt`.
+  - Tiers: `haiku` (BN-folded ResNet18-TinyFPN @ 512, ~570fps ANE-native CNN), `opus` (distilled `ConvNeXt-Tiny` @ 512, ~142fps), `fable` (single-file bundled 2-model cascade ensemble, ~30fps).
+  - Release tags: `foureyes-vN.0` (e.g. `foureyes-v5.0`, `foureyes-v6.0`, `foureyes-haiku-v1.0`).
+  - Example v6 release files: `v6_opus_89_142fps.pt`, `v6_opus_89_142fps_ts.pt`, `v6_fable_91_30fps.pt` (single-file cascade bundle), `v6_operating_points.json`, `SHA256SUMS.txt`.
+  - Note: never write raw `(@5%)` / `(@1%)` outside backticks in GitHub release notes (GitHub parses `@1` / `@5` as user mentions!).
   - GitHub Releases (repo `aidan-neel/foureyes` is private — downloads require `gh release download` or GitHub auth; Tailnet users can also download directly from Forge `/api/defense/live/downloads/<id>`):
   ```bash
   gh release create foureyes-vN.0 --repo aidan-neel/foureyes --title "..." --notes "..." <files...>

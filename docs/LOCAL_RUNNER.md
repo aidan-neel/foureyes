@@ -35,14 +35,14 @@ uv run --script scripts/foureyes_local.py --model v6_haiku --source 0 --uncapped
 |---|---|---:|---|
 | `v6_haiku` (or `haiku`) | `v6_haiku_64_571fps` | **571 FPS** (`1.75 ms`) | Ultra-fast live / ANE / moving patches (43 MB) |
 | `v5_haiku` | `v5_haiku_66_574fps` | **574 FPS** (`1.74 ms`) | Ultra-fast static webcam |
-| `v6_sonnet` (or `sonnet`) | `v6_sonnet_89_142fps` | **142 FPS** (`7.0 ms` compiled) | Best speed + accuracy balance (motion + 20/22 recorded) |
-| `v5_sonnet` | `v5_sonnet_90_142fps` | **142 FPS** (`7.0 ms` compiled) | Best static single-model balance |
-| `v6_fable` (or `fable`) | `v6_fable_91_30fps` | **30 FPS** | Max accuracy 2-model cascade (motion) |
-| `v5_fable` | `v5_fable_94_30fps` | **30 FPS** | Max accuracy 2-model cascade (21/22 recorded) |
+| `v6_opus` (or `opus`) | `v6_opus_89_142fps` | **142 FPS** (`7.0 ms` compiled) | Best speed + accuracy balance (motion + 20/22 recorded) |
+| `v5_opus` | `v5_opus_90_142fps` | **142 FPS** (`7.0 ms` compiled) | Best static single-model balance |
+| `v6_fable` (or `fable`) | `v6_fable_91_30fps` *(1 file)* | **30 FPS** | Max accuracy single-file cascade bundle (motion) |
+| `v5_fable` | `v5_fable_94_30fps` *(1 file)* | **30 FPS** | Max accuracy single-file cascade bundle (21/22 recorded) |
 
 ## Live Window Hotkeys
 
-- `1` / `2` / `3`: Switch live between **Haiku**, **Sonnet**, and **Fable**
+- `1` / `2` / `3`: Switch live between **Haiku**, **Opus**, and **Fable**
 - `t`: Toggle `<0.4 ms` temporal patch tracker
 - `f`: Toggle mitigation fill (`gray` / `svd80`)
 - `g`: Toggle gate (`recall` @5% FPR / `strict` @1% FPR)

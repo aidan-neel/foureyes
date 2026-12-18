@@ -181,9 +181,9 @@ def test_v6_discovery_order_labels_and_foureyes_downloads(tmp_path: Path):
             "foureyes_v6_config",
         }
         assert expected <= downloads.keys()
-        assert downloads["foureyes_v6_fast"]["filename"] == "v6_sonnet_89_142fps.pt"
-        assert "v6_sonnet_89_142fps" in downloads["foureyes_v6_fast"]["label"]
-        assert downloads["foureyes_v6_fast_ts"]["filename"] == "v6_sonnet_89_142fps_ts.pt"
+        assert downloads["foureyes_v6_fast"]["filename"] == "v6_opus_89_142fps.pt"
+        assert "v6_opus_89_142fps" in downloads["foureyes_v6_fast"]["label"]
+        assert downloads["foureyes_v6_fast_ts"]["filename"] == "v6_opus_89_142fps_ts.pt"
         assert downloads["foureyes_v6_cascade_primary"]["filename"] == "v6_fable_91_30fps_p1.pt"
         config = client.get(downloads["foureyes_v6_config"]["url"])
         assert config.status_code == 200
