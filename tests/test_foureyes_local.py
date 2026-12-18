@@ -1,0 +1,171 @@
+"""CPU unit tests for the standalone local Foureyes runner and folded Haiku loading."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+import torch
+
+from yolo_patch_forge.defense.detectors.segnet_v3 import (
+    PatchSegNetV3,
+    load_v3_checkpoint,
+    save_v3_checkpoint,
+)
+from yolo_patch_forge.defense.detectors.v6_haiku import fold_bn_eval
+from yolo_patch_forge.defense.local_catalog import (
+    MODEL_SPECS,
+    resolve_checkpoints,
+    resolve_model_spec,
+)
+from yolo_patch_forge.defense.local_runner import (
+    LocalPatchDetector,
+    apply_fill,
+    dilate_mask,
+    run_frame_pipeline,
+)
+from yolo_patch_forge.defense.v6_temporal import TemporalPatchTracker
+
+
+def _make_folded_haiku_ckpt(tmp_path: Path) -> tuple[PatchSegNetV3, Path]:
+    torch.manual_seed(0)
+    model = PatchSegNetV3("resnet18_tinyfpn", pretrained_backbone=False).eval()
+    folded = fold_bn_eval(model)
+    assert isinstance(folded, PatchSegNetV3)
+    ckpt = tmp_path / "v6_haiku_64_571fps.pt"
+    save_v3_checkpoint(ckpt, folded, {"folded_bn": True, "input_size": 512})
+    return model, ckpt
+
+
+def test_load_v3_checkpoint_supports_folded_bn(tmp_path: Path) -> None:
+    unfolded, ckpt = _make_folded_haiku_ckpt(tmp_path)
+    reloaded = load_v3_checkpoint(ckpt, "cpu")
+    sample = torch.rand(1, 3, 128, 128)
+    with torch.inference_mode():
+        diff = float((unfolded(sample) - reloaded(sample)).abs().max().item())
+    assert diff < 1e-4
+
+
+def test_resolve_model_spec_aliases_and_errors() -> None:
+    assert resolve_model_spec("haiku").name == "v6_haiku"
+    assert resolve_model_spec("sonnet").name == "v6_sonnet"
+    assert resolve_model_spec("fable").name == "v6_fable"
+    for name in MODEL_SPECS:
+        assert resolve_model_spec(name).name == name
+    with pytest.raises(ValueError, match="unknown model"):
+        resolve_model_spec("nonexistent_tier")
+
+
+def test_resolve_checkpoints_local_and_cache(tmp_path: Path) -> None:
+    spec = resolve_model_spec("v6_haiku")
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    with pytest.raises(FileNotFoundError):
+        resolve_checkpoints(spec, repo_root=tmp_path, cache_dir=cache_dir, auto_download=False)
+
+    cached = cache_dir / spec.assets[0].cache_name
+    cached.write_bytes(b"cached")
+    found = resolve_checkpoints(spec, repo_root=tmp_path, cache_dir=cache_dir, auto_download=False)
+    assert found == (cached,)
+
+    local = tmp_path / spec.assets[0].local_rel
+    local.parent.mkdir(parents=True)
+    local.write_bytes(b"local")
+    found_local = resolve_checkpoints(
+        spec, repo_root=tmp_path, cache_dir=cache_dir, auto_download=False
+    )
+    assert found_local == (local,)
+
+
+def test_local_detector_pipeline_and_fills(tmp_path: Path) -> None:
+    _, ckpt = _make_folded_haiku_ckpt(tmp_path)
+    spec = resolve_model_spec("v6_haiku")
+    detector = LocalPatchDetector(spec, (ckpt,), device="cpu", cuda_graph=False)
+
+    rgb = np.full((360, 640, 3), 120, dtype=np.uint8)
+    tracker = TemporalPatchTracker()
+    display, heatmap, mitigated, pred, rect = run_frame_pipeline(
+        detector, rgb, gate="recall", fill_method="gray", dilation_px=6, tracker=tracker
+    )
+    assert display.shape == heatmap.shape == mitigated.shape
+    assert rect[2] == display.shape[1] and rect[3] == display.shape[0]
+    assert pred.model_ms > 0.0
+    assert pred.prob_canvas.shape == (640, 640)
+
+    mask = np.zeros((64, 64), dtype=bool)
+    mask[16:48, 16:48] = True
+    dilated = dilate_mask(mask, 4)
+    assert dilated.sum() > mask.sum()
+    img = np.random.default_rng(0).integers(0, 255, size=(64, 64, 3), dtype=np.uint8)
+    gray_out = apply_fill(img, mask, "gray")
+    assert np.all(gray_out[mask] == 114)
+    svd_out = apply_fill(img, mask, "svd80")
+    assert svd_out.shape == img.shape
+    assert np.array_equal(svd_out[~mask], img[~mask])
+
+
+def test_cli_headless_image_and_bench(tmp_path: Path) -> None:
+    _, ckpt = _make_folded_haiku_ckpt(tmp_path)
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    (cache_dir / "v6_haiku_64_571fps.pt").write_bytes(ckpt.read_bytes())
+
+    img_path = tmp_path / "frame.png"
+    cv2.imwrite(str(img_path), np.full((240, 320, 3), 100, dtype=np.uint8))
+    out_png = tmp_path / "preview.png"
+    script = Path(__file__).resolve().parents[1] / "scripts" / "foureyes_local.py"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--model",
+            "v6_haiku",
+            "--source",
+            str(img_path),
+            "--device",
+            "cpu",
+            "--cache-dir",
+            str(cache_dir),
+            "--no-download",
+            "--headless",
+            "--save-out",
+            str(out_png),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["model"] == "v6_haiku"
+    assert out_png.is_file()
+
+    bench = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--model",
+            "v6_haiku",
+            "--bench",
+            "--warmup",
+            "1",
+            "--iters",
+            "2",
+            "--device",
+            "cpu",
+            "--cache-dir",
+            str(cache_dir),
+            "--no-download",
+            "--json",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    rows = json.loads(bench.stdout)
+    assert len(rows) == 1 and rows[0]["model"] == "v6_haiku" and rows[0]["fps"] > 0

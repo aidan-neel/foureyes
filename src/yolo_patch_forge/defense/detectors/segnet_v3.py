@@ -32,7 +32,11 @@ from yolo_patch_forge.defense.detectors.v3_signals import (
     share_yolo_extractors,
 )
 from yolo_patch_forge.defense.detectors.v4_dinov2 import DinoV2FPN
-from yolo_patch_forge.defense.detectors.v6_haiku import ResNet18TinyFPN, Turbo512Net
+from yolo_patch_forge.defense.detectors.v6_haiku import (
+    ResNet18TinyFPN,
+    Turbo512Net,
+    fold_bn_eval,
+)
 
 V3SegArch = Literal[
     "lraspp_mnv3",
@@ -268,6 +272,10 @@ def load_v3_checkpoint(path: Path, device: str) -> PatchSegNetV3 | PatchSegNet:
         use_yolo_anomaly=payload.get("use_yolo_anomaly", False),
         use_recon_ae=payload.get("use_recon_ae", False),
     )
+    if payload.get("folded_bn"):
+        folded = fold_bn_eval(model)
+        assert isinstance(folded, PatchSegNetV3)
+        model = folded
     model.load_state_dict(payload.get("state_dict", payload))
 
     return model.to(device).eval()
