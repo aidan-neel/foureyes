@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.12"
+# requires-python = ">=3.12,<3.14"
 # dependencies = [
 #   "numpy>=2.0,<3.0",
 #   "opencv-python>=4.10,<6.0",
 #   "pydantic>=2.10,<3.0",
+#   "pydantic-settings>=2.7,<3.0",
 #   "torch>=2.6,<2.12",
 #   "torchvision>=0.21,<1.0",
 # ]
+#
+# [[tool.uv.index]]
+# name = "pytorch-cu128"
+# url = "https://download.pytorch.org/whl/cu128"
+# explicit = true
+#
+# [tool.uv.sources]
+# torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32'" }]
+# torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32'" }]
 # ///
 """Run Foureyes (Haiku 570 FPS / Sonnet 142 FPS / Fable 30 FPS) locally on MPS, CUDA, or CPU."""
 
@@ -29,14 +39,6 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
-from yolo_patch_forge.defense.detectors.segnet_v3 import (  # noqa: E402
-    PatchSegNetV3,
-    load_v3_checkpoint,
-)
-from yolo_patch_forge.defense.detectors.v6_haiku import (  # noqa: E402
-    FusedHaikuGuard,
-    fold_bn_eval,
-)
 from yolo_patch_forge.defense.local_runner import (  # noqa: E402
     DEFAULT_CACHE_DIR,
     DEFAULT_FORGE_URL,
@@ -45,6 +47,7 @@ from yolo_patch_forge.defense.local_runner import (  # noqa: E402
     LocalFill,
     LocalGate,
     LocalPatchDetector,
+    bench_coreml_haiku,
     resolve_checkpoints,
     resolve_model_spec,
     run_frame_pipeline,
@@ -176,20 +179,7 @@ def _build_detector(model_name: str, args: argparse.Namespace) -> LocalPatchDete
 
 
 def _bench_coreml_haiku(model_name: str, args: argparse.Namespace) -> dict[str, float | str]:
-    try:
-        import coremltools as ct
-    except ImportError as exc:
-        raise RuntimeError(
-            "coremltools is not installed. Run on macOS with:\n"
-            "  uv run --script --with coremltools scripts/foureyes_local.py "
-            f"--model {model_name} --bench --coreml"
-        ) from exc
-
     spec = resolve_model_spec(model_name)
-    if not spec.is_haiku:
-        raise RuntimeError(
-            "--coreml FP16 ANE fast export is supported for Haiku (v6_haiku / v5_haiku)."
-        )
     ckpts = resolve_checkpoints(
         spec,
         repo_root=REPO_ROOT,
@@ -197,45 +187,9 @@ def _bench_coreml_haiku(model_name: str, args: argparse.Namespace) -> dict[str, 
         base_url=None if args.no_forge_url else args.base_url,
         auto_download=not args.no_download,
     )
-    size = spec.input_size or 512
-    pkg_path = args.cache_dir / f"{spec.label}_fp16.mlpackage"
-    if not pkg_path.exists():
-        print(f"[foureyes] converting {spec.label} -> CoreML FP16 ANE ({pkg_path}) ...")
-        model = load_v3_checkpoint(ckpts[0], "cpu")
-        assert isinstance(model, PatchSegNetV3)
-        guard = FusedHaikuGuard(fold_bn_eval(model).eval()).eval()
-        sample = torch.rand(1, 3, size, size)
-        traced = torch.jit.trace(guard, sample)
-        mlmodel = ct.convert(
-            traced,
-            inputs=[ct.TensorType(name="images", shape=sample.shape)],
-            compute_precision=ct.precision.FLOAT16,
-            compute_units=ct.ComputeUnit.ALL,
-        )
-        mlmodel.save(str(pkg_path))
-    else:
-        mlmodel = ct.models.MLModel(str(pkg_path), compute_units=ct.ComputeUnit.ALL)
-
-    feed = {"images": np.random.rand(1, 3, size, size).astype(np.float32)}
-    for _ in range(args.warmup):
-        mlmodel.predict(feed)
-    times_ms = []
-    for _ in range(args.iters):
-        t0 = time.perf_counter()
-        mlmodel.predict(feed)
-        times_ms.append((time.perf_counter() - t0) * 1000.0)
-    arr = np.asarray(times_ms, dtype=np.float64)
-    p50 = float(np.percentile(arr, 50))
-    return {
-        "model": spec.name,
-        "label": spec.label,
-        "backend": "CoreML FP16 (ANE/ALL)",
-        "p50_ms": round(p50, 3),
-        "p95_ms": round(float(np.percentile(arr, 95)), 3),
-        "mean_ms": round(float(arr.mean()), 3),
-        "fps": round(1000.0 / max(p50, 1e-6), 1),
-        "peak_vram_mb": 0.0,
-    }
+    return bench_coreml_haiku(
+        spec, ckpts[0], cache_dir=args.cache_dir, warmup=args.warmup, iters=args.iters
+    )
 
 
 def _run_bench(args: argparse.Namespace) -> int:
