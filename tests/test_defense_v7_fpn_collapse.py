@@ -48,6 +48,22 @@ def test_collapse_fpn_eval_is_exact_and_replaces_fpn(arch: str, forensics: bool)
     assert len(collapsed.net.level_heads) == 4
 
 
+def test_swinv2_collapsed_fp16_finite_at_padded_resolution() -> None:
+    model = _model("swinv2_t_fpn", False)
+    collapsed = collapse_fpn_eval(model)
+    # 288 -> 9x9 last stage (not divisible by 8x8 SwinV2 window, matching 576/640 padding behavior).
+    x32 = torch.rand(1, 3, 288, 288)
+    with torch.no_grad():
+        assert (model(x32) - collapsed(x32)).abs().max().item() < 1e-4
+        half = collapsed.half().eval()
+        for tensor in (
+            torch.zeros(1, 3, 288, 288, dtype=torch.float16),
+            torch.full((1, 3, 288, 288), 114.0 / 255.0, dtype=torch.float16),
+            x32.half(),
+        ):
+            assert torch.isfinite(half(tensor)).all()
+
+
 def test_collapse_fpn_eval_returns_plain_copy_without_fpn() -> None:
     model = PatchSegNetV3("resnet18_tinyfpn", pretrained_backbone=False).train()
     copied = collapse_fpn_eval(model)

@@ -9,11 +9,138 @@ head per pyramid level, applied at native resolution before upsampling, plus a s
 from __future__ import annotations
 
 import copy
+import math
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor, nn
+from torchvision.models.swin_transformer import ShiftedWindowAttentionV2
 
 from yolo_patch_forge.defense.detectors.segnet_v3 import _FPN, _resize
+
+# Smallest normal FP16 is 2^-14 (~6.1e-5); subnormals flush to 0 on FTZ/ANE hardware.
+SWINV2_FP16_NORM_EPS = 1e-4
+
+
+def _fp16_safe_shifted_window_attention_v2(
+    x: Tensor,
+    qkv_weight: Tensor,
+    proj_weight: Tensor,
+    relative_position_bias: Tensor,
+    window_size: list[int],
+    num_heads: int,
+    shift_size: list[int],
+    *,
+    qkv_bias: Tensor | None,
+    proj_bias: Tensor | None,
+    logit_scale: Tensor,
+    eps: float = SWINV2_FP16_NORM_EPS,
+) -> Tensor:
+    """Eval-mode SwinV2 shifted window cosine attention with FP16/ANE-safe normalization eps."""
+    b, h, w, c = x.shape
+    pad_r = (window_size[1] - w % window_size[1]) % window_size[1]
+    pad_b = (window_size[0] - h % window_size[0]) % window_size[0]
+    padded = F.pad(x, (0, 0, 0, pad_r, 0, pad_b))
+    _, pad_h, pad_w, _ = padded.shape
+
+    sh = [
+        0 if window_size[0] >= pad_h else shift_size[0],
+        0 if window_size[1] >= pad_w else shift_size[1],
+    ]
+    if sh[0] > 0 or sh[1] > 0:
+        padded = torch.roll(padded, shifts=(-sh[0], -sh[1]), dims=(1, 2))
+
+    num_windows = (pad_h // window_size[0]) * (pad_w // window_size[1])
+    win = padded.view(
+        b, pad_h // window_size[0], window_size[0], pad_w // window_size[1], window_size[1], c
+    )
+    win = win.permute(0, 1, 3, 2, 4, 5).reshape(b * num_windows, window_size[0] * window_size[1], c)
+
+    if qkv_bias is not None:
+        qkv_bias = qkv_bias.clone()
+        length = qkv_bias.numel() // 3
+        qkv_bias[length : 2 * length].zero_()
+    qkv = F.linear(win, qkv_weight, qkv_bias)
+    qkv = qkv.reshape(win.size(0), win.size(1), 3, num_heads, c // num_heads).permute(2, 0, 3, 1, 4)
+    q, k, v = qkv[0], qkv[1], qkv[2]
+
+    attn = F.normalize(q, dim=-1, eps=eps) @ F.normalize(k, dim=-1, eps=eps).transpose(-2, -1)
+    attn = attn * torch.clamp(logit_scale, max=math.log(100.0)).exp()
+    attn = attn + relative_position_bias
+
+    if sh[0] > 0 or sh[1] > 0:
+        attn_mask = win.new_zeros((pad_h, pad_w))
+        h_slices = ((0, -window_size[0]), (-window_size[0], -sh[0]), (-sh[0], None))
+        w_slices = ((0, -window_size[1]), (-window_size[1], -sh[1]), (-sh[1], None))
+        count = 0
+        for hs in h_slices:
+            for ws in w_slices:
+                attn_mask[hs[0] : hs[1], ws[0] : ws[1]] = count
+                count += 1
+        attn_mask = attn_mask.view(
+            pad_h // window_size[0], window_size[0], pad_w // window_size[1], window_size[1]
+        )
+        attn_mask = attn_mask.permute(0, 2, 1, 3).reshape(
+            num_windows, window_size[0] * window_size[1]
+        )
+        attn_mask = attn_mask.unsqueeze(1) - attn_mask.unsqueeze(2)
+        attn_mask = attn_mask.masked_fill(attn_mask != 0, -100.0).masked_fill(attn_mask == 0, 0.0)
+        attn = attn.view(
+            win.size(0) // num_windows, num_windows, num_heads, win.size(1), win.size(1)
+        )
+        attn = (attn + attn_mask.unsqueeze(1).unsqueeze(0)).view(
+            -1, num_heads, win.size(1), win.size(1)
+        )
+
+    attn = F.softmax(attn, dim=-1)
+    out = attn.matmul(v).transpose(1, 2).reshape(win.size(0), win.size(1), c)
+    out = F.linear(out, proj_weight, proj_bias)
+    out = out.view(
+        b, pad_h // window_size[0], pad_w // window_size[1], window_size[0], window_size[1], c
+    )
+    out = out.permute(0, 1, 3, 2, 4, 5).reshape(b, pad_h, pad_w, c)
+    if sh[0] > 0 or sh[1] > 0:
+        out = torch.roll(out, shifts=(sh[0], sh[1]), dims=(1, 2))
+    return out[:, :h, :w, :].contiguous()
+
+
+class FP16SafeShiftedWindowAttentionV2(nn.Module):
+    """Eval replacement for `ShiftedWindowAttentionV2` with FP16/ANE-safe normalize eps."""
+
+    def __init__(self, src: ShiftedWindowAttentionV2, eps: float = SWINV2_FP16_NORM_EPS) -> None:
+        super().__init__()
+        self.src = src
+        self.eps = float(eps)
+
+    def forward(self, x: Tensor) -> Tensor:
+        s = self.src
+        return _fp16_safe_shifted_window_attention_v2(
+            x,
+            s.qkv.weight,
+            s.proj.weight,
+            s.get_relative_position_bias(),
+            s.window_size,
+            s.num_heads,
+            s.shift_size,
+            qkv_bias=s.qkv.bias,
+            proj_bias=s.proj.bias,
+            logit_scale=s.logit_scale,
+            eps=self.eps,
+        )
+
+
+def patch_swinv2_fp16_normalize(model: nn.Module, eps: float = SWINV2_FP16_NORM_EPS) -> nn.Module:
+    """Wrap `ShiftedWindowAttentionV2` in-place so padded non-512 inputs stay finite in FP16."""
+    targets = [
+        (name, m) for name, m in model.named_modules() if isinstance(m, ShiftedWindowAttentionV2)
+    ]
+    for name, attn in targets:
+        parent_name, _, attr = name.rpartition(".")
+        if parent_name.endswith(".src"):
+            continue
+        parent = model.get_submodule(parent_name) if parent_name else model
+        setattr(parent, attr, FP16SafeShiftedWindowAttentionV2(attn, eps=eps))
+    return model
 
 
 class CollapsedFPN(nn.Module):
@@ -103,13 +230,13 @@ class CollapsedFPN(nn.Module):
 
 
 def collapse_fpn_eval(model: nn.Module) -> nn.Module:
-    """Return an eval copy with every `_FPN` replaced by its exact `CollapsedFPN` equivalent.
+    """Return an eval copy with every `_FPN` collapsed and SwinV2 normalize patched for FP16/ANE.
 
     Models without an `_FPN` decoder (e.g. `ResNet18TinyFPN`) come back as a plain eval copy.
     """
     clone = copy.deepcopy(model).eval()
     if isinstance(clone, _FPN):
-        return CollapsedFPN.from_fpn(clone).eval()
+        return patch_swinv2_fp16_normalize(CollapsedFPN.from_fpn(clone).eval())
 
     targets = [(name, m) for name, m in clone.named_modules() if isinstance(m, _FPN)]
     for name, fpn in targets:
@@ -117,4 +244,4 @@ def collapse_fpn_eval(model: nn.Module) -> nn.Module:
         parent = clone.get_submodule(parent_name) if parent_name else clone
         setattr(parent, attr, CollapsedFPN.from_fpn(fpn).eval())
 
-    return clone
+    return patch_swinv2_fp16_normalize(clone)
