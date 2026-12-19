@@ -147,24 +147,23 @@ MODEL_SPECS: dict[str, LocalModelSpec] = {
     "v8_fable": LocalModelSpec(
         name="v8_fable",
         tier="fable",
-        label="v8_fable",
+        label="v8_fable_91_25fps",
         assets=(
             CheckpointAsset(
-                local_rel="runs/defense_v8/exports/v8_fable.pt",
-                cache_name="v8_fable.pt",
+                local_rel="runs/defense_v8/exports/v8_fable_91_25fps.pt",
+                cache_name="v8_fable_91_25fps.pt",
                 forge_id="foureyes_v8_fable",
                 release_tag="foureyes-v8.0",
-                release_asset="v8_fable.pt",
+                release_asset="v8_fable_91_25fps.pt",
             ),
         ),
-        # Placeholder shape and thresholds until v8 is frozen; replace with the frozen values.
-        thr_at_1=7.5,
-        thr_at_5=2.5,
+        thr_at_1=6.759398,
+        thr_at_5=1.749117,
         pixel_threshold=0.30,
         flagged_pixel_threshold=0.15,
-        input_size=512,
+        input_size=576,
         scales=(1.0,),
-        fusion_mode="prob",
+        fusion_mode="soft_or",
         scale_fusion="mean",
         cascade_gray_zone=(None, 4.0),
         use_roi=False,
@@ -252,7 +251,7 @@ MODEL_ALIASES: dict[str, str] = {
     "sonnet": "v6_opus",
     "v6_sonnet": "v6_opus",
     "v5_sonnet": "v5_opus",
-    "fable": "v6_fable",
+    "fable": "v8_fable",
 }
 
 

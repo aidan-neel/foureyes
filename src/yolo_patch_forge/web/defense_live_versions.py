@@ -31,7 +31,7 @@ VERSION_LABELS: dict[LiveVersion, str] = {
     "v3": "v3 (Legacy)",
 }
 VERSION_DOWNLOAD_NAMES: dict[LiveVersion, tuple[str, str]] = {
-    "v8": ("v8_opus", "v8_fable"),
+    "v8": ("v8_opus", "v8_fable_91_25fps"),
     "v7": ("v7_opus", "v7_fable"),
     "v6": ("v6_opus_89_142fps", "v6_fable_91_30fps"),
     "v5": ("v5_opus_90_142fps", "v5_fable_94_30fps"),

@@ -57,7 +57,7 @@ def test_resolve_model_spec_aliases_and_errors() -> None:
     assert resolve_model_spec("haiku").name == "v6_haiku"
     assert resolve_model_spec("opus").name == "v6_opus"
     assert resolve_model_spec("sonnet").name == "v6_opus"
-    assert resolve_model_spec("fable").name == "v6_fable"
+    assert resolve_model_spec("fable").name == "v8_fable"
     for name in MODEL_SPECS:
         assert resolve_model_spec(name).name == name
     with pytest.raises(ValueError, match="unknown model"):
