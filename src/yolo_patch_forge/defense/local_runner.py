@@ -181,7 +181,7 @@ class LocalPatchDetector:
                 max_rois=2,
                 crop_size=160,
                 roi_input_size=320,
-                blend_alpha=0.65,
+                blend_alpha=spec.roi_alpha,
                 window_kind="flat_top",
                 skip_yolo_on_roi=True,
                 skip_above_logit=4.0,
@@ -203,6 +203,7 @@ class LocalPatchDetector:
             input_size=spec.input_size,
             mps_fp16=not fp32,
             compile_models=compile_models and self.device.type == "cuda",
+            collapse_fpn=spec.collapse_fpn,
         )
         self._engine = V3DetectorEngine(cfg, str(self.device), models=loaded_models)
         if self.device.type == "cuda":

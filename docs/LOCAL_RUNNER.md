@@ -37,8 +37,20 @@ uv run --script scripts/foureyes_local.py --model v6_haiku --source 0 --uncapped
 | `v5_haiku` | `v5_haiku_66_574fps` | **574 FPS** (`1.74 ms`) | Ultra-fast static webcam |
 | `v6_opus` (or `opus`) | `v6_opus_89_142fps` | **142 FPS** (`7.0 ms` compiled) | Best speed + accuracy balance (motion + 20/22 recorded) |
 | `v5_opus` | `v5_opus_90_142fps` | **142 FPS** (`7.0 ms` compiled) | Best static single-model balance |
-| `v6_fable` (or `fable`) | `v6_fable_91_30fps` *(1 file)* | **30 FPS** | Max accuracy single-file cascade bundle (motion) |
-| `v5_fable` | `v5_fable_94_30fps` *(1 file)* | **30 FPS** | Max accuracy single-file cascade bundle (21/22 recorded) |
+| `v8_fable` (or `fable`) | `v8_fable_91_25fps` *(1 file, ANE FP16)* | **25–50 FPS** (`40.3 ms` p95 / `20 ms` hits) | Fastest Fable (`2.72×` faster p95 than v6, pure RGB, CoreML ANE FP16-safe) |
+| `v6_fable` | `v6_fable_91_30fps` *(1 file)* | **9–30 FPS** (`109.8 ms` p95) | Legacy 2-scale Fable cascade bundle (motion) |
+| `v5_fable` | `v5_fable_94_30fps` *(1 file)* | **9–30 FPS** (`109.8 ms` p95) | Legacy 2-scale Fable cascade bundle (`21/22` recorded) |
+
+## Updating Your Checkout Easily
+
+Run [`update.sh`](../update.sh) from inside the repo or pass any folder path:
+
+```bash
+./update.sh                  # auto-finds foureyes, pulls latest main, syncs uv
+./update.sh /path/to/foureyes
+./update.sh status           # branch, commits, model cache, service status
+./update.sh models           # list available Foureyes models
+```
 
 ## Live Window Hotkeys
 

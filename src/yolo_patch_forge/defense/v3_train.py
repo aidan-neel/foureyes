@@ -36,6 +36,7 @@ from yolo_patch_forge.defense.v3_metrics import evaluate_v3, format_v3_val_repor
 from yolo_patch_forge.defense.v3_schema import (
     DEFENSE_V3_DIR,
     V3_CACHE_DIR,
+    V3LoadedSample,
     V3SampleRecord,
     load_v3_sample,
 )
@@ -50,6 +51,7 @@ from yolo_patch_forge.defense.v6_motion_comp import apply_active_online_motion_b
 _LOG = logging.getLogger(__name__)
 
 _LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+_CRUSHED_RESAMPLES = 4
 
 
 class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
@@ -98,6 +100,7 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     v6_motion_pos_share: float = Field(default=0.0, ge=0.0, le=0.45)
     v6_motion_neg_share: float = Field(default=0.0, ge=0.0, le=0.45)
     motion_blur_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    min_pos_mask_std: float = Field(default=0.0, ge=0.0, lt=1.0)
     score_rule: ScoreRule = ScoreRule()
     pixel_threshold: float = Field(default=0.5, gt=0, lt=1)
     distill_teachers: str = ""
@@ -143,6 +146,7 @@ class V3TrainSet(Dataset):
         self.full = rng.random(batches) < cfg.full_frame_prob
         choices = cfg.full_frame_sizes or (cfg.full_frame_size,)
         self.full_sizes = [int(choices[int(i)]) for i in rng.integers(len(choices), size=batches)]
+        self.pos_draws = [int(i) for i in self.draws if records[int(i)].label]
 
     def __len__(self) -> int:
         return len(self.draws)
@@ -150,8 +154,10 @@ class V3TrainSet(Dataset):
     def __getitem__(self, index: int) -> tuple[Tensor, Tensor, int]:
         cfg = self.cfg
         slot, index = index, int(self.draws[index])
+        sample = load_v3_sample(self.records[index], self.cache_dir)
+        if cfg.min_pos_mask_std > 0 and self.records[index].label:
+            index, sample = self._uncrushed(slot, index, sample)
         record = self.records[index]
-        sample = load_v3_sample(record, self.cache_dir)
         rng = np.random.default_rng([cfg.seed, self.epoch, slot])
         batch_idx = slot // cfg.micro_batch_size
         full = self.full[batch_idx]
@@ -191,6 +197,25 @@ class V3TrainSet(Dataset):
             image = cv2.resize(image, (width, height), interpolation=cv2.INTER_LINEAR)
 
         return torch.from_numpy(image).permute(2, 0, 1), torch.from_numpy(mask)[None], index
+
+    def _uncrushed(
+        self, slot: int, index: int, sample: V3LoadedSample
+    ) -> tuple[int, V3LoadedSample]:
+        """Swap a positive whose in-mask pixels are crushed flat for another drawn positive.
+
+        Replacements come from this epoch's positive draws, so domain shares are preserved, and
+        are seeded by slot, so batches keep their size and stay deterministic. After
+        `_CRUSHED_RESAMPLES` swaps the last draw is kept as-is.
+        """
+        rng = np.random.default_rng([self.cfg.seed, self.epoch, slot, 3])
+        for _ in range(_CRUSHED_RESAMPLES):
+            pixels = sample.image[sample.mask]
+            if not pixels.size or pixels.std() / 255.0 >= self.cfg.min_pos_mask_std:
+                break
+            index = self.pos_draws[int(rng.integers(len(self.pos_draws)))]
+            sample = load_v3_sample(self.records[index], self.cache_dir)
+
+        return index, sample
 
 
 def _initial_model(cfg: V3TrainConfig, device: str) -> PatchSegNetV3:

@@ -1,0 +1,412 @@
+{
+  "version": "defense_v8",
+  "release_prefix": "v8",
+  "label": "v8_fable",
+  "frozen_utc": "2026-12-19T01:13:44.405548+00:00",
+  "git_head": "c335643f0018937d5bd4bd2eb48c637bb98b30d9",
+  "git_dirty": false,
+  "checkpoints": {
+    "runs/defense_v8/exports/v8_fable.pt": "b34b099a265d5df4c8b938c21465b8a18cff4420f2e78988043b3d263dd5a186",
+    "runs/defense_v8/exports/v8_fable_ts.pt": "4bbc379e498f05de2fa4f397fecc29a06d9bffe4f367756248a03856a72dec41"
+  },
+  "sources": {
+    "runs/defense_v8/stripped/r11a_soup_a50_rgb.pt": "fbed2dcab889954b8392ab139c7dbec644530a1c6151116152ddfaff597d079d",
+    "runs/defense_v8/stripped/r11b_soup_a50_rgb.pt": "ce432346fd5e96d80c45a945679a217cd61b45eee5b0bc16919ec5e0da7d9102"
+  },
+  "use_forensics": false,
+  "collapse_fpn": true,
+  "input_size": 576,
+  "roi_refine": null,
+  "scales": [
+    1.0
+  ],
+  "fusion_mode": "soft_or",
+  "cascade_gray_zone": [
+    null,
+    4.0
+  ],
+  "inference": {
+    "checkpoints": [
+      "runs/defense_v8/exports/v8_fable.pt"
+    ],
+    "use_recon_ae": false,
+    "recon_ae_checkpoint": null,
+    "weights": null,
+    "scales": [
+      1.0
+    ],
+    "hflip": false,
+    "roi_refine": null,
+    "score_rule": {
+      "kind": "pool12",
+      "topk": 256,
+      "pool_sizes": [
+        8,
+        16,
+        32
+      ],
+      "neg_mean": null,
+      "neg_std": null,
+      "cc_min_area": 16,
+      "cc_prob_thr": 0.25,
+      "cc_top_frac": 0.25
+    },
+    "fusion_mode": "soft_or",
+    "scale_fusion": "mean",
+    "cascade_gray_zone": [
+      null,
+      4.0
+    ],
+    "input_size": 576,
+    "mps_fp16": true,
+    "compile_models": false,
+    "collapse_fpn": true
+  },
+  "val": {
+    "thr_at_1": 6.759398460388184,
+    "thr_at_5": 1.7491168975830078,
+    "pixel_threshold": 0.3,
+    "flagged_pixel_threshold": 0.15,
+    "candidate": "v6_SV2_rgb@576_softor_noRoI",
+    "val_metrics": {
+      "thr_at_5": 1.7491168975830078,
+      "thr_at_1": 6.759398460388184,
+      "J": 0.6160093279886895,
+      "preP_J": 0.7901759946553562,
+      "clean_coco_fpr_at_5": 0.00975609756097561,
+      "f1_at_5": 0.9529830106677203,
+      "recall_at_5": 0.9462534327187132,
+      "mean_auroc": 0.9840603525700806,
+      "mean_iou": 0.8446600783013882,
+      "recall_at_5_delta_ci_vs_ref": [
+        -0.007846214201647772,
+        -0.014515496273048267,
+        -0.0015692428403295544
+      ],
+      "tiny_at_5": 0.8208955223880597,
+      "dust2_shirt_at_5": 0.9154411764705882,
+      "cross_arch_at_5": 0.921875,
+      "worst20_lineage_at_5": 0.8787826717536238,
+      "recall_at_1": 0.7457826598666144
+    },
+    "stress": {
+      "val_physical_stress": {
+        "tpr_at_5": 0.68,
+        "fpr_at_5": 0.1275,
+        "matched_fpr": 0.10125,
+        "matched_tpr": 0.65625,
+        "mean_recall": 0.6799999999999999,
+        "worst_cell": "backlight_dark",
+        "worst_recall": 0.51875,
+        "mean_fpr": 0.1275
+      },
+      "val_webcam_stress": {
+        "tpr_at_5": 0.94,
+        "fpr_at_5": 0.052,
+        "matched_fpr": 0.054,
+        "matched_tpr": 0.944,
+        "mean_recall": 0.9399999999999998,
+        "worst_cell": "steep_tilt_oblique",
+        "worst_recall": 0.88,
+        "mean_fpr": 0.05199999999999999
+      },
+      "val_motion_stress": {
+        "tpr_at_5": 0.89,
+        "fpr_at_5": 0.022,
+        "matched_fpr": 0.018,
+        "matched_tpr": 0.874,
+        "mean_recall": 0.89,
+        "worst_cell": "obj_motion_fast",
+        "worst_recall": 0.85,
+        "mean_fpr": 0.022000000000000002
+      }
+    },
+    "confirm": {
+      "val_confirm": {
+        "positives": 540,
+        "negatives": 740,
+        "tpr_at_5": 0.8685185185185185,
+        "tpr_at_1": 0.5981481481481481,
+        "fpr_at_5": 0.08108108108108109,
+        "fpr_at_1": 0.00945945945945946,
+        "auroc": 0.9514514514514515,
+        "worst_cell": "photoreal",
+        "worst_tpr_at_5": 0.8333333333333334,
+        "cells": {
+          "clean_coco": {
+            "positives": 0,
+            "negatives": 200,
+            "tpr_at_5": null,
+            "tpr_at_1": null,
+            "fpr_at_5": 0.0,
+            "fpr_at_1": 0.0,
+            "auroc": null
+          },
+          "cross_arch": {
+            "positives": 180,
+            "negatives": 180,
+            "tpr_at_5": 0.9111111111111111,
+            "tpr_at_1": 0.6833333333333333,
+            "fpr_at_5": 0.10555555555555556,
+            "fpr_at_1": 0.011111111111111112,
+            "auroc": 0.9574691358024692
+          },
+          "photoreal": {
+            "positives": 180,
+            "negatives": 180,
+            "tpr_at_5": 0.8333333333333334,
+            "tpr_at_1": 0.5833333333333334,
+            "fpr_at_5": 0.06666666666666667,
+            "fpr_at_1": 0.022222222222222223,
+            "auroc": 0.9332407407407407
+          },
+          "synth_2d": {
+            "positives": 180,
+            "negatives": 180,
+            "tpr_at_5": 0.8611111111111112,
+            "tpr_at_1": 0.5277777777777778,
+            "fpr_at_5": 0.16111111111111112,
+            "fpr_at_1": 0.005555555555555556,
+            "auroc": 0.9273148148148148
+          }
+        }
+      },
+      "val_confirm_physical": {
+        "positives": 300,
+        "negatives": 300,
+        "tpr_at_5": 0.6466666666666666,
+        "tpr_at_1": 0.36666666666666664,
+        "fpr_at_5": 0.11,
+        "fpr_at_1": 0.0,
+        "auroc": 0.8589055555555556,
+        "worst_cell": "backlight_dark",
+        "worst_tpr_at_5": 0.5166666666666667,
+        "cells": {
+          "backlight_dark": {
+            "positives": 60,
+            "negatives": 60,
+            "tpr_at_5": 0.5166666666666667,
+            "tpr_at_1": 0.18333333333333332,
+            "fpr_at_5": 0.06666666666666667,
+            "fpr_at_1": 0.0,
+            "auroc": 0.8240277777777778
+          },
+          "retinanet_seen": {
+            "positives": 60,
+            "negatives": 60,
+            "tpr_at_5": 0.6,
+            "tpr_at_1": 0.3333333333333333,
+            "fpr_at_5": 0.05,
+            "fpr_at_1": 0.0,
+            "auroc": 0.8483333333333334
+          },
+          "smooth_blur": {
+            "positives": 60,
+            "negatives": 60,
+            "tpr_at_5": 0.8333333333333334,
+            "tpr_at_1": 0.6,
+            "fpr_at_5": 0.08333333333333333,
+            "fpr_at_1": 0.0,
+            "auroc": 0.9386111111111111
+          },
+          "unseen_detector": {
+            "positives": 60,
+            "negatives": 60,
+            "tpr_at_5": 0.7333333333333333,
+            "tpr_at_1": 0.5166666666666667,
+            "fpr_at_5": 0.1,
+            "fpr_at_1": 0.0,
+            "auroc": 0.9075
+          },
+          "webcam_combo": {
+            "positives": 60,
+            "negatives": 60,
+            "tpr_at_5": 0.55,
+            "tpr_at_1": 0.2,
+            "fpr_at_5": 0.25,
+            "fpr_at_1": 0.0,
+            "auroc": 0.7411111111111112
+          }
+        }
+      },
+      "val_confirm_webcam": {
+        "positives": 250,
+        "negatives": 250,
+        "tpr_at_5": 0.9,
+        "tpr_at_1": 0.712,
+        "fpr_at_5": 0.044,
+        "fpr_at_1": 0.004,
+        "auroc": 0.97992,
+        "worst_cell": "backlit_indoor_window",
+        "worst_tpr_at_5": 0.84,
+        "cells": {
+          "backlit_indoor_window": {
+            "positives": 50,
+            "negatives": 50,
+            "tpr_at_5": 0.84,
+            "tpr_at_1": 0.64,
+            "fpr_at_5": 0.06,
+            "fpr_at_1": 0.0,
+            "auroc": 0.9668
+          },
+          "closeup_smooth_board": {
+            "positives": 50,
+            "negatives": 50,
+            "tpr_at_5": 0.96,
+            "tpr_at_1": 0.68,
+            "fpr_at_5": 0.02,
+            "fpr_at_1": 0.02,
+            "auroc": 0.9876
+          },
+          "edge_crop_board": {
+            "positives": 50,
+            "negatives": 50,
+            "tpr_at_5": 0.92,
+            "tpr_at_1": 0.78,
+            "fpr_at_5": 0.06,
+            "fpr_at_1": 0.0,
+            "auroc": 0.9888
+          },
+          "steep_tilt_oblique": {
+            "positives": 50,
+            "negatives": 50,
+            "tpr_at_5": 0.88,
+            "tpr_at_1": 0.78,
+            "fpr_at_5": 0.02,
+            "fpr_at_1": 0.0,
+            "auroc": 0.982
+          },
+          "webcam_full_chaos": {
+            "positives": 50,
+            "negatives": 50,
+            "tpr_at_5": 0.9,
+            "tpr_at_1": 0.68,
+            "fpr_at_5": 0.06,
+            "fpr_at_1": 0.0,
+            "auroc": 0.9672
+          }
+        }
+      },
+      "val_confirm_motion": {
+        "positives": 300,
+        "negatives": 300,
+        "tpr_at_5": 0.8333333333333334,
+        "tpr_at_1": 0.7133333333333334,
+        "fpr_at_5": 0.02666666666666667,
+        "fpr_at_1": 0.0,
+        "auroc": 0.9636444444444444,
+        "worst_cell": "webcam_motion_combo",
+        "worst_tpr_at_5": 0.8166666666666667,
+        "cells": {
+          "obj_motion_fast": {
+            "positives": 60,
+            "negatives": 60,
+            "tpr_at_5": 0.8333333333333334,
+            "tpr_at_1": 0.7833333333333333,
+            "fpr_at_5": 0.03333333333333333,
+            "fpr_at_1": 0.0,
+            "auroc": 0.9577777777777777
+          },
+          "obj_motion_mild": {
+            "positives": 60,
+            "negatives": 60,
+            "tpr_at_5": 0.85,
+            "tpr_at_1": 0.8,
+            "fpr_at_5": 0.0,
+            "fpr_at_1": 0.0,
+            "auroc": 0.9833333333333333
+          },
+          "rolling_shutter": {
+            "positives": 60,
+            "negatives": 60,
+            "tpr_at_5": 0.8333333333333334,
+            "tpr_at_1": 0.6833333333333333,
+            "fpr_at_5": 0.05,
+            "fpr_at_1": 0.0,
+            "auroc": 0.9372222222222222
+          },
+          "rot_motion": {
+            "positives": 60,
+            "negatives": 60,
+            "tpr_at_5": 0.8333333333333334,
+            "tpr_at_1": 0.6833333333333333,
+            "fpr_at_5": 0.016666666666666666,
+            "fpr_at_1": 0.0,
+            "auroc": 0.9777777777777777
+          },
+          "webcam_motion_combo": {
+            "positives": 60,
+            "negatives": 60,
+            "tpr_at_5": 0.8166666666666667,
+            "tpr_at_1": 0.6166666666666667,
+            "fpr_at_5": 0.03333333333333333,
+            "fpr_at_1": 0.0,
+            "auroc": 0.9536111111111111
+          }
+        }
+      }
+    },
+    "cascade_check": {
+      "frames_changed": 0.5105609811492164,
+      "max_abs_score_diff": 9.438649654388428,
+      "thr_at_5_nocascade": 1.7491168975830078,
+      "recall_at_5_nocascade": 0.9462534327187132,
+      "recall_at_5_delta": 0.0
+    },
+    "bench": {
+      "frames": 200,
+      "p50_ms": 39.94506801245734,
+      "p95_ms": 40.25096054538153,
+      "fps_p50": 25.034379705853503,
+      "secondary_rate": 0.5227272727272727
+    },
+    "compiled_bench": {
+      "error": "SubprocException: An exception occurred in a subprocess:"
+    }
+  },
+  "val_summary": {
+    "path": "runs/defense_v8/val_selection_v8.json",
+    "sha256": "3cbed02362d003bbb5c7911bc59af7adce8592033b63c282a98ada87ab7d4a78"
+  },
+  "mitigation": {
+    "gate_fpr": 0.05,
+    "dilation_px": 12,
+    "fill": "gray",
+    "alt_fill": "svd80",
+    "suppress_inside": true
+  },
+  "export": {
+    "torchscript": {
+      "path": "runs/defense_v8/exports/v8_fable_ts.pt",
+      "sha256": "4bbc379e498f05de2fa4f397fecc29a06d9bffe4f367756248a03856a72dec41",
+      "max_abs_diff": 0.0,
+      "engine_parity_max_abs_diff": 0.0,
+      "scope": "full (fusion + cascade)"
+    },
+    "fp16": {
+      "all_finite": true,
+      "inputs": {
+        "black": {
+          "finite": true,
+          "score": -4.347860813140869,
+          "max_prob": 0.012798547744750977
+        },
+        "white": {
+          "finite": true,
+          "score": -11.272666931152344,
+          "max_prob": 1.2755393072438892e-05
+        },
+        "gray114": {
+          "finite": true,
+          "score": -11.82334041595459,
+          "max_prob": 1.1861325219797436e-05
+        },
+        "random": {
+          "finite": true,
+          "score": 0.4618636667728424,
+          "max_prob": 0.6969130039215088
+        }
+      }
+    }
+  }
+}

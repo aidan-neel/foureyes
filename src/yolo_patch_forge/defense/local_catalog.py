@@ -41,6 +41,8 @@ class LocalModelSpec:
     cascade_gray_zone: tuple[float | None, float | None] | None
     use_roi: bool
     is_haiku: bool = False
+    collapse_fpn: bool = False
+    roi_alpha: float = 0.65
 
 
 MODEL_SPECS: dict[str, LocalModelSpec] = {
@@ -142,6 +144,57 @@ MODEL_SPECS: dict[str, LocalModelSpec] = {
         cascade_gray_zone=None,
         use_roi=True,
     ),
+    "v8_fable": LocalModelSpec(
+        name="v8_fable",
+        tier="fable",
+        label="v8_fable_91_25fps",
+        assets=(
+            CheckpointAsset(
+                local_rel="runs/defense_v8/exports/v8_fable_91_25fps.pt",
+                cache_name="v8_fable_91_25fps.pt",
+                forge_id="foureyes_v8_fable",
+                release_tag="foureyes-v8.0",
+                release_asset="v8_fable_91_25fps.pt",
+            ),
+        ),
+        thr_at_1=6.759398,
+        thr_at_5=1.749117,
+        pixel_threshold=0.30,
+        flagged_pixel_threshold=0.15,
+        input_size=576,
+        scales=(1.0,),
+        fusion_mode="soft_or",
+        scale_fusion="mean",
+        cascade_gray_zone=(None, 4.0),
+        use_roi=False,
+        collapse_fpn=True,
+    ),
+    "v7_fable": LocalModelSpec(
+        name="v7_fable",
+        tier="fable",
+        label="v7_fable",
+        assets=(
+            CheckpointAsset(
+                local_rel="runs/defense_v7/exports/v7_fable.pt",
+                cache_name="v7_fable.pt",
+                forge_id="foureyes_v7_fable",
+                release_tag="foureyes-v7.0",
+                release_asset="v7_fable.pt",
+            ),
+        ),
+        # Placeholder thresholds until v7 is frozen; replace with the frozen `val` values.
+        thr_at_1=7.5,
+        thr_at_5=2.5,
+        pixel_threshold=0.30,
+        flagged_pixel_threshold=0.15,
+        input_size=512,
+        scales=(1.0,),
+        fusion_mode="logit",
+        scale_fusion="mean",
+        cascade_gray_zone=None,
+        use_roi=False,
+        collapse_fpn=True,
+    ),
     "v6_fable": LocalModelSpec(
         name="v6_fable",
         tier="fable",
@@ -198,7 +251,7 @@ MODEL_ALIASES: dict[str, str] = {
     "sonnet": "v6_opus",
     "v6_sonnet": "v6_opus",
     "v5_sonnet": "v5_opus",
-    "fable": "v6_fable",
+    "fable": "v8_fable",
 }
 
 
