@@ -75,6 +75,18 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument(
         "--extra-train-index", type=str, help="JSONL index path or comma-separated paths"
     )
+    train.add_argument("--v9-train-pos-share", type=float, help="dedicated v9_train:1 share")
+    train.add_argument("--v9-train-neg-share", type=float, help="dedicated v9_train:0 share")
+    train.add_argument(
+        "--save-epoch-emas",
+        action=argparse.BooleanOptionalAction,
+        help="also save epoch_NN_ema.pt after every epoch",
+    )
+    train.add_argument(
+        "--strict-init-keys",
+        action=argparse.BooleanOptionalAction,
+        help="fail unless --init-from covers every key with matching shapes",
+    )
 
     for field in V3TrainConfig.model_fields:
         if field not in {
@@ -93,6 +105,10 @@ def _parser() -> argparse.ArgumentParser:
             "distill_temp",
             "pretrained_backbone",
             "extra_train_index",
+            "v9_train_pos_share",
+            "v9_train_neg_share",
+            "save_epoch_emas",
+            "strict_init_keys",
         }:
             train.add_argument("--" + field.replace("_", "-"))
 

@@ -46,6 +46,32 @@ class LocalModelSpec:
 
 
 MODEL_SPECS: dict[str, LocalModelSpec] = {
+    "v9_fable": LocalModelSpec(
+        name="v9_fable",
+        tier="fable",
+        label="v9_fable",
+        assets=(
+            CheckpointAsset(
+                local_rel="runs/defense_v9/exports/v9_fable.pt",
+                cache_name="v9_fable.pt",
+                forge_id="foureyes_v9_fable",
+                release_tag="foureyes-v9.0",
+                release_asset="v9_fable.pt",
+            ),
+        ),
+        # Placeholder (frozen v8) thresholds until v9 is frozen; replace with its `val` values.
+        thr_at_1=6.759398,
+        thr_at_5=1.749117,
+        pixel_threshold=0.30,
+        flagged_pixel_threshold=0.15,
+        input_size=576,
+        scales=(1.0,),
+        fusion_mode="soft_or",
+        scale_fusion="mean",
+        cascade_gray_zone=(None, 4.0),
+        use_roi=False,
+        collapse_fpn=True,
+    ),
     "v6_haiku": LocalModelSpec(
         name="v6_haiku",
         tier="haiku",

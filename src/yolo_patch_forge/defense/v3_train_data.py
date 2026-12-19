@@ -1,4 +1,4 @@
-"""Sampling, replay and extra-index loading helpers for defense v3/v4 training."""
+"""Sampling, replay, extra-index loading and init-key helpers for defense v3+ training."""
 
 from __future__ import annotations
 
@@ -54,30 +54,81 @@ _DOMAINS = (
 )
 
 
+EXTRA_GROUPS = ("photoreal_real", "v9_train", "v6_motion", "v5_webcam", "v4_train")
+
+
+def is_unblurred_motion(view_id: str | None) -> bool:
+    """Records that already carry rendered motion; online blur would double it."""
+    return (view_id or "").startswith(("v6_motion:", "v9_train:motion"))
+
+
 def _v6_cell(record: V3SampleRecord) -> str:
     tag = (record.view_id or "").removeprefix("v6_motion:")
     return tag.split("_benign_", 1)[0]
 
 
 def _sampling_groups(records: Sequence[V3SampleRecord], shares: Mapping[str, float]) -> list[str]:
-    real = shares.get("photoreal_real:1", 0) > 0 or shares.get("photoreal_real:0", 0) > 0
-    v4_active = shares.get("v4_train:1", 0) > 0 or shares.get("v4_train:0", 0) > 0
-    v5_active = shares.get("v5_webcam:1", 0) > 0 or shares.get("v5_webcam:0", 0) > 0
-    v6_active = shares.get("v6_motion:1", 0) > 0 or shares.get("v6_motion:0", 0) > 0
+    active = [
+        name
+        for name in EXTRA_GROUPS
+        if shares.get(f"{name}:1", 0) > 0 or shares.get(f"{name}:0", 0) > 0
+    ]
     groups = []
     for record in records:
         view_id = record.view_id or ""
-        if real and view_id.startswith("photoreal_real:"):
-            groups.append(f"photoreal_real:{record.label}")
-        elif v6_active and view_id.startswith("v6_motion:"):
-            groups.append(f"v6_motion:{record.label}")
-        elif v5_active and view_id.startswith("v5_webcam:"):
-            groups.append(f"v5_webcam:{record.label}")
-        elif v4_active and view_id.startswith("v4_train:"):
-            groups.append(f"v4_train:{record.label}")
-        else:
-            groups.append(f"{record.domain}:{record.label}")
+        name = next((n for n in active if view_id.startswith(f"{n}:")), record.domain)
+        groups.append(f"{name}:{record.label}")
     return groups
+
+
+def extra_shares(cfg: V3TrainConfig) -> dict[str, tuple[float, float]]:
+    """`(pos, neg)` budget of every dedicated extra-index group, deducted from the base domains."""
+    return {
+        name: (getattr(cfg, f"{name}_pos_share", 0.0), getattr(cfg, f"{name}_neg_share", 0.0))
+        for name in EXTRA_GROUPS
+    }
+
+
+def epoch_shares(cfg: V3TrainConfig) -> dict[str, float]:
+    """Base domain shares rescaled to leave room for every active extra group's own budget."""
+    shares = dict(cfg.domain_shares)
+    extras = {name: pn for name, pn in extra_shares(cfg).items() if pn[0] > 0 or pn[1] > 0}
+    if not extras:
+        return shares
+    extra_total = sum(pos + neg for pos, neg in extras.values())
+    if extra_total >= 1.0:
+        raise ValueError("extra dataset shares must sum to < 1.0")
+    total = sum(shares.values())
+    shares = {name: value / total * (1.0 - extra_total) for name, value in shares.items()}
+    for name, (pos, neg) in extras.items():
+        shares[f"{name}:1"], shares[f"{name}:0"] = pos, neg
+    return shares
+
+
+def realized_group_shares(
+    records: Sequence[V3SampleRecord], draws: np.ndarray, shares: Mapping[str, float]
+) -> dict[str, float]:
+    """Fraction of this epoch's draws per sampling group (deterministic for a fixed seed)."""
+    groups = _sampling_groups(records, shares)
+    counts = Counter(groups[int(index)] for index in draws)
+    total = max(1, len(draws))
+    return {group: counts[group] / total for group in sorted(counts)}
+
+
+def check_init_keys(target: Mapping[str, object], source: Mapping[str, object]) -> None:
+    """Require an init checkpoint to cover every target key with the same shape, and no more."""
+    missing = sorted(target.keys() - source.keys())
+    unexpected = sorted(source.keys() - target.keys())
+    shapes = sorted(
+        key
+        for key in target.keys() & source.keys()
+        if getattr(target[key], "shape", None) != getattr(source[key], "shape", None)
+    )
+    if missing or unexpected or shapes:
+        raise ValueError(
+            f"init checkpoint keys differ: {len(missing)} missing {missing[:3]}, "
+            f"{len(unexpected)} unexpected {unexpected[:3]}, {len(shapes)} shape {shapes[:3]}"
+        )
 
 
 def sample_weights(
@@ -100,6 +151,8 @@ def sample_weights(
             keys.append(("v5_webcam", record.lineage_id or record.sample_id))
         elif group == "v4_train:1":
             keys.append(("v4_train", record.lineage_id or record.sample_id))
+        elif group == "v9_train:1":
+            keys.append(("v9_train", record.lineage_id or record.sample_id))
         elif group == "v6_motion:1":
             keys.append(("v6_motion", _v6_cell(record), record.lineage_id or record.sample_id))
         else:
@@ -173,27 +226,7 @@ def draw_epoch(
     hardness: Mapping[int, float],
     rng: np.random.Generator,
 ) -> np.ndarray:
-    pos, neg = cfg.photoreal_real_pos_share, cfg.photoreal_real_neg_share
-    v4_pos, v4_neg = cfg.v4_train_pos_share, cfg.v4_train_neg_share
-    v5_pos, v5_neg = cfg.v5_webcam_pos_share, cfg.v5_webcam_neg_share
-    v6_pos, v6_neg = cfg.v6_motion_pos_share, cfg.v6_motion_neg_share
-    shares = dict(cfg.domain_shares)
-    extra_total = pos + neg + v4_pos + v4_neg + v5_pos + v5_neg + v6_pos + v6_neg
-    if extra_total > 0:
-        if extra_total >= 1.0:
-            raise ValueError("extra dataset shares must sum to < 1.0")
-        rest = 1.0 - extra_total
-        total = sum(shares.values())
-        shares = {name: value / total * rest for name, value in shares.items()}
-        if pos > 0 or neg > 0:
-            shares["photoreal_real:1"], shares["photoreal_real:0"] = pos, neg
-        if v4_pos > 0 or v4_neg > 0:
-            shares["v4_train:1"], shares["v4_train:0"] = v4_pos, v4_neg
-        if v5_pos > 0 or v5_neg > 0:
-            shares["v5_webcam:1"], shares["v5_webcam:0"] = v5_pos, v5_neg
-        if v6_pos > 0 or v6_neg > 0:
-            shares["v6_motion:1"], shares["v6_motion:0"] = v6_pos, v6_neg
-
+    shares = epoch_shares(cfg)
     weights = sample_weights(
         records, shares, cfg.tiny_pos_boost, cfg.tiny_neg_boost, cfg.photoreal_real_v5_frac
     )

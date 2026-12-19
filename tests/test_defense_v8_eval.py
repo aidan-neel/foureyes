@@ -112,7 +112,7 @@ def test_v8_script_help_and_subcommands() -> None:
 
 
 def test_forge_and_local_catalog_know_v8() -> None:
-    assert versions.VERSION_ORDER == ("v8", "v7", "v6", "v5", "v4", "v3")
+    assert versions.VERSION_ORDER == ("v9", "v8", "v7", "v6", "v5", "v4", "v3")
     names = (versions.VERSION_DIRS, versions.VERSION_LABELS, versions.VERSION_DOWNLOAD_NAMES)
     assert [n["v8"] for n in names] == [
         "defense_v8",

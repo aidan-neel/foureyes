@@ -42,8 +42,13 @@ from yolo_patch_forge.defense.v3_schema import (
 )
 from yolo_patch_forge.defense.v3_train_data import (
     DEFAULT_SHARES,
+    check_init_keys,
     draw_epoch,
+    epoch_shares,
+    extra_shares,
+    is_unblurred_motion,
     load_train_records,
+    realized_group_shares,
     sample_weights,  # noqa: F401
 )
 from yolo_patch_forge.defense.v6_motion_comp import apply_active_online_motion_blur
@@ -99,6 +104,10 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     v5_webcam_neg_share: float = Field(default=0.0, ge=0.0, le=0.45)
     v6_motion_pos_share: float = Field(default=0.0, ge=0.0, le=0.45)
     v6_motion_neg_share: float = Field(default=0.0, ge=0.0, le=0.45)
+    v9_train_pos_share: float = Field(default=0.0, ge=0.0, le=0.45)
+    v9_train_neg_share: float = Field(default=0.0, ge=0.0, le=0.45)
+    save_epoch_emas: bool = False
+    strict_init_keys: bool = False
     motion_blur_prob: float = Field(default=0.0, ge=0.0, le=1.0)
     min_pos_mask_std: float = Field(default=0.0, ge=0.0, lt=1.0)
     score_rule: ScoreRule = ScoreRule()
@@ -123,6 +132,8 @@ class V3TrainConfig(BaseModel, extra="forbid", allow_inf_nan=False):
         shares = self.domain_shares
         if shares.keys() - DEFAULT_SHARES.keys() or sum(shares.values()) <= 0:
             raise ValueError(f"use positive total weight across groups {sorted(DEFAULT_SHARES)}")
+        if sum(pos + neg for pos, neg in extra_shares(self).values()) >= 1.0:
+            raise ValueError("extra dataset shares must sum to < 1.0")
 
         return self
 
@@ -142,6 +153,7 @@ class V3TrainSet(Dataset):
         self.epoch = epoch
         rng = np.random.default_rng([cfg.seed, epoch])
         self.draws = draw_epoch(records, cfg, hardness, rng)
+        self.group_shares = realized_group_shares(records, self.draws, epoch_shares(cfg))
         batches = math.ceil(len(self.draws) / cfg.micro_batch_size)
         self.full = rng.random(batches) < cfg.full_frame_prob
         choices = cfg.full_frame_sizes or (cfg.full_frame_size,)
@@ -169,7 +181,7 @@ class V3TrainSet(Dataset):
             zoom = (scale, scale * 1.06)
 
         pristine = record.domain == "clean_coco" and rng.random() < 0.70
-        is_v6_motion = (record.view_id or "").startswith("v6_motion:")
+        baked_motion = is_unblurred_motion(record.view_id)
         image, mask = augment(
             sample.image,
             sample.mask & bool(record.label),
@@ -179,7 +191,7 @@ class V3TrainSet(Dataset):
             positive=bool(record.label) and not full,
             strength=0.0 if pristine else cfg.photometric,
         )
-        if cfg.motion_blur_prob > 0 and not pristine and not is_v6_motion:
+        if cfg.motion_blur_prob > 0 and not pristine and not baked_motion:
             blur_rng = np.random.default_rng([cfg.seed, self.epoch, slot, 2])
             if blur_rng.random() < cfg.motion_blur_prob:
                 image, mask = apply_active_online_motion_blur(image, mask, blur_rng)
@@ -189,7 +201,7 @@ class V3TrainSet(Dataset):
                 luma = image @ _LUMA
                 image = np.ascontiguousarray(np.repeat(luma[:, :, None], 3, axis=2))
 
-        if cfg.down_up_prob > 0 and not is_v6_motion and rng.uniform() < cfg.down_up_prob:
+        if cfg.down_up_prob > 0 and not baked_motion and rng.uniform() < cfg.down_up_prob:
             scale = float(rng.uniform(0.4, 0.9))
             height, width = image.shape[:2]
             small = (max(1, round(width * scale)), max(1, round(height * scale)))
@@ -235,8 +247,10 @@ def _initial_model(cfg: V3TrainConfig, device: str) -> PatchSegNetV3:
         model = load_v3_checkpoint(cfg.init_from, "cpu")
         if not isinstance(model, PatchSegNetV3) or model.arch != cfg.arch:
             raise ValueError("init_from must match the configured architecture")
-        state = target.state_dict()
-        state.update({k: v for k, v in model.state_dict().items() if k in state})
+        state, source = target.state_dict(), model.state_dict()
+        if cfg.strict_init_keys:
+            check_init_keys(state, source)
+        state.update({k: v for k, v in source.items() if k in state})
         target.load_state_dict(state)
         target.forensics_dropout_prob = cfg.forensics_dropout_prob
 
@@ -461,8 +475,11 @@ def train_v3(
             save_v3_checkpoint(folder / "best_ema.pt", ema.module, metadata)
 
         save_v3_checkpoint(folder / "last_ema.pt", ema.module, metadata)
+        if cfg.save_epoch_emas:
+            save_v3_checkpoint(folder / f"epoch_{epoch:02d}_ema.pt", ema.module, metadata)
         save_v3_checkpoint(folder / "last.pt", model, {"epoch": epoch})
-        entry = {"epoch": epoch, "loss": losses, "val": report.model_dump()}
+        shares = dataset.group_shares
+        entry = {"epoch": epoch, "loss": losses, "val": report.model_dump(), "draw_shares": shares}
         with (folder / "history.jsonl").open("a") as history:
             history.write(json.dumps(entry, allow_nan=False) + "\n")
 
@@ -478,5 +495,6 @@ def train_v3(
         _LOG.info(
             "[%s e%d] loss %.4f\n%s", cfg.name, epoch, losses["total"], format_v3_val_report(report)
         )
+        _LOG.info("[%s e%d] draws %s", cfg.name, epoch, {k: f"{v:.2%}" for k, v in shares.items()})
 
     return folder
