@@ -16,14 +16,16 @@ from pydantic import BaseModel, Field
 
 from yolo_patch_forge.defense.detectors.segnet_v3 import V3InferenceConfig
 from yolo_patch_forge.defense.mitigate import FillMethod
-from yolo_patch_forge.defense.v6_temporal import (
-    TemporalPatchTracker,
-    TemporalTrackerConfig,
-    TrackedPatchBox,
-)
+from yolo_patch_forge.defense.v6_temporal import TrackedPatchBox
+from yolo_patch_forge.defense.v10_stabilizer import V10Stabilizer, V10StabilizerConfig
 from yolo_patch_forge.web import catalog
 from yolo_patch_forge.web import defense_live_render as render
-from yolo_patch_forge.web.defense_live_render import LiveDetection, LiveModels, load_live_models
+from yolo_patch_forge.web.defense_live_render import (
+    LiveDetection,
+    LiveModels,
+    SessionBoxSmoother,
+    load_live_models,
+)
 from yolo_patch_forge.web.defense_live_versions import (
     VERSION_ORDER,
     LiveVersion,
@@ -37,7 +39,7 @@ from yolo_patch_forge.web.gpu import UnavailableError
 LiveMode = Literal["cascade", "fast", "haiku"]
 LiveGate = Literal["recall", "strict"]
 FLAGGED_PIXEL_THRESHOLD = 0.15
-CLEAN_PIXEL_THRESHOLD = 0.50
+TrackState = Literal["clean", "tentative", "confirmed", "coasting"]
 __all__ = [
     "LiveDefenseEngine",
     "LiveDefenseStatus",
@@ -60,6 +62,8 @@ class LiveFrameOptions(BaseModel):
     run_yolo: bool = True
     temporal: bool = False
     session_id: str = Field(default="default", min_length=1, max_length=64)
+    source_seq: int | None = Field(default=None, ge=0)
+    capture_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
 class LiveDownloadFile(BaseModel):
@@ -109,8 +113,10 @@ class LiveFrameResponse(BaseModel):
     after_jpeg_b64: str
     raw_score: float | None = None
     raw_flagged: bool | None = None
-    track_state: Literal["clean", "tentative", "confirmed", "coasting"] = "clean"
+    track_state: TrackState = "clean"
     tracked_boxes: list[TrackedPatchBox] = Field(default_factory=list)
+    alert_confirmed: bool = False
+    stabilizer_ms: float = 0.0
 
 
 class LiveDefenseEngine:
@@ -135,28 +141,32 @@ class LiveDefenseEngine:
             (version for version in VERSION_ORDER if version in self._states), None
         )
         self._downloads = build_downloads(runs_dir, weights_dir, self._states)
-        self._trackers: OrderedDict[str, TemporalPatchTracker] = OrderedDict()
+        self._trackers: OrderedDict[str, V10Stabilizer] = OrderedDict()
+        self._smoothers: dict[str, SessionBoxSmoother] = {}
         self._max_trackers = 16
-        self._tracker_config = TemporalTrackerConfig()
+        self._stabilizer_config: V10StabilizerConfig | None = None
 
     def reset_tracker(self, session_id: str | None = None) -> bool:
         with self._lock:
             if session_id is None:
-                had = bool(self._trackers)
+                had = bool(self._trackers) or bool(self._smoothers)
                 self._trackers.clear()
+                self._smoothers.clear()
                 return had
-            return self._trackers.pop(session_id, None) is not None
+            smoother = self._smoothers.pop(session_id, None)
+            return self._trackers.pop(session_id, None) is not None or smoother is not None
 
-    def _tracker_locked(self, session_id: str) -> TemporalPatchTracker:
+    def _tracker_locked(self, session_id: str) -> tuple[V10Stabilizer, SessionBoxSmoother]:
         tracker = self._trackers.get(session_id)
         if tracker is None:
-            tracker = TemporalPatchTracker(self._tracker_config)
+            tracker = V10Stabilizer(self._stabilizer_config)
             self._trackers[session_id] = tracker
         else:
             self._trackers.move_to_end(session_id)
         while len(self._trackers) > self._max_trackers:
-            self._trackers.popitem(last=False)
-        return tracker
+            evicted, _ = self._trackers.popitem(last=False)
+            self._smoothers.pop(evicted, None)
+        return tracker, self._smoothers.setdefault(session_id, SessionBoxSmoother())
 
     def download_file(self, file_id: str) -> tuple[Path, str]:
         entry = self._downloads.get(file_id)
@@ -294,39 +304,51 @@ class LiveDefenseEngine:
         else:
             engine = models.cascade
             thr_5, thr_1 = state.thr_at_5, state.thr_at_1
+        prev_sec = getattr(engine, "cascade_secondary_calls", None)
         probability, score = render.segment(engine, canvas)
+        cur_sec = getattr(engine, "cascade_secondary_calls", None)
+        used_secondary = (
+            bool(cur_sec > prev_sec)
+            if isinstance(prev_sec, int) and isinstance(cur_sec, int)
+            else None
+        )
         threshold = thr_5 if opts.gate == "recall" else thr_1
         raw_flagged = bool(score >= threshold)
-        flagged = raw_flagged
         cutoff = (
-            opts.pixel_threshold
-            if opts.pixel_threshold is not None
-            else (FLAGGED_PIXEL_THRESHOLD if raw_flagged else CLEAN_PIXEL_THRESHOLD)
+            opts.pixel_threshold if opts.pixel_threshold is not None else FLAGGED_PIXEL_THRESHOLD
         )
         prob = probability[top : top + new_h, left : left + new_w]
-        track_state: Literal["clean", "tentative", "confirmed", "coasting"] = "clean"
+        flagged, alert_confirmed, stabilizer_ms = raw_flagged, raw_flagged, 0.0
+        track_state: TrackState = "clean"
         tracked_boxes: list[TrackedPatchBox] = []
         extra_dilation = 0
+        smoother: SessionBoxSmoother | None = None
         if opts.temporal:
-            tracker = self._tracker_locked(opts.session_id)
-            update = tracker.update(
+            tracker, smoother = self._tracker_locked(opts.session_id)
+            result = tracker.update(
                 prob,
                 score,
-                thr_1=thr_1,
                 thr_5=thr_5,
+                thr_1=thr_1,
+                gate=opts.gate,
                 pixel_threshold=cutoff,
-                context_key=f"{version}:{opts.mode}:{opts.gate}",
+                source_seq=opts.source_seq,
+                capture_ms=opts.capture_ms,
+                context_key=f"{version}:{opts.mode}:{opts.gate}:{cutoff:.3f}",
+                frame_rgb=display,
+                cascade_used_secondary=used_secondary,
             )
-            prob = update.prob_map
-            flagged = update.flagged
-            track_state = update.track_state
-            tracked_boxes = update.boxes
-            extra_dilation = update.extra_dilation_px
+            flagged, alert_confirmed = result.flagged, result.alert_confirmed
+            track_state, tracked_boxes = result.track_state, result.boxes
+            stabilizer_ms = round(float(result.stabilizer_ms), 3)
+            extra_dilation = result.extra_dilation_px
+            base_mask, heatmap_prob = result.mask, result.heatmap_prob
+        else:
+            base_mask = prob >= cutoff if raw_flagged else np.zeros(prob.shape, bool)
+            heatmap_prob = prob
         effective_dilation = opts.dilation_px + extra_dilation
-        mask, filled = render.mitigate(
-            display, prob, flagged, cutoff, opts.fill, effective_dilation
-        )
-        heatmap = render.heatmap_overlay(display, prob)
+        mask, filled = render.mitigate(display, base_mask, flagged, opts.fill, effective_dilation)
+        heatmap = render.heatmap_overlay(display, heatmap_prob)
 
         before_dets: list[LiveDetection] = []
         after_dets: list[LiveDetection] = []
@@ -337,16 +359,20 @@ class LiveDefenseEngine:
                 if flagged
                 else before_dets
             )
+        draw_before, draw_after = before_dets, after_dets
+        if smoother is not None and opts.run_yolo:
+            now_ms = opts.capture_ms if opts.capture_ms is not None else time.monotonic() * 1e3
+            draw_before, draw_after = smoother.update(before_dets, after_dets, flagged, now_ms)
 
         mask_pixels = int(mask.sum())
         before_b64 = render.jpeg_data_url(
-            render.draw_boxes(display, before_dets, render.BEFORE_BOX) if before_dets else display
+            render.draw_boxes(display, draw_before, render.BEFORE_BOX) if draw_before else display
         )
         after_b64 = (
             before_b64
-            if not flagged and not after_dets
+            if not flagged and not draw_before and not draw_after
             else render.jpeg_data_url(
-                render.draw_boxes(filled, after_dets, render.AFTER_BOX) if after_dets else filled
+                render.draw_boxes(filled, draw_after, render.AFTER_BOX) if draw_after else filled
             )
         )
         return LiveFrameResponse(
@@ -371,4 +397,6 @@ class LiveDefenseEngine:
             raw_flagged=raw_flagged,
             track_state=track_state,
             tracked_boxes=tracked_boxes,
+            alert_confirmed=alert_confirmed,
+            stabilizer_ms=stabilizer_ms,
         )

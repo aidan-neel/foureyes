@@ -6,7 +6,7 @@ import base64
 import io
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -212,14 +212,97 @@ def heatmap_overlay(display: np.ndarray, probability: np.ndarray) -> np.ndarray:
 
 def mitigate(
     display: np.ndarray,
-    probability: np.ndarray,
+    base_mask: np.ndarray,
     flagged: bool,
-    cutoff: float,
     method: FillMethod,
     dilation_px: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    mask = (
-        dilate(probability >= cutoff, dilation_px) if flagged else np.zeros(probability.shape, bool)
-    )
+    """Dilate the undilated patch mask exactly once and fill it when the frame is flagged."""
+    mask = dilate(base_mask, dilation_px) if flagged else np.zeros(base_mask.shape, bool)
     filled = fill(display, mask, method) if flagged else display.copy()
     return mask, filled
+
+
+def _iou(a: LiveDetection, b: LiveDetection) -> float:
+    iw = max(0.0, min(a.x2, b.x2) - max(a.x1, b.x1))
+    ih = max(0.0, min(a.y2, b.y2) - max(a.y1, b.y1))
+    inter = iw * ih
+    union = (a.x2 - a.x1) * (a.y2 - a.y1) + (b.x2 - b.x1) * (b.y2 - b.y1) - inter
+    return inter / union if union > 0 else 0.0
+
+
+@dataclass
+class _BoxTrack:
+    det: LiveDetection
+    hits: int
+    last_ms: float
+    missed: int = 0
+    shown: bool = False
+
+
+@dataclass
+class DisplayBoxSmoother:
+    """Presentation-only YOLO box EMA; API detections stay raw, only drawn boxes are smoothed."""
+
+    iou_match: float = 0.40
+    box_ema: float = 0.55
+    conf_ema: float = 0.35
+    show_conf: float = 0.40
+    confirm_hits: int = 2
+    hold_frames: int = 1
+    hold_ms: float = 80.0
+    tracks: list[_BoxTrack] = field(default_factory=list)
+
+    def reset(self) -> None:
+        self.tracks = []
+
+    def _blend(self, old: LiveDetection, new: LiveDetection) -> LiveDetection:
+        a, c = self.box_ema, self.conf_ema
+        coords = {
+            k: round(a * getattr(new, k) + (1 - a) * getattr(old, k), 1)
+            for k in ("x1", "y1", "x2", "y2")
+        }
+        conf = round(c * new.confidence + (1 - c) * old.confidence, 3)
+        return new.model_copy(update={**coords, "confidence": conf})
+
+    def update(self, detections: list[LiveDetection], now_ms: float) -> list[LiveDetection]:
+        pool, kept = list(self.tracks), []
+        for det in sorted(detections, key=lambda item: -item.confidence):
+            same = [t for t in pool if t.det.class_id == det.class_id]
+            best = max(same, key=lambda t: _iou(t.det, det), default=None)
+            if best is not None and _iou(best.det, det) >= self.iou_match:
+                pool.remove(best)
+                track = _BoxTrack(self._blend(best.det, det), best.hits + 1, now_ms, 0, best.shown)
+            else:
+                track = _BoxTrack(det, 1, now_ms)
+            track.shown = track.shown or det.confidence >= self.show_conf
+            track.shown = track.shown or track.hits >= self.confirm_hits
+            kept.append(track)
+        for track in pool:
+            fresh = now_ms - track.last_ms <= self.hold_ms
+            if track.shown and track.missed < self.hold_frames and fresh:
+                track.missed += 1
+                kept.append(track)
+        self.tracks = kept
+        return [track.det for track in kept if track.shown]
+
+
+@dataclass
+class SessionBoxSmoother:
+    """Independent before/after display smoothers; after-boxes reset when `flagged` flips."""
+
+    before: DisplayBoxSmoother = field(default_factory=DisplayBoxSmoother)
+    after: DisplayBoxSmoother = field(default_factory=DisplayBoxSmoother)
+    last_flagged: bool | None = None
+
+    def update(
+        self,
+        before: list[LiveDetection],
+        after: list[LiveDetection],
+        flagged: bool,
+        now_ms: float,
+    ) -> tuple[list[LiveDetection], list[LiveDetection]]:
+        if self.last_flagged is not None and flagged != self.last_flagged:
+            self.after.reset()
+        self.last_flagged = flagged
+        return self.before.update(before, now_ms), self.after.update(after, now_ms)

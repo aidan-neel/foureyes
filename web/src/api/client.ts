@@ -75,6 +75,8 @@ export interface LiveFrameParams {
   readonly runYolo: boolean;
   readonly temporal: boolean;
   readonly sessionId: string;
+  readonly sourceSeq?: number;
+  readonly captureMs?: number;
 }
 
 function liveFrameQuery(params: LiveFrameParams): string {
@@ -89,6 +91,8 @@ function liveFrameQuery(params: LiveFrameParams): string {
     session_id: params.sessionId,
   });
   if (params.version) query.set("version", params.version);
+  if (params.sourceSeq !== undefined) query.set("source_seq", String(params.sourceSeq));
+  if (params.captureMs !== undefined) query.set("capture_ms", params.captureMs.toFixed(1));
 
   return query.toString();
 }

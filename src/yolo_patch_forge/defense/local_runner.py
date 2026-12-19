@@ -34,7 +34,8 @@ from yolo_patch_forge.defense.local_catalog import (  # noqa: F401
     resolve_model_spec,
 )
 from yolo_patch_forge.defense.v3_letterbox import MODEL_INPUT, PAD_GRAY, Rect, letterbox_rgb
-from yolo_patch_forge.defense.v6_temporal import TemporalPatchTracker, TemporalUpdate
+from yolo_patch_forge.defense.v6_temporal import TemporalPatchTracker
+from yolo_patch_forge.defense.v10_stabilizer import V10Stabilizer
 
 LocalFill = Literal["gray", "svd80"]
 LocalGate = Literal["recall", "strict"]
@@ -68,6 +69,8 @@ class FramePrediction:
     track_state: str
     masked_pixels: int
     total_pixels: int
+    alert_confirmed: bool = False
+    stabilizer_ms: float = 0.0
 
 
 class _HaikuFastGraph:
@@ -355,42 +358,56 @@ def run_frame_pipeline(
     gate: LocalGate = "recall",
     fill_method: LocalFill = "gray",
     dilation_px: int = 12,
-    tracker: TemporalPatchTracker | None = None,
-    context_key: str = "local",
+    tracker: V10Stabilizer | TemporalPatchTracker | None = None,
+    context_key: str | None = None,
+    source_seq: int | None = None,
+    capture_ms: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, FramePrediction, Rect]:
     canvas, rect = letterbox_rgb(rgb, MODEL_INPUT, PAD_GRAY)
     left, top, new_w, new_h = rect
+    prev_sec = getattr(detector._engine, "cascade_secondary_calls", None)
     prob_canvas, score, model_ms = detector.predict_canvas(canvas)
+    cur_sec = getattr(detector._engine, "cascade_secondary_calls", None)
+    used_secondary = bool(cur_sec > prev_sec) if isinstance(prev_sec, int) else None
     display = canvas[top : top + new_h, left : left + new_w]
-    prob = prob_canvas[top : top + new_h, left : left + new_w]
-    thr = detector.threshold(gate)
-    raw_flagged = bool(score >= thr)
-    flagged = raw_flagged
-    track_state = "off"
-    extra_dilation = 0
+    prob = heat_prob = prob_canvas[top : top + new_h, left : left + new_w]
+    spec, cutoff = detector.spec, detector.spec.flagged_pixel_threshold
+    flagged = raw_flagged = alert_confirmed = bool(score >= detector.threshold(gate))
+    track_state, stabilizer_ms, extra_px, base_mask = "off", 0.0, 0, prob >= cutoff
 
-    if tracker is not None:
-        update: TemporalUpdate = tracker.update(
+    if isinstance(tracker, V10Stabilizer):
+        result = tracker.update(
             prob,
             score,
-            thr_1=detector.spec.thr_at_1,
-            thr_5=thr,
-            pixel_threshold=detector.spec.flagged_pixel_threshold,
-            context_key=context_key,
+            thr_5=spec.thr_at_5,
+            thr_1=spec.thr_at_1,
+            gate=gate,
+            pixel_threshold=cutoff,
+            source_seq=source_seq,
+            capture_ms=capture_ms,
+            context_key=context_key or f"{spec.name}:{gate}",
+            frame_rgb=display,
+            cascade_used_secondary=used_secondary,
         )
-        prob = update.prob_map
-        flagged = update.flagged
-        track_state = update.track_state
-        extra_dilation = update.extra_dilation_px
+        flagged, alert_confirmed = result.flagged, result.alert_confirmed
+        track_state, stabilizer_ms = result.track_state, float(result.stabilizer_ms)
+        base_mask, heat_prob = result.mask, result.heatmap_prob
+    elif tracker is not None:
+        legacy = tracker.update(
+            prob,
+            score,
+            thr_1=spec.thr_at_1,
+            thr_5=detector.threshold(gate),
+            pixel_threshold=cutoff,
+            context_key=context_key or "local",
+        )
+        flagged = alert_confirmed = legacy.flagged
+        track_state, heat_prob = legacy.track_state, legacy.prob_map
+        base_mask, extra_px = heat_prob >= cutoff, legacy.extra_dilation_px
 
-    cutoff = detector.spec.flagged_pixel_threshold if flagged else detector.spec.pixel_threshold
-    mask = (
-        dilate_mask(prob >= cutoff, dilation_px + extra_dilation)
-        if flagged
-        else np.zeros(prob.shape, dtype=bool)
-    )
+    mask = dilate_mask(base_mask, dilation_px + extra_px) if flagged else np.zeros_like(base_mask)
     mitigated = apply_fill(display, mask, fill_method) if flagged else display.copy()
-    heat_u8 = np.clip(prob * 255.0, 0, 255).astype(np.uint8)
+    heat_u8 = np.clip(heat_prob * 255.0, 0, 255).astype(np.uint8)
     heat_rgb = cv2.cvtColor(cv2.applyColorMap(heat_u8, cv2.COLORMAP_INFERNO), cv2.COLOR_BGR2RGB)
     heatmap = cv2.addWeighted(display, 0.45, heat_rgb, 0.55, 0)
     pred = FramePrediction(
@@ -402,6 +419,8 @@ def run_frame_pipeline(
         track_state=track_state,
         masked_pixels=int(mask.sum()),
         total_pixels=int(mask.size),
+        alert_confirmed=alert_confirmed,
+        stabilizer_ms=stabilizer_ms,
     )
     return display, heatmap, mitigated, pred, rect
 

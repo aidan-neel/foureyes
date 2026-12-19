@@ -462,3 +462,29 @@ print(f"OK! score={out.score:+.3f} (thr={out.threshold:+.3f}), {ms:.2f} ms/frame
 8. **Dilating at native 4K/1080p instead of 640-space**: Always dilate `12 px` in `640`-space BEFORE resizing the mask to `(orig_h, orig_w)` (already handled in `node.py` above).
 9. **Thread safety**: Share one `FoureyesLocalizerNode` instance per camera/worker; `node.run()` already guards `detector` + `tracker` with `self._lock`.
 10. **Memory cleanup on node unload**: Delete the node and call `gc.collect()` + `torch.mps.empty_cache()` (macOS) or `torch.cuda.empty_cache()` (NVIDIA).
+
+---
+
+## 10. Defense v8 (`v8_fable_91_25fps`) + Defense v10 Anti-Flicker (`V10Stabilizer`) Upgrade
+
+- **Fastest ANE-safe Fable (`v8_fable`)**: Copy `src/yolo_patch_forge/defense/detectors/v7_fpn_collapse.py` into `localizers/foureyes/detectors/` alongside the files in Section 3. `v8_fable_91_25fps.pt` (single file, pure RGB, `CollapsedFPN`, SwinV2 FP16-safe `eps=1e-4`, `576px`, `(None, 4.0)` cascade) is **2.72× faster** at p95 than `v6_fable` and **100% CoreML FP16 ANE-safe** (like Haiku!).
+- **Drop-in v10 Anti-Flicker (`V10Stabilizer`)**: Copy `v10_motion.py`, `v10_masks.py`, and `v10_stabilizer.py` into `localizers/foureyes/` and replace `TemporalPatchTracker` with `V10Stabilizer` (pure NumPy/OpenCV, `~0.88 ms` p50 @ `640×360`, zero YOLO dependency):
+  ```python
+  from .v10_stabilizer import V10Stabilizer, V10StabilizerConfig
+
+  stabilizer = V10Stabilizer(V10StabilizerConfig(enabled=True))
+  res = stabilizer.update(
+      prob_map,
+      raw_score,
+      thr_5=spec.thr_at_5,
+      thr_1=spec.thr_at_1,
+      gate="recall",                 # or "strict"
+      pixel_threshold=0.15,          # keep constant; never flip 0.15 <-> 0.50
+      source_seq=frame_seq,          # monotonic decode counter (prevents duplicate-frame confirmation)
+      capture_ms=capture_ms,         # monotonic capture timestamp (ms)
+      context_key=f"{model_id}:{gate}",
+      frame_rgb=rgb_canvas,          # enables scene-cut resets
+      cascade_used_secondary=used_secondary,
+  )
+  # Use res.flagged, res.alert_confirmed, res.mask (undilated), and res.heatmap_prob.
+  ```
