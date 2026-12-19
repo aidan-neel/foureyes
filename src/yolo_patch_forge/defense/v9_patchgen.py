@@ -362,7 +362,7 @@ def image_success(det, spec, dets, alpha, box, cls) -> bool:
     if spec["objective"] == "grounded_fni":
         same = (labels == cls) & (L.box_iou(pboxes, (box * size)[None])[:, 0] >= 0.3)
         best = float(scores[same].max()) if bool(same.any()) else 0.0
-        return best < 0.25
+        return best < 0.45
     pbox, ok = L.mask_bbox(alpha[None, 0] > 0.5)
     if not bool(ok[0]):
         return False

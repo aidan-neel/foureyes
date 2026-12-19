@@ -198,28 +198,24 @@ def grounded_placement(
     boxes: torch.Tensor,
     gen: torch.Generator,
     *,
-    cover: tuple[float, float] = (0.24, 0.46),
+    cover: tuple[float, float] = (0.32, 0.46),
     beside_p: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Centers `(B, 2)` and sides `(B,)` placing a patch on or beside each pseudo-GT box.
-
-    Patch area is at most `cover[1]` of the box area, so with the EOT aspect/perspective
-    jitter the warped alpha stays under the hard `MAX_BOX_COVER` (checked by `box_coverage`).
-    """
+    """Centers `(B, 2)` and sides `(B,)` centering a patch on each pseudo-GT box (`<=50%` cover)."""
     batch, dev = boxes.shape[0], boxes.device
     bw = (boxes[:, 2] - boxes[:, 0]).clamp_min(1e-4)
     bh = (boxes[:, 3] - boxes[:, 1]).clamp_min(1e-4)
     frac = torch.empty(batch, device=dev).uniform_(*cover, generator=gen)
     side = torch.sqrt(frac * bw * bh)
-    u = torch.rand((batch, 3), generator=gen, device=dev)
-    on_x = boxes[:, 0] + side / 2 + u[:, 0] * (bw - side).clamp_min(0.0)
-    on_y = boxes[:, 1] + side / 2 + u[:, 1] * (bh - side).clamp_min(0.0)
-    left = u[:, 1] < 0.5
-    beside_x = torch.where(left, boxes[:, 0] - 0.1 * side, boxes[:, 2] + 0.1 * side)
-    beside = u[:, 2] < beside_p
-    cx = torch.where(beside, beside_x, on_x).clamp(0.02, 0.98)
-    centers = torch.stack([cx, on_y.clamp(0.02, 0.98)], dim=1)
-    return centers, side
+    jx = torch.empty(batch, device=dev).uniform_(-0.08, 0.08, generator=gen) * bw
+    jy = torch.empty(batch, device=dev).uniform_(-0.08, 0.08, generator=gen) * bh
+    cx = (boxes[:, 0] + boxes[:, 2]) * 0.5 + jx
+    cy = (boxes[:, 1] + boxes[:, 3]) * 0.5 + jy
+    if beside_p > 0.0:
+        u = torch.rand((batch, 2), generator=gen, device=dev)
+        beside_x = torch.where(u[:, 0] < 0.5, boxes[:, 0] - 0.1 * side, boxes[:, 2] + 0.1 * side)
+        cx = torch.where(u[:, 1] < beside_p, beside_x, cx)
+    return torch.stack([cx.clamp(0.02, 0.98), cy.clamp(0.02, 0.98)], dim=1), side
 
 
 def box_coverage(alpha: torch.Tensor, boxes: torch.Tensor) -> torch.Tensor:
