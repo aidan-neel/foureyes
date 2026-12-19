@@ -83,7 +83,9 @@ def test_spec_semantic_targets_balanced(specs):
     assert set(fpi) <= set(G.TARGET_CLASSES)
     assert max(fpi.values()) - min(fpi[c] for c in G.TARGET_CLASSES) <= 1
     collages = [s for s in specs if s["objective"] == "spatial_collage"]
-    assert Counter(s["k_cells"] for s in collages) == {2: 10, 3: 9, 4: 9}
+    counts = Counter(s["k_cells"] for s in collages)
+    assert set(counts) == {2, 3, 4} and min(counts.values()) >= 7 and sum(counts.values()) == 28
+    assert all(s["k_cells"] == 2 for s in collages if s["init"] == "full_coarse")
     for s in collages:
         assert len(s["targets"]) == s["k_cells"] == len(set(s["targets"]))
     assert all(s["targets"] == [] for s in specs if s["objective"] == "grounded_fni")

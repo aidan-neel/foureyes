@@ -147,11 +147,16 @@ def box_anchor_mask(boxes: torch.Tensor, centers: torch.Tensor) -> torch.Tensor:
     return inside_x & inside_y
 
 
-def masked_lme(scores: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Log-mean-exp of `(B, N)` raw logits over a boolean mask; also returns per-row validity."""
+def masked_lme(
+    scores: torch.Tensor, mask: torch.Tensor, topk: int = 8
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Top-k log-mean-exp of `(B, N)` raw logits over a boolean mask (avoids -log(N) dilution)."""
     filled = scores.float().masked_fill(~mask, _NEG)
     count = mask.float().sum(dim=1)
-    lme = torch.logsumexp(filled, dim=1) - torch.log(count.clamp_min(1.0))
+    k = min(topk, filled.shape[1])
+    top = filled.topk(k, dim=1).values
+    k_eff = count.clamp(min=1.0, max=float(k))
+    lme = torch.logsumexp(top, dim=1) - torch.log(k_eff)
     valid = count > 0
     return torch.where(valid, lme, torch.zeros_like(lme)), valid
 
@@ -185,8 +190,8 @@ def collage_loss(r: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
 
 
 def grounded_fni_loss(r: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
-    """Focus FNI gradient on still-detected pseudo-GT boxes (`softplus(r + 1.5)`)."""
-    return _valid_mean(F.softplus(r + 1.5), valid)
+    """Focus FNI gradient on still-detected pseudo-GT boxes (`softplus(r + 2.5)`)."""
+    return _valid_mean(F.softplus(r + 2.5), valid)
 
 
 def grounded_placement(
@@ -353,13 +358,13 @@ class V9Detector:
     def __init__(self, name: str, device, *, tiny: bool = False, weights_dir=None) -> None:
         if name not in DETECTOR_BUILDERS:
             raise ValueError(f"unknown v9 detector {name!r}")
-        self.name, self.device, self.size, self.tiny = name, torch.device(device), 640, tiny
+        self.name, self.device, self.size, self.tiny = name, torch.device(device), 512, tiny
         self.kind = "onestage"
         if not tiny and name == "yolo11n":
             self.kind = "yolo"
         elif not tiny and name.startswith("fasterrcnn"):
             self.kind = "frcnn"
-        self.net_size = 300 if (name == "ssd300_vgg16" and not tiny) else 640
+        self.net_size = 300 if (name == "ssd300_vgg16" and not tiny) else 512
         if tiny:
             from yolo_patch_forge.defense.v4_patch_models import _TinyDetector
 
@@ -375,7 +380,7 @@ class V9Detector:
 
             model = getattr(detection, DETECTOR_BUILDERS[name])(weights="DEFAULT")
             if name != "ssd300_vgg16":
-                model.transform.min_size, model.transform.max_size = (640,), 640
+                model.transform.min_size, model.transform.max_size = (512,), 512
             model.eval().requires_grad_(False)
             self.model = model.to(self.device)
 
@@ -453,7 +458,7 @@ class V9Detector:
         return [(o["boxes"], o["scores"], o["labels"]) for o in outs]
 
 
-def detector_terms(det: V9Detector, images, mask_fn, cls_ids, roi_boxes):
+def detector_terms(det: V9Detector, images, mask_fn, cls_ids, roi_boxes, *, topk: int = 8):
     """Per-image, per-group `r (B, K)` = LME of target logits over masked anchors, + validity.
 
     `mask_fn(centers) -> (B, K, N)` selects anchors; `cls_ids (B, K)` are native class indices;
@@ -465,11 +470,11 @@ def detector_terms(det: V9Detector, images, mask_fn, cls_ids, roi_boxes):
         masks = mask_fn(centers)
         b, k, n = masks.shape
         obj_k = obj[:, None].expand(b, k, n).reshape(b * k, n)
-        r_rpn, valid = masked_lme(obj_k, masks.reshape(b * k, n))
+        r_rpn, valid = masked_lme(obj_k, masks.reshape(b * k, n), topk=topk)
         return 0.5 * (r_rpn.view(b, k) + roi), valid.view(b, k)
     scores, centers = det.anchor_logits(images)
     masks = mask_fn(centers)
     b, k, n = masks.shape
     z = scores.gather(2, cls_ids[:, None, :].expand(b, n, k)).permute(0, 2, 1)
-    r, valid = masked_lme(z.reshape(b * k, n), masks.reshape(b * k, n))
+    r, valid = masked_lme(z.reshape(b * k, n), masks.reshape(b * k, n), topk=topk)
     return r.view(b, k), valid.view(b, k)

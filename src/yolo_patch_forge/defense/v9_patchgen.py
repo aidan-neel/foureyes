@@ -50,6 +50,18 @@ TARGETS = {
     "potted_plant": (64, 58),
 }
 TARGET_CLASSES = tuple(TARGETS)
+FNI_GROUPS = {
+    "person": (TARGETS["person"],),
+    "vehicle": (
+        TARGETS["car"],
+        TARGETS["truck"],
+        TARGETS["bus"],
+        TARGETS["motorcycle"],
+        TARGETS["bicycle"],
+    ),
+    "any": (),
+}
+_FNI_CYCLE = ("person", "vehicle", "person", "any")
 N_OPT_BGS, N_EVAL_BGS, EARLY_STEP = 256, 64, 160
 _SIGN_WORDS = ("EXIT", "OPEN", "SALE", "CAFE", "PARKING", "STAFF", "ROOM 12", "NO ENTRY")
 
@@ -98,21 +110,25 @@ def build_v9_patch_specs(seed: int = 9001) -> list[dict]:
 
     fpi_targets = iter(TARGET_CLASSES[k % 15] for k in range(int(rng.integers(15)), 10_000))
     col_cycle = iter(TARGET_CLASSES[k % 15] for k in range(int(rng.integers(15)), 10_000))
-    specs, n_col = [], 0
+    specs, n_col, n_fni = [], 0, 0
     for index, (det, obj, init, tv) in enumerate(
         zip(detectors, objectives, inits, tv_groups, strict=True)
     ):
         targets: list[str] = []
-        k_cells, wide = 0, True
+        k_cells, wide, fni_group = 0, True, ""
         if obj == "semantic_fpi":
             targets = [next(fpi_targets)]
         elif obj == "spatial_collage":
-            k_cells, wide = (2, 3, 4)[n_col % 3], bool(rng.uniform() < 0.5)
+            k_cells = 2 if init == "full_coarse" else (2, 3, 4)[n_col % 3]
+            wide = bool(rng.uniform() < 0.5)
             n_col += 1
             while len(targets) < k_cells:
                 cand = next(col_cycle)
                 if cand not in targets:
                     targets.append(cand)
+        else:
+            fni_group = _FNI_CYCLE[n_fni % len(_FNI_CYCLE)]
+            n_fni += 1
         lo, hi = TV_RANGES[tv]
         name = f"v9_{index:03d}_{det}_{obj}_{init}"
         specs.append(
@@ -122,6 +138,7 @@ def build_v9_patch_specs(seed: int = 9001) -> list[dict]:
                 "index": index,
                 "detector": det,
                 "objective": obj,
+                "fni_group": fni_group,
                 "init": init,
                 "tv_group": tv,
                 "tv_weight": float(np.exp(rng.uniform(np.log(lo), np.log(hi)))),
@@ -251,11 +268,19 @@ def _targets_native(det, names: list[str]) -> list[int]:
     return [det.class_index(*TARGETS[n]) for n in names]
 
 
-def _pick_boxes(pgt: dict, ids: list[int], gen: torch.Generator, device):
+def fni_group_classes(det, spec: dict) -> set[int]:
+    """Native class indices for a `grounded_fni` spec's focus group (empty = any object)."""
+    pairs = FNI_GROUPS.get(str(spec.get("fni_group") or "any"), ())
+    return {det.class_index(c91, dense) for c91, dense in pairs}
+
+
+def _pick_boxes(pgt: dict, ids: list[int], gen: torch.Generator, device, allowed: set[int]):
     """One pseudo-GT `(box, native_cls)` per background (largest box for eval, random for opt)."""
     boxes, classes = [], []
     for iid in ids:
-        rows = pgt[str(iid)]
+        all_rows = pgt[str(iid)]
+        rows = [r for r in all_rows if int(r[5]) in allowed] if allowed else all_rows
+        rows = rows or all_rows
         j = 0
         if gen is not None:
             j = int(torch.randint(len(rows), (1,), generator=gen, device=gen.device))
@@ -268,10 +293,14 @@ def make_batch(det, spec, patch, bgs, ids, pgt, gen, *, eval_mode=False):
     """EOT-composite a batch and return `(images, r, valid, aux)` for the spec's objective."""
     batch, dev = bgs.shape[0], bgs.device
     objective = spec["objective"]
-    kwargs: dict = {"scale": (0.16, 0.34)} if eval_mode else {}
+    if objective == "spatial_collage":
+        kwargs: dict = {"scale": (0.18, 0.36) if eval_mode else (0.18, 0.38)}
+    else:
+        kwargs = {"scale": (0.16, 0.34)} if eval_mode else {}
     boxes = classes = None
     if objective == "grounded_fni":
-        boxes, classes = _pick_boxes(pgt, ids, None if eval_mode else gen, dev)
+        allowed = fni_group_classes(det, spec)
+        boxes, classes = _pick_boxes(pgt, ids, None if eval_mode else gen, dev, allowed)
         centers, sides = L.grounded_placement(boxes, gen)
         kwargs = {"centers": centers, "sides": sides}
     params = L.eot_params(batch, gen, dev, **kwargs)
@@ -309,7 +338,8 @@ def make_batch(det, spec, patch, bgs, ids, pgt, gen, *, eval_mode=False):
     aux = {"alpha": alpha, "boxes": boxes, "classes": classes, "cover_ok": valid_cover}
     if eval_mode:
         return images, None, None, aux
-    r, valid = L.detector_terms(det, images, mask_fn, cls, roi)
+    topk = 8 if objective == "grounded_fni" else 32
+    r, valid = L.detector_terms(det, images, mask_fn, cls, roi, topk=topk)
     return images, r, valid & valid_cover[:, None], aux
 
 

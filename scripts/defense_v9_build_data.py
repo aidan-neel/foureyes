@@ -82,10 +82,22 @@ def build_pseudo_gt(det: V9Detector, ctx: GenCtx, path: Path) -> dict:
     return table
 
 
-def attempt_pools(spec: dict, attempt: int, train: list[int], pgt: dict, n_opt: int, n_eval: int):
+def attempt_pools(
+    spec: dict, attempt: int, train: list[int], pgt: dict, n_opt: int, n_eval: int, det=None
+):
     """Disjoint opt / eval / init-source train pools from a deterministic per-attempt shuffle."""
     rng = np.random.default_rng(G.hash_u64("v9-pools", spec["name"], attempt))
-    cands = train if spec["objective"] != "grounded_fni" else [i for i in train if str(i) in pgt]
+    if spec["objective"] != "grounded_fni":
+        cands = train
+    else:
+        all_pgt = [i for i in train if str(i) in pgt]
+        allowed = G.fni_group_classes(det, spec) if det is not None else set()
+        focused = (
+            [i for i in all_pgt if any(int(r[5]) in allowed for r in pgt[str(i)])]
+            if allowed
+            else all_pgt
+        )
+        cands = focused if len(focused) >= n_opt + n_eval else all_pgt
     order = [int(cands[int(j)]) for j in rng.permutation(len(cands))]
     if len(order) < n_opt + n_eval:
         raise ValueError(f"{spec['name']}: only {len(order)} usable train backgrounds")
@@ -140,7 +152,7 @@ def gen_patches(args: argparse.Namespace) -> int:
                     break
                 attempt = sum(a["name"] == spec["name"] for a in state["attempts"])
                 det = ctx.use_detector(det_name)
-                pools = attempt_pools(spec, attempt, train, ctx.pgt(spec), n_opt, n_eval)
+                pools = attempt_pools(spec, attempt, train, ctx.pgt(spec), n_opt, n_eval, det=det)
                 meta = G.run_attempt(det, spec, attempt, pools, ctx, patches / "lineages", args)
                 state["attempts"].append(meta)
                 if meta["accepted"]:
