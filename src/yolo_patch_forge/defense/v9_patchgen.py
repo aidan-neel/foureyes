@@ -50,7 +50,7 @@ TARGETS = {
     "potted_plant": (64, 58),
 }
 TARGET_CLASSES = tuple(TARGETS)
-N_OPT_BGS, N_EVAL_BGS, EARLY_STEP = 256, 64, 300
+N_OPT_BGS, N_EVAL_BGS, EARLY_STEP = 256, 64, 160
 _SIGN_WORDS = ("EXIT", "OPEN", "SALE", "CAFE", "PARKING", "STAFF", "ROOM 12", "NO ENTRY")
 
 
@@ -223,7 +223,7 @@ class V9PatchParam(nn.Module):
             if photo is None:
                 raise ValueError(f"{init} needs a photo init image")
             base = torch.tensor(np.array(photo), dtype=torch.float32).permute(2, 0, 1) / 255.0
-            self.raw = nn.Parameter(torch.logit(base.clamp(0.03, 0.97)).to(device))
+            self.raw = nn.Parameter(torch.logit(base.clamp(0.08, 0.92)).to(device))
         elif init == "smooth_multires":
             sizes = (4, 8, 16, 32, 64)
             self.levels = nn.ParameterList(
@@ -321,7 +321,8 @@ def objective_loss(spec, patch, r, valid) -> torch.Tensor:
         loss = L.grounded_fni_loss(r[:, 0], valid[:, 0])
     else:
         loss = L.semantic_fpi_loss(r[:, 0], valid[:, 0])
-    return loss + float(spec["tv_weight"]) * L.tv_loss(patch)
+    tv_scale = 0.25 if objective == "grounded_fni" else 1.0
+    return loss + tv_scale * float(spec["tv_weight"]) * L.tv_loss(patch)
 
 
 def image_success(det, spec, dets, alpha, box, cls) -> bool:
@@ -379,8 +380,8 @@ def run_attempt(det, spec, attempt: int, pools: dict, ctx, out_dir: Path, args) 
     step0 = patch_to_png(param(), folder / "step0_control.png")
     opt_bgs, eval_bgs = ctx.load(pools["opt"]), ctx.load(pools["eval"])
     pgt, n_opt = ctx.pgt(spec), len(pools["opt"])
-    optimizer = torch.optim.Adam(param.parameters(), lr=0.03 if photo is not None else 0.06)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, max(1, args.steps), 0.005)
+    optimizer = torch.optim.Adam(param.parameters(), lr=0.08)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, max(1, args.steps), 0.008)
     gen = torch.Generator(device=dev).manual_seed(seed)
     started, steps_run, early, base0 = time.time(), 0, False, None
     for step in range(1, args.steps + 1):

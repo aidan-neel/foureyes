@@ -13,11 +13,10 @@ import torch
 from yolo_patch_forge.data.datasets import SceneDataset, load_image_tensor
 from yolo_patch_forge.defense import v9_data as D
 from yolo_patch_forge.defense import v9_patchgen as G
-from yolo_patch_forge.defense.v3_letterbox import MODEL_INPUT
 from yolo_patch_forge.defense.v4_build import COCO, V3_MANIFEST
 from yolo_patch_forge.defense.v9_patch_losses import QC_MIN_DELTA, QC_MIN_RMS, V9Detector
 
-PGT_MIN_SCORE, PGT_MIN_SIDE = 0.5, 0.08
+PGT_MIN_SCORE, PGT_MIN_SIDE, OPT_SIZE = 0.5, 0.08, 512
 DRY_RUN_BOX = [0.3, 0.3, 0.7, 0.7, 1.0]
 
 
@@ -42,8 +41,8 @@ class GenCtx:
         return self.det
 
     def load(self, ids) -> torch.Tensor:
-        """`(N, 3, 640, 640)` uint8 gray-letterboxed backgrounds on the device."""
-        tensors = [load_image_tensor(self.paths[int(i)], MODEL_INPUT, "cpu")[0] for i in ids]
+        """`(N, 3, 512, 512)` uint8 gray-letterboxed backgrounds on the device."""
+        tensors = [load_image_tensor(self.paths[int(i)], OPT_SIZE, "cpu")[0] for i in ids]
         u8 = (torch.cat(tensors) * 255.0 + 0.5).clamp(0, 255).to(torch.uint8)
         return u8.to(self.device)
 
@@ -53,7 +52,7 @@ class GenCtx:
             return {}
         name = spec["detector"]
         if name not in self._pgt:
-            path = self.out / "patches" / "pseudo_gt" / f"{name}.json"
+            path = self.out / "patches" / "pseudo_gt" / f"{name}_{OPT_SIZE}.json"
             self._pgt[name] = build_pseudo_gt(self.use_detector(name), self, path)
         return self._pgt[name]
 
@@ -73,7 +72,7 @@ def build_pseudo_gt(det: V9Detector, ctx: GenCtx, path: Path) -> dict:
             rows = []
             triples = zip(boxes.tolist(), scores.tolist(), labels.tolist(), strict=True)
             for box, score, label in triples:
-                x1, y1, x2, y2 = (float(v) / MODEL_INPUT for v in box)
+                x1, y1, x2, y2 = (float(v) / OPT_SIZE for v in box)
                 if score >= PGT_MIN_SCORE and min(x2 - x1, y2 - y1) >= PGT_MIN_SIDE:
                     rows.append([x1, y1, x2, y2, float(score), int(label)])
             if rows:
@@ -196,7 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--device", default="cuda")
     g.add_argument("--max-lineages", type=int, default=80)
     g.add_argument("--max-attempts", type=int, default=120, help="total attempt budget")
-    g.add_argument("--steps", type=int, default=500)
+    g.add_argument("--steps", type=int, default=300)
     g.add_argument("--batch-size", type=int, default=4)
     g.add_argument("--n-opt", type=int, default=G.N_OPT_BGS)
     g.add_argument("--n-eval", type=int, default=G.N_EVAL_BGS)

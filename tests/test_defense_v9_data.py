@@ -203,15 +203,15 @@ def test_rms_blur_diff():
 
 def test_qc_accept_reject():
     assert L.qc_decision(0.6, 0.3, 0.07)["accepted"]
-    assert L.qc_decision(0.55, 0.30, 0.06)["accepted"]
+    assert L.qc_decision(0.55, 0.30, L.QC_MIN_RMS)["accepted"]
     assert not L.qc_decision(0.5, 0.3, 0.1)["accepted"]
-    assert not L.qc_decision(0.9, 0.1, 0.05)["accepted"]
+    assert not L.qc_decision(0.9, 0.1, L.QC_MIN_RMS - 0.01)["accepted"]
     assert not L.qc_decision(float("nan"), 0.1, 0.5)["accepted"]
     out = L.qc_decision(0.75, 0.25, 0.2)
     assert out["delta_success"] == pytest.approx(0.5) and out["success_step0"] == 0.25
-    assert L.early_stop_ok(0.7, 0.25, 0.09)
-    assert not L.early_stop_ok(0.6, 0.25, 0.09)
-    assert not L.early_stop_ok(0.9, 0.25, 0.07)
+    assert L.early_stop_ok(0.7, 0.25, L.EARLY_STOP_RMS + 0.01)
+    assert not L.early_stop_ok(0.6, 0.25, L.EARLY_STOP_RMS + 0.01)
+    assert not L.early_stop_ok(0.9, 0.25, L.EARLY_STOP_RMS - 0.01)
 
 
 def test_run_attempt_dry_run_writes_step0_patch_and_meta(specs, tmp_path):
@@ -421,7 +421,7 @@ def test_script_subcommand_help(cmd, flags, capsys):
 def test_script_defaults_and_audit_subcommand(tmp_path, capsys):
     module = _load_script()
     args = module.build_parser().parse_args(["gen-patches"])
-    assert (args.max_lineages, args.max_attempts, args.steps) == (80, 120, 500)
+    assert (args.max_lineages, args.max_attempts, args.steps) == (80, 120, 300)
     assert (args.batch_size, args.n_opt, args.n_eval) == (4, 256, 64)
     assert module.build_parser().parse_args(["render-data"]).seed == 9009
     manifest = _split_manifest(tmp_path)

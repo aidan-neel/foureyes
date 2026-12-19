@@ -10,9 +10,9 @@ import torch
 import torch.nn.functional as F
 
 QC_MIN_DELTA = 0.25
-QC_MIN_RMS = 0.06
+QC_MIN_RMS = 0.035
 EARLY_STOP_DELTA = 0.40
-EARLY_STOP_RMS = 0.08
+EARLY_STOP_RMS = 0.045
 MAX_BOX_COVER = 0.5
 _NEG = -1e4
 
@@ -185,16 +185,16 @@ def collage_loss(r: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
 
 
 def grounded_fni_loss(r: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
-    """Minimize `mean_g LME_{a in A(g)} z_a[cls_g]` over pseudo-GT boxes with anchors."""
-    return _valid_mean(r, valid)
+    """Focus FNI gradient on still-detected pseudo-GT boxes (`softplus(r + 1.5)`)."""
+    return _valid_mean(F.softplus(r + 1.5), valid)
 
 
 def grounded_placement(
     boxes: torch.Tensor,
     gen: torch.Generator,
     *,
-    cover: tuple[float, float] = (0.12, 0.34),
-    beside_p: float = 0.35,
+    cover: tuple[float, float] = (0.24, 0.46),
+    beside_p: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Centers `(B, 2)` and sides `(B,)` placing a patch on or beside each pseudo-GT box.
 
