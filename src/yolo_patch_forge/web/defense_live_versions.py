@@ -12,9 +12,10 @@ from pydantic import BaseModel
 from yolo_patch_forge.defense.detectors.segnet_v3 import V3InferenceConfig
 from yolo_patch_forge.web import defense_live_render as render
 
-LiveVersion = Literal["v3", "v4", "v5", "v6", "v7"]
-VERSION_ORDER: tuple[LiveVersion, ...] = ("v7", "v6", "v5", "v4", "v3")
+LiveVersion = Literal["v3", "v4", "v5", "v6", "v7", "v8"]
+VERSION_ORDER: tuple[LiveVersion, ...] = ("v8", "v7", "v6", "v5", "v4", "v3")
 VERSION_DIRS: dict[LiveVersion, str] = {
+    "v8": "defense_v8",
     "v7": "defense_v7",
     "v6": "defense_v6",
     "v5": "defense_v5",
@@ -22,6 +23,7 @@ VERSION_DIRS: dict[LiveVersion, str] = {
     "v3": "defense_v3",
 }
 VERSION_LABELS: dict[LiveVersion, str] = {
+    "v8": "v8 (Fable Fast)",
     "v7": "v7 (Fable 3x)",
     "v6": "v6 (Motion)",
     "v5": "v5 (Webcam)",
@@ -29,6 +31,7 @@ VERSION_LABELS: dict[LiveVersion, str] = {
     "v3": "v3 (Legacy)",
 }
 VERSION_DOWNLOAD_NAMES: dict[LiveVersion, tuple[str, str]] = {
+    "v8": ("v8_opus", "v8_fable"),
     "v7": ("v7_opus", "v7_fable"),
     "v6": ("v6_opus_89_142fps", "v6_fable_91_30fps"),
     "v5": ("v5_opus_90_142fps", "v5_fable_94_30fps"),

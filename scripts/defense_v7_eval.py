@@ -323,79 +323,9 @@ def cmd_freeze(args) -> int:
 
 
 def cmd_held_out(args) -> int:
-    from yolo_patch_forge.defense.detectors.segnet_v3 import V3DetectorEngine, V3InferenceConfig
-    from yolo_patch_forge.defense.v7_heldout import (
-        GENUINE,
-        HELD_OUT,
-        load_held_out,
-        per_frame_rows,
-        physical_score,
-        prior_recorded_hits,
-        recorded_gate,
-        render_recorded_contact,
-        score_frames,
-        suite_metrics,
-    )
+    from yolo_patch_forge.defense.v7_heldout import run_held_out
 
-    out_dir: Path = args.output_dir
-    frozen_path = out_dir / FROZEN_NAME
-    if not frozen_path.is_file():
-        raise SystemExit(f"{frozen_path} missing: run `freeze` before any held-out evaluation")
-    if (out_dir / RESULTS_NAME).exists():
-        raise SystemExit(f"{out_dir / RESULTS_NAME} exists: held-out evaluation is one-shot")
-    if args.smoke and out_dir.resolve() == V7_DIR.resolve():
-        raise SystemExit("--smoke is for debugging only and refuses the canonical v7 dir")
-    frozen = json.loads(frozen_path.read_text())
-    for name, digest in frozen["checkpoints"].items():
-        if sha256_file(Path(name)) != digest:
-            raise SystemExit(f"{name} changed since freeze; restore the frozen file")
-    head, _ = git_state(Path("."))
-    if head != frozen["git_head"]:
-        print(f"[held-out] WARNING: HEAD {head[:10]} != frozen {frozen['git_head'][:10]}")
-
-    thr5, thr1 = float(frozen["val"]["thr_at_5"]), float(frozen["val"]["thr_at_1"])
-    pixel = float(frozen["val"]["pixel_threshold"])
-    flagged = float(frozen["val"]["flagged_pixel_threshold"])
-    engine = V3DetectorEngine(V3InferenceConfig.model_validate(frozen["inference"]), args.device)
-    results: dict = {"label": frozen["label"], "thr_at_5": thr5, "thr_at_1": thr1, "suites": {}}
-    rows: list[dict] = []
-    for suite in (*HELD_OUT, "recorded"):
-        records, cache = load_held_out(suite)
-        if args.smoke and suite != "recorded":
-            records = records[: args.smoke]
-        keep = set(GENUINE) if suite == "recorded" else set()
-        frames = score_frames(
-            engine,
-            suite,
-            records,
-            cache,
-            thr5=thr5,
-            pixel=pixel,
-            flagged_pixel=flagged,
-            keep_probs=keep,
-        )
-        rows += per_frame_rows(frames, thr5, thr1)
-        print(f"[held-out] {suite}: {len(frames)} frames")
-        if suite != "recorded":
-            results["suites"][suite] = suite_metrics(frames, thr5, thr1)
-            continue
-        results["recorded"] = recorded_gate(frames, thr5, prior_recorded_hits())
-        recipe = {**frozen["mitigation"], "flagged_pixel_threshold": flagged}
-        sheet = out_dir / "visuals" / f"{frozen['label']}_recorded_contact.png"
-        results["recorded"]["contact_sheet"] = str(
-            render_recorded_contact(frames, cache, thr5, recipe, sheet)
-        )
-
-    rec = results["recorded"]
-    apricot = results["suites"]["apricot"]["tpr_at_5"]
-    results["physical_score"] = physical_score(apricot, rec["genuine_hits"] / rec["genuine_total"])
-    results["frozen_sha256"] = sha256_file(frozen_path)
-    results["scored_utc"] = datetime.now(UTC).isoformat()
-    results["smoke"] = args.smoke or None
-    (out_dir / "per_frame_scores.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    _write_json(out_dir / RESULTS_NAME, results)
-    print(json.dumps({k: results[k] for k in ("physical_score", "suites")}, indent=1))
-    print(f"recorded: {rec['genuine_hits']}/22, regressions {rec['regressions']}")
+    run_held_out(args.output_dir, args.device, args.smoke, canonical=V7_DIR)
     return 0
 
 

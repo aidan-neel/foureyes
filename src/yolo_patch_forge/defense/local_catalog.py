@@ -144,6 +144,32 @@ MODEL_SPECS: dict[str, LocalModelSpec] = {
         cascade_gray_zone=None,
         use_roi=True,
     ),
+    "v8_fable": LocalModelSpec(
+        name="v8_fable",
+        tier="fable",
+        label="v8_fable",
+        assets=(
+            CheckpointAsset(
+                local_rel="runs/defense_v8/exports/v8_fable.pt",
+                cache_name="v8_fable.pt",
+                forge_id="foureyes_v8_fable",
+                release_tag="foureyes-v8.0",
+                release_asset="v8_fable.pt",
+            ),
+        ),
+        # Placeholder shape and thresholds until v8 is frozen; replace with the frozen values.
+        thr_at_1=7.5,
+        thr_at_5=2.5,
+        pixel_threshold=0.30,
+        flagged_pixel_threshold=0.15,
+        input_size=512,
+        scales=(1.0,),
+        fusion_mode="prob",
+        scale_fusion="mean",
+        cascade_gray_zone=(None, 4.0),
+        use_roi=False,
+        collapse_fpn=True,
+    ),
     "v7_fable": LocalModelSpec(
         name="v7_fable",
         tier="fable",

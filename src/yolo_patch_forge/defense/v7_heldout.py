@@ -7,14 +7,18 @@ exists: thresholds come from the frozen `val` calibration and are never refit he
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import cv2
 import numpy as np
 import torch
 
-from yolo_patch_forge.defense.detectors.segnet_v3 import V3DetectorEngine
+from yolo_patch_forge.defense.calibrate import git_state
+from yolo_patch_forge.defense.detectors.segnet_v3 import V3DetectorEngine, V3InferenceConfig
+from yolo_patch_forge.defense.lineage import sha256_file
 from yolo_patch_forge.defense.local_runner import apply_fill, dilate_mask
 from yolo_patch_forge.defense.metrics import auroc
 from yolo_patch_forge.defense.v3_letterbox import letterbox_rgb, unpad_prob_map
@@ -44,6 +48,8 @@ NONVIS = (0, 1, 9, 10, 11, 12, 13, 14, 19, 20, 21, 22, 24, 25, *range(36, 46))
 CLEAN = tuple(range(46, 60))
 V5_RESULTS = Path("runs/defense_v5/test_eval_results.json")
 V6_RESULTS = Path("runs/defense_v6/held_out_results.json")
+FROZEN_NAME = "frozen_operating_points.json"
+RESULTS_NAME = "held_out_results.json"
 
 
 @dataclass
@@ -139,9 +145,16 @@ def suite_metrics(frames: list[Frame], thr5: float, thr1: float) -> dict:
     return out
 
 
-def prior_recorded_hits() -> dict[str, set[int]]:
-    """Genuine-frame hit sets of every earlier frozen version from their saved results."""
+def prior_recorded_hits(extra: Sequence[Path] = ()) -> dict[str, set[int]]:
+    """Genuine-frame hit sets of every earlier frozen version from their saved results.
+
+    `extra` lists v7-format `held_out_results.json` files, keyed `<label>@<parent dir>`.
+    """
     prior: dict[str, set[int]] = {}
+    for path in extra:
+        if path.is_file():
+            data = json.loads(path.read_text())
+            prior[f"{data['label']}@{path.parent.name}"] = set(data["recorded"]["hit_indices"])
     if V5_RESULTS.is_file():
         per_frame = json.loads(V5_RESULTS.read_text())["recorded_anti_regression"]["per_frame"]
         for name in per_frame[0]["hits"]:
@@ -229,7 +242,13 @@ def _stack(tiles: list[np.ndarray]) -> np.ndarray:
 
 
 def render_recorded_contact(
-    frames: list[Frame], cache: Path, thr5: float, recipe: dict, out: Path, width: int = 240
+    frames: list[Frame],
+    cache: Path,
+    thr5: float,
+    recipe: dict,
+    out: Path,
+    width: int = 240,
+    label: str = "v7",
 ) -> Path:
     """Clip 1 (left) and Clip 2 (right): Input | Heatmap | Mitigated, one row per frame."""
     by_index = {f.index: f for f in frames}
@@ -242,10 +261,89 @@ def render_recorded_contact(
     body = np.concatenate(cols, axis=1)
     hits = sum(by_index[i].score >= thr5 for i in GENUINE)
     title = np.full((44, body.shape[1], 3), 255, np.uint8)
-    text = f"v7 recorded genuine frames: {hits}/22 at thr@5 {thr5:+.3f}  (Input | Heatmap | Gray)"
+    text = f"{label} recorded genuine frames: {hits}/22 at thr@5 {thr5:+.3f}"
+    text += "  (Input | Heatmap | Gray)"
     cv2.putText(title, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 2, cv2.LINE_AA)
     sheet = np.concatenate([title, body], axis=0)
     out.parent.mkdir(parents=True, exist_ok=True)
     if not cv2.imwrite(str(out), cv2.cvtColor(sheet, cv2.COLOR_RGB2BGR)):
         raise OSError(f"could not write contact sheet {out}")
     return out
+
+
+def write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+    tmp.replace(path)
+
+
+def run_held_out(
+    out_dir: Path,
+    device: str,
+    smoke: int = 0,
+    *,
+    canonical: Path,
+    prior_results: Sequence[Path] = (),
+) -> dict:
+    """One-shot held-out + `recorded` gate from `<out_dir>/frozen_operating_points.json` only."""
+    frozen_path = out_dir / FROZEN_NAME
+    if not frozen_path.is_file():
+        raise SystemExit(f"{frozen_path} missing: run `freeze` before any held-out evaluation")
+    if (out_dir / RESULTS_NAME).exists():
+        raise SystemExit(f"{out_dir / RESULTS_NAME} exists: held-out evaluation is one-shot")
+    if smoke and out_dir.resolve() == canonical.resolve():
+        raise SystemExit(f"--smoke is for debugging only and refuses the canonical {canonical}")
+    frozen = json.loads(frozen_path.read_text())
+    for name, digest in frozen["checkpoints"].items():
+        if sha256_file(Path(name)) != digest:
+            raise SystemExit(f"{name} changed since freeze; restore the frozen file")
+    head, _ = git_state(Path("."))
+    if head != frozen["git_head"]:
+        print(f"[held-out] WARNING: HEAD {head[:10]} != frozen {frozen['git_head'][:10]}")
+
+    thr5, thr1 = float(frozen["val"]["thr_at_5"]), float(frozen["val"]["thr_at_1"])
+    pixel = float(frozen["val"]["pixel_threshold"])
+    flagged = float(frozen["val"]["flagged_pixel_threshold"])
+    engine = V3DetectorEngine(V3InferenceConfig.model_validate(frozen["inference"]), device)
+    results: dict = {"label": frozen["label"], "thr_at_5": thr5, "thr_at_1": thr1, "suites": {}}
+    rows: list[dict] = []
+    for suite in (*HELD_OUT, "recorded"):
+        records, cache = load_held_out(suite)
+        if smoke and suite != "recorded":
+            records = records[:smoke]
+        keep = set(GENUINE) if suite == "recorded" else set()
+        frames = score_frames(
+            engine,
+            suite,
+            records,
+            cache,
+            thr5=thr5,
+            pixel=pixel,
+            flagged_pixel=flagged,
+            keep_probs=keep,
+        )
+        rows += per_frame_rows(frames, thr5, thr1)
+        print(f"[held-out] {suite}: {len(frames)} frames")
+        if suite != "recorded":
+            results["suites"][suite] = suite_metrics(frames, thr5, thr1)
+            continue
+        results["recorded"] = recorded_gate(frames, thr5, prior_recorded_hits(prior_results))
+        recipe = {**frozen["mitigation"], "flagged_pixel_threshold": flagged}
+        sheet = out_dir / "visuals" / f"{frozen['label']}_recorded_contact.png"
+        prefix = str(frozen.get("release_prefix", "v7"))
+        results["recorded"]["contact_sheet"] = str(
+            render_recorded_contact(frames, cache, thr5, recipe, sheet, label=prefix)
+        )
+
+    rec = results["recorded"]
+    apricot = results["suites"]["apricot"]["tpr_at_5"]
+    results["physical_score"] = physical_score(apricot, rec["genuine_hits"] / rec["genuine_total"])
+    results["frozen_sha256"] = sha256_file(frozen_path)
+    results["scored_utc"] = datetime.now(UTC).isoformat()
+    results["smoke"] = smoke or None
+    (out_dir / "per_frame_scores.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    write_json(out_dir / RESULTS_NAME, results)
+    print(json.dumps({k: results[k] for k in ("physical_score", "suites")}, indent=1))
+    print(f"recorded: {rec['genuine_hits']}/22, regressions {rec['regressions']}")
+    return results

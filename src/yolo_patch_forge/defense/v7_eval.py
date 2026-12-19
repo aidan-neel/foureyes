@@ -48,6 +48,7 @@ from yolo_patch_forge.defense.v7_ablation import PIXEL_THRESHOLD, STRESS, VAL_CA
 V7_DIR = Path("runs/defense_v7")
 POOL12 = ScoreRule(kind="pool12")
 FUSIONS = ("logit", "prob")
+GUARD_FUSIONS = (*FUSIONS, "soft_or")
 CONFIRM = {
     "val_confirm": None,
     "val_confirm_physical": V4_CACHE_DIR,
@@ -173,20 +174,30 @@ class FusedV7Guard(nn.Module):
     """`(B, 3, S, S)` RGB in [0, 1] at the model input size -> (probs@640, pool12 score).
 
     Each model's logits are upsampled to 640 before fusion, matching `V3DetectorEngine`
-    order. Fusion and scoring run in float32 so the prob-mode logit clamp stays finite in FP16.
+    order. Fusion and scoring run in float32 so the prob/soft_or logit clamps stay finite in
+    FP16. `cascade_hi` reproduces the engine's `(None, hi)` cascade per frame with a select.
     """
 
-    def __init__(self, models: Sequence[nn.Module], fusion_mode: str = "logit") -> None:
+    def __init__(
+        self,
+        models: Sequence[nn.Module],
+        fusion_mode: str = "logit",
+        cascade_hi: float | None = None,
+    ) -> None:
         super().__init__()
-        if fusion_mode not in FUSIONS:
-            raise ValueError(f"fusion must be one of {FUSIONS}")
+        if fusion_mode not in GUARD_FUSIONS:
+            raise ValueError(f"fusion must be one of {GUARD_FUSIONS}")
         self.models = nn.ModuleList(models)
         self.fusion_mode = fusion_mode
         self.weights = tuple(1.0 / len(models) for _ in models)
+        self.cascade_hi = cascade_hi if len(models) == 2 else None
 
     def forward(self, images: Tensor) -> tuple[Tensor, Tensor]:
         maps = [_resize(model(images).float(), MODEL_INPUT) for model in self.models]
         logits = maps[0] if len(maps) == 1 else _fuse_logits(maps, self.weights, self.fusion_mode)
+        if self.cascade_hi is not None:
+            keep = pool_peaks(maps[0], (12,))[:, 0] >= self.cascade_hi
+            logits = torch.where(keep[:, None, None, None], maps[0], logits)
         return logits.sigmoid(), pool_peaks(logits, (12,))[:, 0]
 
 
@@ -214,10 +225,11 @@ def fp16_finite_report(guard: nn.Module, size: int, device: str) -> dict:
         except RuntimeError as error:  # e.g. FP32-pinned forensics branch under pure FP16
             out[name] = {"finite": False, "error": str(error).splitlines()[0][:200]}
             continue
-        out[name] = {
+        value, peak = float(score.float().reshape(-1)[0]), float(probs.float().max())
+        out[name] = {  # NaN/inf become None so the selection JSON stays strict
             "finite": bool(torch.isfinite(probs).all() and torch.isfinite(score).all()),
-            "score": float(score.float().reshape(-1)[0]),
-            "max_prob": float(probs.float().max()),
+            "score": value if math.isfinite(value) else None,
+            "max_prob": peak if math.isfinite(peak) else None,
         }
     return {"all_finite": all(v["finite"] for v in out.values()), "inputs": out}
 
@@ -324,12 +336,16 @@ def score_suite(
     records: list[V3SampleRecord],
     folder: Path | None,
     members: dict[str, V3DetectorEngine],
-    candidates: dict[str, tuple[tuple[str, ...], str]],
+    candidates: dict[str, tuple],
     *,
     batch_size: int = 4,
     num_workers: int = 4,
 ) -> dict[str, dict[str, np.ndarray]]:
-    """Score every candidate (member keys + fusion) once per batch, sharing member logits."""
+    """Score every candidate `(keys, fusion[, cascade_hi])` per batch, sharing member logits.
+
+    A `cascade_hi` pair keeps member 0 alone wherever its pool12 score is >= `cascade_hi`,
+    exactly like the engine's `cascade_gray_zone=(None, cascade_hi)`.
+    """
     rows: dict[str, dict[str, list]] = {name: defaultdict(list) for name in candidates}
     loader = DataLoader(ValFrames(records, folder), batch_size=batch_size, num_workers=num_workers)
     cursor = 0
@@ -337,10 +353,13 @@ def score_suite(
         batch = images.float() / 255
         logits = {key: engine(batch)[1].float() for key, engine in members.items()}
         recs, cursor = records[cursor : cursor + len(images)], cursor + len(images)
-        for name, (keys, fusion) in candidates.items():
+        for name, (keys, fusion, *cascade) in candidates.items():
             maps = [logits[k] for k in keys]
             n = len(maps)
             fused = maps[0] if n == 1 else _fuse_logits(maps, (1 / n,) * n, fusion)
+            if n == 2 and cascade and cascade[0] is not None:
+                keep = score_logits(maps[0], POOL12) >= cascade[0]
+                fused = torch.where(keep[:, None, None, None], maps[0], fused)
             scores = score_logits(fused, POOL12).cpu().numpy()
             preds = (fused.sigmoid() >= PIXEL_THRESHOLD).cpu().numpy()[:, 0]
             row = rows[name]

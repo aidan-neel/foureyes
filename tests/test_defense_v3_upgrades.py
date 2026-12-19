@@ -273,8 +273,11 @@ def test_cascade_and_fusion_config_validation() -> None:
     assert V3InferenceConfig().fusion_mode == "logit"
     with pytest.raises(ValueError, match="lo < hi"):
         V3InferenceConfig(cascade_gray_zone=(2.0, 1.0))
-    with pytest.raises(ValueError, match="two checkpoints"):
-        V3InferenceConfig(checkpoints=(Path("one.pt"),), cascade_gray_zone=(0.0, 1.0))
+    with pytest.raises(ValueError, match="two checkpoints or one bundle"):
+        V3InferenceConfig(checkpoints=(Path("a.pt"),) * 3, cascade_gray_zone=(0.0, 1.0))
+    bundle = V3InferenceConfig(checkpoints=(Path("one.pt"),), cascade_gray_zone=(0.0, 1.0))
+    with pytest.raises(ValueError, match="exactly two models"):
+        V3DetectorEngine(bundle, "cpu", models=[nn.Identity()])
 
 
 def _write_flag_suite(folder: Path) -> None:

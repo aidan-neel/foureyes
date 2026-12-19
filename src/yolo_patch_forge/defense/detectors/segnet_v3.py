@@ -319,14 +319,12 @@ class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
                 raise ValueError("cascade_gray_zone needs at least one bound")
             if lo is not None and hi is not None and lo >= hi:
                 raise ValueError("cascade_gray_zone needs lo < hi")
-            if self.checkpoints and len(self.checkpoints) != 2:
-                raise ValueError("cascade_gray_zone requires exactly two checkpoints")
+            if len(self.checkpoints) > 2:  # one path may be a 2-model cascade bundle
+                raise ValueError("cascade_gray_zone takes two checkpoints or one bundle")
         if self.weights is None:
             return self
-
         if not self.weights or min(self.weights) < 0 or sum(self.weights) <= 0:
             raise ValueError("ensemble weights must be nonnegative with a positive sum")
-
         if self.checkpoints and len(self.weights) != len(self.checkpoints):
             raise ValueError("supply one weight per checkpoint")
 
@@ -356,6 +354,8 @@ class V3DetectorEngine:
         weights = config.weights or (1.0,) * len(models)
         if not models or len(weights) != len(models):
             raise ValueError("supply at least one model and a matching number of weights")
+        if config.cascade_gray_zone is not None and len(models) != 2:
+            raise ValueError("cascade_gray_zone requires exactly two models")
 
         branches = [m for m in models if isinstance(m, PatchSegNetV3) and m.use_recon_ae]
         if config.use_recon_ae and not branches:
