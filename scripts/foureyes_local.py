@@ -52,7 +52,7 @@ from yolo_patch_forge.defense.local_runner import (  # noqa: E402
     resolve_model_spec,
     run_frame_pipeline,
 )
-from yolo_patch_forge.defense.v6_temporal import TemporalPatchTracker  # noqa: E402
+from yolo_patch_forge.defense.v10_stabilizer import V10Stabilizer  # noqa: E402
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
@@ -68,6 +68,7 @@ class _LatestFrameCapture:
         self._stop = threading.Event()
         self._frame: np.ndarray | None = None
         self._seq = 0
+        self._capture_ms = 0.0
         self._failed = False
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
@@ -79,23 +80,26 @@ class _LatestFrameCapture:
                 self._failed = True
                 time.sleep(0.01)
                 continue
+            captured_ms = time.monotonic() * 1000.0
             with self._lock:
                 self._frame = bgr
                 self._seq += 1
+                self._capture_ms = captured_ms
                 self._failed = False
 
     def read(
         self, last_seq: int, *, wait_new: bool, timeout_s: float = 2.0
-    ) -> tuple[np.ndarray | None, int]:
+    ) -> tuple[np.ndarray | None, int, float]:
+        """Return `(bgr, seq, capture_ms)`; `seq` only advances when a fresh frame is decoded."""
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             with self._lock:
                 if self._frame is not None and (not wait_new or self._seq != last_seq):
-                    return self._frame.copy(), self._seq
+                    return self._frame.copy(), self._seq, self._capture_ms
                 if self._failed and self._frame is None:
-                    return None, last_seq
+                    return None, last_seq, 0.0
             time.sleep(0.001)
-        return None, last_seq
+        return None, last_seq, 0.0
 
     def close(self) -> None:
         self._stop.set()
@@ -279,7 +283,7 @@ def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
     source: int | str = int(args.source) if args.source.isdigit() else args.source
     detector.warmup(2)
     reader = _LatestFrameCapture(source)
-    tracker: TemporalPatchTracker | None = TemporalPatchTracker() if args.temporal else None
+    tracker: V10Stabilizer | None = V10Stabilizer() if args.temporal else None
     gate: LocalGate = args.gate
     fill_method: LocalFill = args.fill
     last_seq = -1
@@ -295,7 +299,7 @@ def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
     )
     try:
         while args.max_frames <= 0 or frames < args.max_frames:
-            bgr, last_seq = reader.read(last_seq, wait_new=not args.uncapped)
+            bgr, last_seq, capture_ms = reader.read(last_seq, wait_new=not args.uncapped)
             if bgr is None:
                 break
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
@@ -306,7 +310,8 @@ def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
                 fill_method=fill_method,
                 dilation_px=args.dilation,
                 tracker=tracker,
-                context_key=f"{detector.spec.name}:{args.source}",
+                source_seq=last_seq,
+                capture_ms=capture_ms,
             )
             now = time.perf_counter()
             dt = max(now - prev_t, 1e-6)
@@ -355,9 +360,9 @@ def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
                 detector = _build_detector(target, args)
                 model_ms_ema = None
                 if tracker is not None:
-                    tracker.reset()
+                    tracker = V10Stabilizer()
             elif key == ord("t"):
-                tracker = None if tracker is not None else TemporalPatchTracker()
+                tracker = None if tracker is not None else V10Stabilizer()
                 print(f"[foureyes] temporal tracker: {'ON' if tracker is not None else 'OFF'}")
             elif key == ord("f"):
                 fill_method = "svd80" if fill_method == "gray" else "gray"
@@ -399,7 +404,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fill", choices=("gray", "svd80"), default="gray")
     parser.add_argument("--dilation", type=int, default=12)
     parser.add_argument(
-        "--temporal", action="store_true", help="Enable <0.4ms temporal patch tracking."
+        "--temporal",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="v10 anti-flicker stabilizer on live camera/RTSP (default on; --no-temporal).",
     )
     parser.add_argument(
         "--uncapped", action="store_true", help="Re-run inference without waiting on 30 FPS camera."

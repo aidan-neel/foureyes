@@ -1,5 +1,7 @@
-import { SegmentedControl } from "@neel-ui/react";
-import type { TrackState } from "../api/schema";
+import { Download } from "@mynaui/icons-react";
+import { Pill, SegmentedControl } from "@neel-ui/react";
+import type { LiveDownloadFile, LiveFrameResponse, TrackState } from "../api/schema";
+import { Stat } from "./media";
 
 export const TRACK_STATE_LABELS = {
   confirmed: "CONFIRMED",
@@ -96,5 +98,114 @@ export function Choice<Value extends string>({
         onValueChange={onChange}
       />
     </div>
+  );
+}
+
+export const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+/** Monotonic per-stream camera frame counter; `seq` only advances on a fresh frame. */
+export interface FrameClock {
+  seq: number;
+  captureMs: number;
+  mediaTime: number;
+}
+
+export const newFrameClock = (): FrameClock => ({ seq: 0, captureMs: 0, mediaTime: -1 });
+
+/** Counts presented frames via requestVideoFrameCallback; false when the browser lacks it. */
+export function watchVideoFrames(
+  video: HTMLVideoElement,
+  clock: () => FrameClock,
+  active: () => boolean,
+): boolean {
+  if (typeof video.requestVideoFrameCallback !== "function") return false;
+  const onFrame = (now: number) => {
+    if (!active()) return;
+    const current = clock();
+    current.seq += 1;
+    current.captureMs = now;
+    video.requestVideoFrameCallback(onFrame);
+  };
+  video.requestVideoFrameCallback(onFrame);
+  return true;
+}
+
+/** Fallback when frame callbacks are missing: treat any `currentTime` advance as a new frame. */
+export function tickByMediaTime(video: HTMLVideoElement, clock: FrameClock): void {
+  if (video.currentTime === clock.mediaTime) return;
+  clock.mediaTime = video.currentTime;
+  clock.seq += 1;
+  clock.captureMs = performance.now();
+}
+
+export function CheckpointDownloads({ downloads }: { readonly downloads: LiveDownloadFile[] }) {
+  return (
+    <section aria-label="Download checkpoints" className={`flex flex-col gap-2 ${PANEL}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-fg text-sm">Download Checkpoints</span>
+        <span className="text-fg-muted text-meta">
+          Direct download for local M5 Pro / Localizer porting
+        </span>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {downloads.map((item) => (
+          <a
+            key={item.id}
+            href={item.url}
+            download={item.filename}
+            className="inline-flex items-center gap-1.5 rounded-md bg-surface px-2.5 py-1.5 font-medium text-fg text-xs shadow-[inset_0_0_0_1px_var(--color-line)] transition-colors hover:bg-hover"
+          >
+            <Download className="h-3.5 w-3.5 text-fg-muted" />
+            <span>{item.label}</span>
+            <span className="text-fg-muted">({formatBytes(item.size_bytes)})</span>
+          </a>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+interface LiveReadoutProps {
+  readonly frame: LiveFrameResponse | null;
+  readonly fps: number | null;
+  readonly temporal: boolean;
+}
+
+export function LiveReadout({ frame, fps, temporal }: LiveReadoutProps) {
+  const yoloCount = `${frame?.before_detections.length ?? 0} → ${frame?.after_detections.length ?? 0}`;
+  return (
+    <section aria-label="Live readout" className={`flex flex-col gap-3 ${PANEL}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Pill tone={frame ? (frame.flagged ? "danger" : "success") : "neutral"} dot>
+          {frame ? (frame.flagged ? "PATCH DETECTED" : "CLEAN") : "READY"}
+        </Pill>
+        {frame && temporal && frame.track_state && frame.track_state !== "clean" ? (
+          <Pill size="sm" tone={trackStateTone(frame.track_state)} dot>
+            {TRACK_STATE_LABELS[frame.track_state]}
+          </Pill>
+        ) : null}
+        <span className="text-fg-muted text-meta">
+          {frame
+            ? `${frame.mode === "cascade" ? "Fable" : frame.mode === "haiku" ? "Haiku" : "Opus"} · ${FILL_LABELS[frame.fill]} · dilation ${frame.dilation_px} px · pixel ${frame.pixel_threshold.toFixed(2)}`
+            : "Start the webcam, start an RTSP stream, or upload a photo to see live patch detection."}
+        </span>
+      </div>
+      {frame ? (
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-3 lg:grid-cols-6">
+          <Stat label="Score" value={formatScore(frame.score)} />
+          <Stat
+            label={`Threshold (${frame.gate === "recall" ? "@5%" : "@1%"})`}
+            value={formatScore(frame.threshold)}
+          />
+          <Stat label="Latency" value={`${frame.latency_ms.toFixed(0)} ms`} />
+          <Stat label="FPS" value={fps === null ? "–" : fps.toFixed(1)} />
+          <Stat
+            label="Masked px"
+            value={`${frame.mask_pixels} (${(frame.mask_frac * 100).toFixed(1)}%)`}
+          />
+          <Stat label="YOLO objects" value={yoloCount} />
+        </dl>
+      ) : null}
+    </section>
   );
 }

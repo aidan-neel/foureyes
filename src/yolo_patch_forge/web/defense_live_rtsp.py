@@ -85,6 +85,8 @@ class RtspStreamManager:
         self._capture: Any = None
         self._frame: np.ndarray | None = None
         self._frame_count = 0
+        self._frame_seq = 0
+        self._capture_ms = 0.0
         self._url_redacted: str | None = None
         self._error: str | None = None
         self._active = False
@@ -158,11 +160,14 @@ class RtspStreamManager:
                     error = "RTSP stream ended or returned no frame"
                     break
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                captured_ms = time.monotonic() * 1000.0
                 with self._lock:
                     if self._stop_event is not stop_event:
                         break
                     self._frame = rgb
                     self._frame_count += 1
+                    self._frame_seq += 1
+                    self._capture_ms = captured_ms
                     self._error = None
                 ready.set()
         except Exception as exc:
@@ -182,11 +187,15 @@ class RtspStreamManager:
             ready.set()
 
     def latest_frame(self) -> np.ndarray:
+        return self.latest_frame_meta()[0]
+
+    def latest_frame_meta(self) -> tuple[np.ndarray, int, float]:
+        """Return `(rgb, seq, capture_ms)` atomically; `seq` only advances on a fresh decode."""
         with self._lock:
             if not self._active or self._frame is None:
                 raise UnavailableError(self._error or "no RTSP stream is active")
             self._last_access = time.monotonic()
-            return self._frame.copy()
+            return self._frame.copy(), self._frame_seq, self._capture_ms
 
     def stop(self) -> bool:
         with self._lock:

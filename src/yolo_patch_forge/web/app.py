@@ -222,6 +222,8 @@ def _add_api_routes(
         run_yolo: Annotated[bool, Query()] = True,
         temporal: Annotated[bool, Query()] = False,
         session_id: Annotated[str, Query(min_length=1, max_length=64)] = "default",
+        source_seq: Annotated[int | None, Query(ge=0)] = None,
+        capture_ms: Annotated[float | None, Query(ge=0, allow_inf_nan=False)] = None,
     ) -> LiveFrameResponse:
         data = await _read_upload(request)
         opts = LiveFrameOptions(
@@ -234,6 +236,8 @@ def _add_api_routes(
             run_yolo=run_yolo,
             temporal=temporal,
             session_id=session_id,
+            source_seq=source_seq,
+            capture_ms=capture_ms,
         )
 
         return await live_queue.submit(lambda: live.analyze_frame(data, opts))
@@ -262,7 +266,7 @@ def _add_api_routes(
         temporal: Annotated[bool, Query()] = False,
         session_id: Annotated[str, Query(min_length=1, max_length=64)] = "default",
     ) -> LiveFrameResponse:
-        rgb = await asyncio.to_thread(rtsp.latest_frame)
+        rgb, seq, captured_ms = await asyncio.to_thread(rtsp.latest_frame_meta)
         opts = LiveFrameOptions(
             version=version,
             mode=mode,
@@ -273,6 +277,8 @@ def _add_api_routes(
             run_yolo=run_yolo,
             temporal=temporal,
             session_id=session_id,
+            source_seq=seq,
+            capture_ms=captured_ms,
         )
 
         return await live_queue.submit(lambda: live.analyze_rgb(rgb, opts))

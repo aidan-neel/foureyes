@@ -247,6 +247,8 @@ export const liveFrameResponseSchema = z.object({
   raw_flagged: z.boolean().nullable().optional(),
   track_state: z.enum(TRACK_STATES).optional(),
   tracked_boxes: z.array(trackedBoxSchema).default([]),
+  alert_confirmed: z.boolean().optional(),
+  stabilizer_ms: z.number().optional(),
 });
 export type LiveFrameResponse = z.infer<typeof liveFrameResponseSchema>;
 

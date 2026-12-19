@@ -2,18 +2,27 @@
 
 import io
 import json
+import threading
+import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 from fastapi.testclient import TestClient
 from PIL import Image
 
 from yolo_patch_forge.config import ForgeSettings
-from yolo_patch_forge.defense.v6_temporal import TemporalTrackerConfig
+from yolo_patch_forge.defense.v10_stabilizer import V10StabilizerConfig
 from yolo_patch_forge.web.app import WebSettings, create_app
 from yolo_patch_forge.web.defense_live import LiveDefenseEngine
-from yolo_patch_forge.web.defense_live_render import LiveModels
+from yolo_patch_forge.web.defense_live_render import (
+    DisplayBoxSmoother,
+    LiveDetection,
+    LiveModels,
+    SessionBoxSmoother,
+)
+from yolo_patch_forge.web.defense_live_rtsp import RtspStreamManager
 
 
 def _jpeg() -> bytes:
@@ -33,6 +42,9 @@ class ScriptedSegmenter:
         if self.mode == "hit":
             probs[:, :, 200:320, 200:360] = 0.9
             score = 2.5
+        elif self.mode == "mid":
+            probs[:, :, 200:320, 200:360] = 0.9
+            score = 0.5
         else:
             probs[:, :, 200:320, 200:360] = 0.48
             score = -0.5
@@ -110,7 +122,9 @@ def _write_version_frozen(
 
 
 def _client(
-    tmp_path: Path, versions: tuple[str, ...] = ("v6",)
+    tmp_path: Path,
+    versions: tuple[str, ...] = ("v6",),
+    rtsp: RtspStreamManager | None = None,
 ) -> tuple[TestClient, ScriptedSegmenter]:
     runs, weights = tmp_path / "runs", tmp_path / "weights"
     for version in versions:
@@ -130,11 +144,11 @@ def _client(
             cascade=segmenter, fast=segmenter, yolo=None
         ),
     )
-    engine._tracker_config = TemporalTrackerConfig(
-        max_coast_ms=10_000.0,
-        high_conf_coast_ms=10_000.0,
-        max_hold_ms=10_000.0,
-        max_coast_frames=5,
+    engine._stabilizer_config = V10StabilizerConfig(
+        recall_max_hold_ms=10_000.0,
+        strict_max_hold_ms=10_000.0,
+        max_unsupported_coast_ms=10_000.0,
+        max_gap_ms=10_000.0,
     )
     forge = ForgeSettings(
         runs_dir=runs, weights_dir=weights, coco_dir=tmp_path / "coco", device="cpu"
@@ -144,7 +158,7 @@ def _client(
         tester_cache_dir=tmp_path / "cache",
         patch_dataset_dir=tmp_path / "v1",
     )
-    client = TestClient(create_app(web, forge, IdleBackend(), engine))
+    client = TestClient(create_app(web, forge, IdleBackend(), engine, rtsp))
     return client, segmenter
 
 
@@ -304,3 +318,125 @@ def test_haiku_sibling_discovery_downloads_and_mode(tmp_path: Path):
         resp = _frame(client, "?version=v6&mode=haiku&gate=recall").json()
         assert resp["mode"] == "haiku" and resp["threshold"] == pytest.approx(1.3)
         assert resp["flagged"] is True
+
+
+def test_v10_strict_gate_never_flags_score_between_thr5_and_thr1(v6_setup):
+    client, segmenter = v6_setup
+    segmenter.mode = "mid"
+    for seq in range(1, 5):
+        query = f"?version=v6&temporal=true&gate=strict&session_id=strict&source_seq={seq}"
+        body = _frame(client, f"{query}&capture_ms={1000 + 33 * seq}").json()
+        assert body["threshold"] == pytest.approx(1.0)
+        assert body["raw_flagged"] is False and body["flagged"] is False
+        assert body["alert_confirmed"] is False and body["mask_pixels"] == 0
+        assert body["track_state"] == "clean" and body["pixel_threshold"] == 0.15
+    recall = _frame(client, "?version=v6&temporal=true&session_id=recall&source_seq=1").json()
+    assert recall["raw_flagged"] is True and recall["flagged"] is True
+    assert recall["stabilizer_ms"] >= 0.0
+
+
+def test_v10_duplicate_source_seq_does_not_confirm_one_frame_blip(v6_setup):
+    client, segmenter = v6_setup
+    base = "?version=v6&temporal=true&session_id=dup"
+    first = _frame(client, f"{base}&source_seq=5&capture_ms=1000").json()
+    again = _frame(client, f"{base}&source_seq=5&capture_ms=1000").json()
+    assert first["track_state"] == again["track_state"] == "tentative"
+    segmenter.mode = "miss"
+    after = _frame(client, f"{base}&source_seq=6&capture_ms=1033").json()
+    assert after["flagged"] is False and after["track_state"] == "clean"
+    assert after["mask_pixels"] == 0 and after["alert_confirmed"] is False
+
+
+class SteppedRtspCapture:
+    """Decodes one frame per `step()` so a test controls when the RTSP sequence advances."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.released = False
+        self._next = threading.Event()
+        self._next.set()
+
+    def isOpened(self) -> bool:
+        return True
+
+    def step(self) -> None:
+        self._next.set()
+
+    def read(self):
+        self._next.wait()
+        self._next.clear()
+        if self.released:
+            return False, None
+        return True, np.full((240, 320, 3), (10, 20, 30), dtype=np.uint8)
+
+    def release(self) -> None:
+        self.released = True
+        self._next.set()
+
+
+def _stepped_factory(captures: list[SteppedRtspCapture]):
+    def factory(url: str) -> SteppedRtspCapture:
+        captures.append(SteppedRtspCapture(url))
+        return captures[-1]
+
+    return factory
+
+
+def _wait_frames(manager: RtspStreamManager, count: int) -> None:
+    deadline = time.monotonic() + 2.0
+    while manager.status().frame_count < count and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert manager.status().frame_count >= count
+
+
+def test_rtsp_latest_frame_meta_sequence_only_advances_on_fresh_decode():
+    captures: list[SteppedRtspCapture] = []
+    manager = RtspStreamManager(capture_factory=_stepped_factory(captures))
+    manager.start("rtsp://cam.local/live")
+    rgb, seq, captured = manager.latest_frame_meta()
+    assert rgb.shape == (240, 320, 3) and seq >= 1 and captured > 0.0
+    assert manager.latest_frame_meta()[1:] == (seq, captured)
+    assert np.array_equal(manager.latest_frame(), rgb)
+    captures[0].step()
+    _wait_frames(manager, 2)
+    _, seq2, captured2 = manager.latest_frame_meta()
+    assert seq2 == seq + 1 and captured2 >= captured
+    captures[0].release()
+    manager.stop()
+
+
+def test_rtsp_duplicate_sequence_does_not_confirm_until_fresh_frame(tmp_path: Path):
+    captures: list[SteppedRtspCapture] = []
+    manager = RtspStreamManager(capture_factory=_stepped_factory(captures))
+    client, _ = _client(tmp_path, rtsp=manager)
+    with client:
+        assert client.post("/api/defense/live/rtsp/start", json={"url": "rtsp://cam/x"}).is_success
+        query = "/api/defense/live/rtsp/frame?version=v6&temporal=true&session_id=rtsp"
+        first = client.post(query).json()
+        stale = client.post(query).json()
+        assert first["flagged"] is True and first["track_state"] == "tentative"
+        assert stale["track_state"] == "tentative"
+        captures[0].step()
+        _wait_frames(manager, 2)
+        fresh = client.post(query).json()
+        assert fresh["track_state"] == "confirmed" and fresh["alert_confirmed"] is True
+        captures[0].release()
+
+
+def _det(conf: float, x: float = 100.0) -> LiveDetection:
+    box = dict(x1=x, y1=50.0, x2=x + 100.0, y2=150.0)
+    return LiveDetection(**box, confidence=conf, class_id=0, class_name="person")
+
+
+def test_display_box_smoother_confirms_weak_boxes_holds_once_and_resets_after_flip():
+    smoother = DisplayBoxSmoother()
+    assert smoother.update([_det(0.30)], 0.0) == []
+    shown = smoother.update([_det(0.30, 110.0)], 33.0)
+    assert len(shown) == 1 and shown[0].x1 == pytest.approx(0.55 * 110.0 + 0.45 * 100.0)
+    assert len(smoother.update([], 66.0)) == 1
+    assert smoother.update([], 99.0) == []
+    assert len(DisplayBoxSmoother().update([_det(0.9)], 0.0)) == 1
+    session = SessionBoxSmoother()
+    session.update([_det(0.9)], [_det(0.9)], False, 0.0)
+    before, after = session.update([], [], True, 33.0)
+    assert len(before) == 1 and after == []

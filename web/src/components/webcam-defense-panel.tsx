@@ -1,4 +1,4 @@
-import { Download, Upload } from "@mynaui/icons-react";
+import { Upload } from "@mynaui/icons-react";
 import { Button, Pill, Spinner, StatusNotice, Switch } from "@neel-ui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -13,28 +13,32 @@ import {
 import type { LiveFill, LiveFrameResponse, LiveGate, LiveMode, LiveVersion } from "../api/schema";
 import { errorMessage, useResource } from "../hooks/use-resource";
 import {
+  CheckpointDownloads,
   Choice,
   DILATION_OPTIONS,
   type DilationValue,
   FILL_LABELS,
   FILL_OPTIONS,
-  formatBytes,
+  type FrameClock,
   formatScore,
   GATE_OPTIONS,
+  LiveReadout,
   MODE_OPTIONS,
+  newFrameClock,
   newSessionId,
   PANEL,
+  sleep,
   THRESHOLD_OPTIONS,
   type ThresholdValue,
-  TRACK_STATE_LABELS,
-  trackStateTone,
+  tickByMediaTime,
+  watchVideoFrames,
 } from "./live-defense-parts";
-import { Stat, ZoomImage } from "./media";
+import { ZoomImage } from "./media";
 
 export function WebcamDefensePanel() {
   const { state, reload } = useResource(getLiveDefenseStatus);
   const status = state.status === "ready" ? state.data : null;
-  const [version, setVersion] = useState<LiveVersion>("v6");
+  const [version, setVersion] = useState<LiveVersion | null>(null);
   const [mode, setMode] = useState<LiveMode>("cascade");
   const [gate, setGate] = useState<LiveGate>("recall");
   const [fill, setFill] = useState<LiveFill>("gray");
@@ -46,8 +50,9 @@ export function WebcamDefensePanel() {
   const sessionIdRef = useRef<string>("");
   if (!sessionIdRef.current) sessionIdRef.current = newSessionId();
   const availableVersions = status?.available_versions ?? [];
-  const versionReady = availableVersions.some((item) => item.id === version);
-  const selectedVersion = versionReady ? version : (status?.default_version ?? version);
+  const chosen = availableVersions.find((item) => item.id === version)?.id;
+  const selectedVersion: LiveVersion | undefined =
+    chosen ?? status?.default_version ?? availableVersions[0]?.id;
   const versionInfo =
     availableVersions.find((item) => item.id === selectedVersion) ?? availableVersions[0] ?? null;
   const versionOptions = availableVersions.map((item) => ({ value: item.id, label: item.id }));
@@ -59,7 +64,7 @@ export function WebcamDefensePanel() {
   const effectiveMode: LiveMode = mode === "haiku" && !versionInfo?.has_haiku ? "fast" : mode;
   const options: LiveFrameParams = useMemo(
     () => ({
-      version: selectedVersion,
+      ...(selectedVersion ? { version: selectedVersion } : {}),
       mode: effectiveMode,
       gate,
       fill,
@@ -72,14 +77,21 @@ export function WebcamDefensePanel() {
     [selectedVersion, effectiveMode, gate, fill, dilation, threshold, runYolo, temporal],
   );
   const optionsRef = useRef(options);
-  const resetTracker = useCallback(() => {
-    void resetLiveTracker(sessionIdRef.current).catch(() => undefined);
-  }, []);
+  const resetTracker = useCallback(
+    (sessionId: string = sessionIdRef.current) =>
+      resetLiveTracker(sessionId).then(
+        () => undefined,
+        () => undefined,
+      ),
+    [],
+  );
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const loopRef = useRef(false);
-  const rtspLoopRef = useRef(false);
+  // Every start/stop bumps the generation; loops and in-flight responses from an older
+  // generation are discarded so a stale frame never repaints or feeds the new stream.
+  const loopGenRef = useRef(0);
+  const frameClockRef = useRef<FrameClock>(newFrameClock());
   const fileRef = useRef<HTMLInputElement>(null);
   const lastTimeRef = useRef<number | null>(null);
   const [live, setLive] = useState(false);
@@ -94,36 +106,41 @@ export function WebcamDefensePanel() {
     optionsRef.current = options;
   }, [options]);
 
-  useEffect(() => {
-    if (!status) return;
-    const ids = status.available_versions.map((item) => item.id);
-    if (ids.length > 0 && !ids.includes(version)) {
-      const fallback = status.default_version ?? ids[0];
-      if (fallback) setVersion(fallback);
-    }
-  }, [status, version]);
+  const nextGeneration = useCallback(() => {
+    loopGenRef.current += 1;
+    return loopGenRef.current;
+  }, []);
+
+  const beginSession = useCallback(async () => {
+    const previous = sessionIdRef.current;
+    sessionIdRef.current = newSessionId();
+    frameClockRef.current = newFrameClock();
+    lastTimeRef.current = null;
+    await resetTracker(previous);
+    return sessionIdRef.current;
+  }, [resetTracker]);
 
   const stopWebcam = useCallback(() => {
-    loopRef.current = false;
+    nextGeneration();
     const stream = streamRef.current;
     streamRef.current = null;
     if (stream) for (const track of stream.getTracks()) track.stop();
     const video = videoRef.current;
     if (video) video.srcObject = null;
     lastTimeRef.current = null;
-    resetTracker();
+    void resetTracker();
     setLive(false);
     setFps(null);
-  }, [resetTracker]);
+  }, [nextGeneration, resetTracker]);
 
   const stopRtsp = useCallback(() => {
-    rtspLoopRef.current = false;
+    nextGeneration();
     lastTimeRef.current = null;
-    resetTracker();
+    void resetTracker();
     setRtspActive(false);
     setFps(null);
     void stopRtspStream().catch(() => undefined);
-  }, [resetTracker]);
+  }, [nextGeneration, resetTracker]);
 
   useEffect(
     () => () => {
@@ -142,56 +159,73 @@ export function WebcamDefensePanel() {
     else setFps(1000 / Math.max(now - previous, 1));
   }, []);
 
-  const pump = useCallback(async () => {
-    while (loopRef.current) {
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
-      if (!video || !canvas || video.readyState < 2 || video.videoWidth === 0) {
-        await new Promise((resolve) => window.setTimeout(resolve, 40));
-        continue;
-      }
+  const pump = useCallback(
+    async (gen: number, sessionId: string, frameCallbacks: boolean) => {
+      let lastSentSeq = -1;
+      while (loopGenRef.current === gen) {
+        const video = videoRef.current;
+        const canvas = canvasRef.current;
+        if (!video || !canvas || video.readyState < 2 || video.videoWidth === 0) {
+          await sleep(40);
+          continue;
+        }
+        const clock = frameClockRef.current;
+        if (!frameCallbacks) tickByMediaTime(video, clock);
+        if (clock.seq === lastSentSeq) {
+          await sleep(8);
+          continue;
+        }
 
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const context = canvas.getContext("2d");
-      if (!context) {
-        loopRef.current = false;
-        setError("Canvas 2D is unavailable in this browser.");
-        break;
-      }
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const context = canvas.getContext("2d");
+        if (!context) {
+          nextGeneration();
+          setError("Canvas 2D is unavailable in this browser.");
+          break;
+        }
 
-      context.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, "image/jpeg", 0.8),
-      );
-      if (!loopRef.current) break;
-      if (!blob) continue;
+        const sourceSeq = clock.seq;
+        const captureMs = clock.captureMs;
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, "image/jpeg", 0.8),
+        );
+        if (loopGenRef.current !== gen) break;
+        if (!blob) continue;
+        lastSentSeq = sourceSeq;
 
-      try {
-        const result = await analyzeLiveFrame(blob, optionsRef.current);
-        if (!loopRef.current) break;
-        applyResult(result, performance.now());
-      } catch (cause) {
-        if (!loopRef.current) break;
-        setError(errorMessage(cause));
-        await new Promise((resolve) => window.setTimeout(resolve, 250));
+        try {
+          const params = { ...optionsRef.current, sessionId, sourceSeq, captureMs };
+          const result = await analyzeLiveFrame(blob, params);
+          if (loopGenRef.current !== gen) break;
+          applyResult(result, performance.now());
+        } catch (cause) {
+          if (loopGenRef.current !== gen) break;
+          setError(errorMessage(cause));
+          await sleep(250);
+        }
       }
-    }
-  }, [applyResult]);
+    },
+    [applyResult, nextGeneration],
+  );
 
-  const rtspPump = useCallback(async () => {
-    while (rtspLoopRef.current) {
-      try {
-        const result = await analyzeRtspFrame(optionsRef.current);
-        if (!rtspLoopRef.current) break;
-        applyResult(result, performance.now());
-      } catch (cause) {
-        if (!rtspLoopRef.current) break;
-        setError(errorMessage(cause));
-        await new Promise((resolve) => window.setTimeout(resolve, 250));
+  const rtspPump = useCallback(
+    async (gen: number, sessionId: string) => {
+      while (loopGenRef.current === gen) {
+        try {
+          const result = await analyzeRtspFrame({ ...optionsRef.current, sessionId });
+          if (loopGenRef.current !== gen) break;
+          applyResult(result, performance.now());
+        } catch (cause) {
+          if (loopGenRef.current !== gen) break;
+          setError(errorMessage(cause));
+          await sleep(250);
+        }
       }
-    }
-  }, [applyResult]);
+    },
+    [applyResult],
+  );
 
   const startWebcam = async () => {
     setError(null);
@@ -201,26 +235,31 @@ export function WebcamDefensePanel() {
       return;
     }
 
+    const gen = nextGeneration();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: { ideal: 640 }, height: { ideal: 480 } },
         audio: false,
       });
-      streamRef.current = stream;
       const video = videoRef.current;
-      if (!video) {
+      if (!video || loopGenRef.current !== gen) {
         for (const track of stream.getTracks()) track.stop();
         return;
       }
-
+      streamRef.current = stream;
       video.srcObject = stream;
       await video.play();
-      lastTimeRef.current = null;
-      resetTracker();
-      loopRef.current = true;
+      const sessionId = await beginSession();
+      if (loopGenRef.current !== gen) return;
       setLive(true);
-      void pump();
+      const frameCallbacks = watchVideoFrames(
+        video,
+        () => frameClockRef.current,
+        () => loopGenRef.current === gen,
+      );
+      void pump(gen, sessionId, frameCallbacks);
     } catch (cause) {
+      if (loopGenRef.current !== gen) return;
       setError(`Webcam unavailable: ${errorMessage(cause)}. Use "Test Uploaded Photo" instead.`);
     }
   };
@@ -232,18 +271,17 @@ export function WebcamDefensePanel() {
       return;
     }
     stopWebcam();
-    rtspLoopRef.current = false;
+    const gen = nextGeneration();
     setError(null);
     setRtspConnecting(true);
     try {
       await startRtspStream(url);
-      lastTimeRef.current = null;
-      resetTracker();
-      rtspLoopRef.current = true;
+      const sessionId = await beginSession();
+      if (loopGenRef.current !== gen) return;
       setRtspActive(true);
-      void rtspPump();
+      void rtspPump(gen, sessionId);
     } catch (cause) {
-      setError(`RTSP stream unavailable: ${errorMessage(cause)}`);
+      if (loopGenRef.current === gen) setError(`RTSP stream unavailable: ${errorMessage(cause)}`);
     } finally {
       setRtspConnecting(false);
     }
@@ -257,19 +295,21 @@ export function WebcamDefensePanel() {
 
     stopWebcam();
     stopRtsp();
+    const gen = loopGenRef.current;
     setError(null);
     setTesting(true);
     try {
-      setFrame(await analyzeLiveFrame(file, { ...optionsRef.current, temporal: false }));
+      const result = await analyzeLiveFrame(file, { ...optionsRef.current, temporal: false });
+      if (loopGenRef.current !== gen) return;
+      setFrame(result);
       setFps(null);
     } catch (cause) {
-      setError(errorMessage(cause));
+      if (loopGenRef.current === gen) setError(errorMessage(cause));
     } finally {
       setTesting(false);
     }
   };
 
-  const yoloCount = `${frame?.before_detections.length ?? 0} → ${frame?.after_detections.length ?? 0}`;
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center gap-2">
@@ -277,7 +317,7 @@ export function WebcamDefensePanel() {
         {status ? (
           <>
             <Pill size="sm" tone={status.ready ? "success" : "warning"} dot>
-              {status.ready ? `Frozen ${selectedVersion} ready` : "Not ready"}
+              {status.ready ? `Frozen ${selectedVersion ?? ""} ready` : "Not ready"}
             </Pill>
             <Pill size="sm" face="code" title={status.git_head ?? undefined}>
               {status.device} · {status.models_loaded ? "loaded" : "lazy"} · thr@5{" "}
@@ -315,14 +355,14 @@ export function WebcamDefensePanel() {
         aria-label="Defense controls"
         className={`grid gap-4 sm:grid-cols-2 lg:grid-cols-3 ${PANEL}`}
       >
-        {versionOptions.length > 0 ? (
+        {versionOptions.length > 0 && selectedVersion ? (
           <Choice
             label="Defense version"
             options={versionOptions}
             value={selectedVersion}
             onChange={(next) => {
               setVersion(next);
-              resetTracker();
+              void resetTracker();
             }}
           />
         ) : null}
@@ -423,39 +463,7 @@ export function WebcamDefensePanel() {
           </Pill>
         ) : null}
       </div>
-      <section aria-label="Live readout" className={`flex flex-col gap-3 ${PANEL}`}>
-        <div className="flex flex-wrap items-center gap-2">
-          <Pill tone={frame ? (frame.flagged ? "danger" : "success") : "neutral"} dot>
-            {frame ? (frame.flagged ? "PATCH DETECTED" : "CLEAN") : "READY"}
-          </Pill>
-          {frame && temporal && frame.track_state && frame.track_state !== "clean" ? (
-            <Pill size="sm" tone={trackStateTone(frame.track_state)} dot>
-              {TRACK_STATE_LABELS[frame.track_state]}
-            </Pill>
-          ) : null}
-          <span className="text-fg-muted text-meta">
-            {frame
-              ? `${frame.mode === "cascade" ? "Fable" : frame.mode === "haiku" ? "Haiku" : "Opus"} · ${FILL_LABELS[frame.fill]} · dilation ${frame.dilation_px} px · pixel ${frame.pixel_threshold.toFixed(2)}`
-              : "Start the webcam, start an RTSP stream, or upload a photo to see live patch detection."}
-          </span>
-        </div>
-        {frame ? (
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-3 lg:grid-cols-6">
-            <Stat label="Score" value={formatScore(frame.score)} />
-            <Stat
-              label={`Threshold (${frame.gate === "recall" ? "@5%" : "@1%"})`}
-              value={formatScore(frame.threshold)}
-            />
-            <Stat label="Latency" value={`${frame.latency_ms.toFixed(0)} ms`} />
-            <Stat label="FPS" value={fps === null ? "–" : fps.toFixed(1)} />
-            <Stat
-              label="Masked px"
-              value={`${frame.mask_pixels} (${(frame.mask_frac * 100).toFixed(1)}%)`}
-            />
-            <Stat label="YOLO objects" value={yoloCount} />
-          </dl>
-        ) : null}
-      </section>
+      <LiveReadout frame={frame} fps={fps} temporal={temporal} />
       <div className="grid gap-4 md:grid-cols-3">
         <ZoomImage
           src={frame?.before_jpeg_b64 ?? null}
@@ -464,7 +472,7 @@ export function WebcamDefensePanel() {
         />
         <ZoomImage
           src={frame?.heatmap_jpeg_b64 ?? null}
-          title={`Defense ${frame?.version ?? version} heatmap`}
+          title={`Defense ${frame?.version ?? selectedVersion ?? ""} heatmap`}
           aspect="aspect-[4/3]"
         />
         <ZoomImage
@@ -474,28 +482,7 @@ export function WebcamDefensePanel() {
         />
       </div>
       {status && status.downloads.length > 0 ? (
-        <section aria-label="Download checkpoints" className={`flex flex-col gap-2 ${PANEL}`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium text-fg text-sm">Download Checkpoints</span>
-            <span className="text-fg-muted text-meta">
-              Direct download for local M5 Pro / Localizer porting
-            </span>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {status.downloads.map((item) => (
-              <a
-                key={item.id}
-                href={item.url}
-                download={item.filename}
-                className="inline-flex items-center gap-1.5 rounded-md bg-surface px-2.5 py-1.5 font-medium text-fg text-xs shadow-[inset_0_0_0_1px_var(--color-line)] transition-colors hover:bg-hover"
-              >
-                <Download className="h-3.5 w-3.5 text-fg-muted" />
-                <span>{item.label}</span>
-                <span className="text-fg-muted">({formatBytes(item.size_bytes)})</span>
-              </a>
-            ))}
-          </div>
-        </section>
+        <CheckpointDownloads downloads={status.downloads} />
       ) : null}
     </div>
   );

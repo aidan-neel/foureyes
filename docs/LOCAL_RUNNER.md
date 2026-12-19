@@ -17,13 +17,13 @@ uv run --script scripts/foureyes_local.py --bench --all
 # Optional: native Apple Neural Engine (CoreML FP16) benchmark for Haiku
 uv run --script --with coremltools scripts/foureyes_local.py --model v6_haiku --bench --coreml
 
-# 2. Live MacBook webcam (3-pane Input | Heatmap | Mitigated window)
-uv run --script scripts/foureyes_local.py --model v6_haiku --source 0 --temporal
+# 2. Live MacBook webcam (3-pane Input | Heatmap | Mitigated window; v10 anti-flicker ON by default)
+uv run --script scripts/foureyes_local.py --model v6_haiku --source 0
 
-# 3. Live RTSP camera
-uv run --script scripts/foureyes_local.py --model v6_haiku --source rtsp://192.168.1.170 --temporal
+# 3. Live RTSP camera (with v10 anti-flicker; pass --no-temporal to disable)
+uv run --script scripts/foureyes_local.py --model v6_haiku --source rtsp://192.168.1.170
 
-# 4. Uncapped live preview (re-runs inference without waiting for 30 FPS camera ticks)
+# 4. Uncapped live preview (re-runs inference without waiting for 30 FPS camera ticks; duplicate-frame safe)
 uv run --script scripts/foureyes_local.py --model v6_haiku --source 0 --uncapped
 ```
 
@@ -55,7 +55,7 @@ Run [`update.sh`](../update.sh) from inside the repo or pass any folder path:
 ## Live Window Hotkeys
 
 - `1` / `2` / `3`: Switch live between **Haiku**, **Opus**, and **Fable**
-- `t`: Toggle `<0.4 ms` temporal patch tracker
+- `t`: Toggle `<1 ms` Defense v10 anti-flicker stabilizer (ON by default; `--no-temporal` starts OFF)
 - `f`: Toggle mitigation fill (`gray` / `svd80`)
 - `g`: Toggle gate (`recall` @5% FPR / `strict` @1% FPR)
 - `b`: Run an instant 100-iteration raw model benchmark in the terminal

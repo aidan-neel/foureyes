@@ -32,6 +32,7 @@ from yolo_patch_forge.defense.local_runner import (
     save_cascade_bundle,
 )
 from yolo_patch_forge.defense.v6_temporal import TemporalPatchTracker
+from yolo_patch_forge.defense.v10_stabilizer import V10Stabilizer
 
 
 def _make_folded_haiku_ckpt(tmp_path: Path) -> tuple[PatchSegNetV3, Path]:
@@ -198,3 +199,58 @@ def test_single_file_fable_cascade_bundle_parity(tmp_path: Path) -> None:
     canvas = np.full((640, 640, 3), 114, dtype=np.uint8)
     prob, score, ms = det.predict_canvas(canvas)
     assert prob.shape == (640, 640) and np.isfinite(score) and ms > 0.0
+
+
+class _ScriptedDetector:
+    """Duck-typed LocalPatchDetector: fixed high-confidence blob plus a scripted image score."""
+
+    def __init__(self, score: float) -> None:
+        self.spec = resolve_model_spec("v6_haiku")
+        self.score = score
+        self._engine = None
+
+    def threshold(self, gate: str) -> float:
+        return self.spec.thr_at_5 if gate == "recall" else self.spec.thr_at_1
+
+    def predict_canvas(self, canvas: np.ndarray) -> tuple[np.ndarray, float, float]:
+        prob = np.full(canvas.shape[:2], 0.02, dtype=np.float32)
+        prob[260:380, 260:380] = 0.999
+        return prob, self.score, 0.1
+
+
+def _run_v10(detector: _ScriptedDetector, tracker: V10Stabilizer, gate: str, seq: int):
+    rgb = np.full((480, 640, 3), 120, dtype=np.uint8)
+    return run_frame_pipeline(
+        detector,
+        rgb,
+        gate=gate,
+        dilation_px=4,
+        tracker=tracker,
+        source_seq=seq,
+        capture_ms=1000.0 + 33.0 * seq,
+    )[3]
+
+
+@pytest.mark.parametrize("gate", ["recall", "strict"])
+def test_run_frame_pipeline_v10_gate_between_thr5_and_thr1(gate: str) -> None:
+    spec = resolve_model_spec("v6_haiku")
+    detector = _ScriptedDetector(0.5 * (spec.thr_at_5 + spec.thr_at_1))
+    tracker = V10Stabilizer()
+    expected = gate == "recall"
+    for seq in range(1, 5):
+        pred = _run_v10(detector, tracker, gate, seq)
+        assert pred.raw_flagged is expected and pred.flagged is expected
+        assert (pred.masked_pixels > 0) is expected
+    assert pred.alert_confirmed is expected
+    assert pred.track_state == ("confirmed" if expected else "clean")
+
+
+def test_run_frame_pipeline_v10_strict_hit_confirms_only_on_fresh_seq() -> None:
+    spec = resolve_model_spec("v6_haiku")
+    detector = _ScriptedDetector(spec.thr_at_1 + 1.0)
+    tracker = V10Stabilizer()
+    first = _run_v10(detector, tracker, "strict", 7)
+    duplicate = _run_v10(detector, tracker, "strict", 7)
+    assert first.flagged and first.track_state == duplicate.track_state == "tentative"
+    fresh = _run_v10(detector, tracker, "strict", 8)
+    assert fresh.flagged and fresh.track_state == "confirmed" and fresh.masked_pixels > 0

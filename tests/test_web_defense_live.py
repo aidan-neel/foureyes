@@ -167,7 +167,7 @@ def test_live_strict_gate_clears_mid_score_and_fast_mode_skips_yolo(setup):
     ).json()
 
     assert strict["flagged"] is False and strict["threshold"] == pytest.approx(0.4)
-    assert strict["pixel_threshold"] == 0.5 and strict["mask_pixels"] == 0
+    assert strict["pixel_threshold"] == 0.15 and strict["mask_pixels"] == 0
     assert fast["mode"] == "fast" and fast["flagged"] is True
     assert fast["dilation_px"] == 0 and fast["pixel_threshold"] == pytest.approx(0.2)
     assert fast["before_detections"] == [] and fast["after_detections"] == []
