@@ -1,4 +1,4 @@
-# Foureyes (v6 / v5 / Haiku) — Localizer Node Porting Handoff
+# Foureyes (v10 / v8 / v6 / v5 / Haiku) — Localizer Node Porting Handoff
 
 This document is a **complete, self-contained porting manual** for taking Foureyes out of `aidan-neel/foureyes` (`yolo-patch-forge`) and dropping it into an external **node-based flow platform** as a **Localizer** node (input: camera/video RGB or BGR frame → output: patch bounding-box detections + heatmap + probability map + binary mask + optional neutralized frame).
 
@@ -8,20 +8,21 @@ It runs on **Apple Silicon M5 Pro (`mps` FP16 + CoreML ANE)**, **NVIDIA CUDA (`C
 
 ---
 
-## 1. Choose Your Tier (All 6 Supported Drop-In)
+## 1. Choose Your Tier (All 7 Supported Drop-In)
 
 All models share the same runtime code and naming rule `v<N>_<tier>_<physScore>_<fps>fps` (where `<physScore>` is the average of APRICOT Recall@5% and 22-frame real handheld webcam Recall):
 
 | Model ID | Release Name | Arch & Input | Weight Size | RTX 3060 Speed | M5 Pro Target | `thr@5%` (Recall) | `thr@1%` (Strict) | Best For |
 |---|---|---|---:|---:|---:|---:|---:|---|
-| **`v6_opus`** *(Recommended default)* | `v6_opus_89_142fps` | ConvNeXt-Tiny @ 512 (no YOLO) | 108 MB | **142 FPS** compiled / **90 FPS** eager | ~65–110 FPS (`mps` FP16) | `-0.070518` | `+5.182890` | **Best overall live Localizer**: `20/22` real webcam, `92%` motion stress, `0.0% / 1.0%` clean COCO FPR |
+| **`v8_fable`** *(Recommended Fable / ANE-safe)* | `v8_fable_91_25fps` | Single-file pure-RGB cascade (`ConvNeXt-S` + `SwinV2-T`, `CollapsedFPN`, `576px`, `eps=1e-4`, `soft_or`) | 299 MB | **40.3 ms p95 (~25 FPS) / ~20 ms on hits** (**2.72× faster** than `v6_fable`) | **CoreML FP16 ANE-safe** (`mps` FP16) | `+1.749117` | `+6.759398` | **Best max-accuracy Fable**: `20/22` webcam (`0/24` blank, `0/14` clean), `90.6%` APRICOT, `99.4%` Dust2 FNI, **100% FP16 ANE-safe** |
+| **`v6_opus`** *(Recommended high-FPS default)* | `v6_opus_89_142fps` | ConvNeXt-Tiny @ 512 (no YOLO) | 108 MB | **142 FPS** compiled / **90 FPS** eager | ~65–110 FPS (`mps` FP16) | `-0.070518` | `+5.182890` | **Best overall live Localizer**: `20/22` real webcam, `92%` motion stress, `0.0% / 1.0%` clean COCO FPR |
 | **`v6_haiku`** *(Fastest / ANE-native)* | `v6_haiku_64_571fps` | BN-Folded ResNet18-TinyFPN @ 512 (pure RGB, no forensics, no RoI) | **44.9 MB** | **571 FPS** raw / **507 FPS** full pipeline (`31 MB` VRAM) | **180–400+ FPS** (`mps` / CoreML FP16 ANE) | `+1.307270` | `+5.015120` | Ultra-high FPS, multi-camera, low-power, or **CoreML FP16 ANE** (`83%` motion stress, `0/14` clean FP) |
 | **`v6_fable`** *(Max accuracy, 1 file)* | `v6_fable_91_30fps` | Single-file cascade bundle (`ConvNeXt-S` + `SwinV2-T`, `512+640`, `soft_or`) | 299 MB | ~11–30 FPS | ~15–30 FPS (`mps` FP16) | `+2.543852` | `+7.533321` | Highest-accuracy offline / low-FPS streams (`20/22` webcam, `92.1%` APRICOT, `99.6%` Dust2 FNI) |
 | **`v5_opus`** | `v5_opus_90_142fps` | ConvNeXt-Tiny @ 512 | 108 MB | **142 FPS** compiled / **90 FPS** eager | ~65–110 FPS | `-0.493370` | `+4.892929` | Static cameras without fast hand motion (`20/22` webcam, `90.0%` APRICOT) |
 | **`v5_haiku`** | `v5_haiku_66_574fps` | BN-Folded ResNet18-TinyFPN @ 512 | **44.9 MB** | **574 FPS** raw / **510 FPS** full | **180–400+ FPS** (`mps` / CoreML FP16 ANE) | `+1.178200` | `+4.856590` | Static ultra-fast edge (`14/22` webcam, `0/14` clean FP) |
 | **`v5_fable`** *(1 file)* | `v5_fable_94_30fps` | Single-file cascade bundle (`ConvNeXt-S` + `SwinV2-T`) | 299 MB | ~11–30 FPS | ~15–30 FPS | `+2.057185` | `+6.935096` | Max static webcam recall (**`21/22` = 95.5%**, `0/24` blank FP, `0/14` clean FP) |
 
-> **Default recommendation for the Localizer node:** Expose `model_id` as a node dropdown defaulting to **`v6_opus`** (best accuracy + motion + real-time speed), with **`v6_haiku`** for ultra-fast / CoreML ANE flows and **`v6_fable`** for max robustness. Every tier is a **single `.pt` file**. Enable **`temporal=True`** (`<0.4 ms` tracker) for video/camera streams and **`temporal=False`** for single independent images.
+> **Default recommendation for the Localizer node:** Expose `model_id` as a node dropdown defaulting to **`v6_opus`** (142 FPS + motion robustness), with **`v8_fable`** for fastest max-accuracy ANE-safe Fable and **`v6_haiku`** for 570 FPS / low-power ANE flows. Every tier is a **single `.pt` file**. For video/camera streams, enable **Defense v10 `V10Stabilizer`** (`<1 ms`, Section 10 — replaces `v6_temporal` and cuts live flicker toggles by 53–80%); use `temporal=False` for independent single images.
 
 ---
 
@@ -99,6 +100,8 @@ Weights are **NOT in git**. Download only the tier(s) you need via **GitHub CLI 
 
 | Model ID | File(s) to Download | Size | GitHub Release (`aidan-neel/foureyes`) | Forge Direct Download URL (`https://forge.aneel.dev/api/defense/live/downloads/<id>`) | Verified SHA-256 |
 |---|---|---:|---|---|---|
+| **`v8_fable`** | `v8_fable_91_25fps.pt` *(1-file ANE-safe bundle)* | 299 MB | `foureyes-v8.0` | `.../foureyes_v8_fable` | `b34b099a265d5df4c8b938c21465b8a18cff4420f2e78988043b3d263dd5a186` |
+| **`v8_fable` TS** | `v8_fable_91_25fps_ts.pt` *(CoreML FP16 ANE)* | 299 MB | `foureyes-v8.0` | `.../foureyes_v8_fable_ts` | `4bbc379e498f05de2fa4f397fecc29a06d9bffe4f367756248a03856a72dec41` |
 | **`v6_opus`** | `v6_opus_89_142fps.pt` | 108 MB | `foureyes-v6.0` | `.../foureyes_v6_fast` | `fbe531415abf6dfbfad14aa9cac26c16944167fe36da765cc700cb4dc4f6bc5c` |
 | **`v6_haiku`** | `v6_haiku_64_571fps.pt` *(BN-folded)* | 44.9 MB | `foureyes-haiku-v1.0` | `.../foureyes_v6_haiku` | `84336e148431966f16d2dcf2c54b32bf7ee2125d94e8b7aed5774fc02f9edb86` |
 | **`v6_haiku` TS** | `v6_haiku_64_571fps_ts.pt` *(CoreML ANE)* | 45.0 MB | `foureyes-haiku-v1.0` | `.../foureyes_v6_haiku_ts` | *(see `SHA256SUMS.txt` in release)* |
@@ -109,6 +112,7 @@ Weights are **NOT in git**. Download only the tier(s) you need via **GitHub CLI 
 
 Quick download via GitHub CLI:
 ```bash
+gh release download foureyes-v8.0 --repo aidan-neel/foureyes --dir ~/.cache/foureyes
 gh release download foureyes-v6.0 --repo aidan-neel/foureyes --dir ~/.cache/foureyes
 gh release download foureyes-haiku-v1.0 --repo aidan-neel/foureyes --dir ~/.cache/foureyes
 ```
