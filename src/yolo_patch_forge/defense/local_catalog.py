@@ -43,9 +43,64 @@ class LocalModelSpec:
     is_haiku: bool = False
     collapse_fpn: bool = False
     roi_alpha: float = 0.65
+    weights: tuple[float, ...] | None = None
+    cascade_fade_width: float = 0.0
 
 
 MODEL_SPECS: dict[str, LocalModelSpec] = {
+    "v12_fable": LocalModelSpec(
+        name="v12_fable",
+        tier="fable",
+        label="v12_fable",
+        assets=(
+            CheckpointAsset(
+                local_rel="runs/defense_v12/exports/v12_fable.pt",
+                cache_name="v12_fable.pt",
+                forge_id="foureyes_v12_fable",
+                release_tag="foureyes-v12.0",
+                release_asset="v12_fable.pt",
+            ),
+        ),
+        thr_at_1=7.618869,
+        thr_at_5=-0.222939,
+        pixel_threshold=0.30,
+        flagged_pixel_threshold=0.15,
+        input_size=None,
+        scales=(0.8, 1.0),
+        fusion_mode="prob",
+        scale_fusion="max",
+        cascade_gray_zone=(None, 6.5),
+        use_roi=True,
+        roi_alpha=0.30,
+        weights=(0.55, 0.45),
+        cascade_fade_width=2.0,
+    ),
+    "v12_opus": LocalModelSpec(
+        name="v12_opus",
+        tier="opus",
+        label="v12_opus",
+        assets=(
+            CheckpointAsset(
+                local_rel="runs/defense_v12/exports/v12_opus.pt",
+                cache_name="v12_opus.pt",
+                forge_id="foureyes_v12_fast",
+                release_tag="foureyes-v12.0",
+                release_asset="v12_opus.pt",
+            ),
+        ),
+        thr_at_1=6.319680,
+        thr_at_5=-1.237369,
+        pixel_threshold=0.30,
+        flagged_pixel_threshold=0.15,
+        input_size=512,
+        scales=(1.0,),
+        fusion_mode="prob",
+        scale_fusion="mean",
+        cascade_gray_zone=None,
+        use_roi=True,
+        roi_alpha=0.30,
+        weights=(1.0,),
+    ),
     "v6_haiku": LocalModelSpec(
         name="v6_haiku",
         tier="haiku",
@@ -247,11 +302,11 @@ MODEL_SPECS: dict[str, LocalModelSpec] = {
 
 MODEL_ALIASES: dict[str, str] = {
     "haiku": "v6_haiku",
-    "opus": "v6_opus",
-    "sonnet": "v6_opus",
+    "opus": "v12_opus",
+    "sonnet": "v12_opus",
     "v6_sonnet": "v6_opus",
     "v5_sonnet": "v5_opus",
-    "fable": "v8_fable",
+    "fable": "v12_fable",
 }
 
 
