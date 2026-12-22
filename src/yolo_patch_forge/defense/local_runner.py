@@ -23,6 +23,7 @@ from yolo_patch_forge.defense.detectors.segnet_v3 import (
 from yolo_patch_forge.defense.detectors.v3_roi_refine import RoiRefineConfig
 from yolo_patch_forge.defense.detectors.v3_scoring import ScoreRule, score_logits
 from yolo_patch_forge.defense.detectors.v6_haiku import FusedHaikuGuard, fold_bn_eval
+from yolo_patch_forge.defense.detectors.v13_fast import save_cascade_bundle  # noqa: F401
 from yolo_patch_forge.defense.local_catalog import (  # noqa: F401
     DEFAULT_CACHE_DIR,
     DEFAULT_FORGE_URL,
@@ -193,6 +194,8 @@ class LocalPatchDetector:
             else None
         )
         loaded_models = load_v3_models(checkpoints, str(self.device))
+        use_native_fp16 = spec.native_fp16 and not fp32
+        use_graph = spec.cuda_graph and cuda_graph and not fp32 and self.device.type == "cuda"
         cfg = V3InferenceConfig(
             checkpoints=(),
             weights=spec.weights or (1.0 / len(loaded_models),) * len(loaded_models),
@@ -206,12 +209,20 @@ class LocalPatchDetector:
             cascade_fade_width=spec.cascade_fade_width,
             input_size=spec.input_size,
             mps_fp16=not fp32,
+            native_fp16=use_native_fp16,
+            cuda_graph=use_graph,
             compile_models=compile_models and self.device.type == "cuda",
             collapse_fpn=spec.collapse_fpn,
         )
         self._engine = V3DetectorEngine(cfg, str(self.device), models=loaded_models)
         if self.device.type == "cuda":
-            self.backend_label = "CUDA Compile BF16" if compile_models else "CUDA BF16"
+            self.backend_label = (
+                "CUDA Graph FP16"
+                if (use_graph and use_native_fp16)
+                else "CUDA FP16"
+                if use_native_fp16
+                else ("CUDA Compile BF16" if compile_models else "CUDA BF16")
+            )
         elif self.device.type == "mps":
             self.backend_label = "MPS FP32" if fp32 else "MPS FP16"
 
@@ -263,7 +274,14 @@ class LocalPatchDetector:
             return prob, float(score_t.item()), model_ms
 
         assert self._engine is not None
-        tensor = torch.from_numpy(canvas_640).permute(2, 0, 1).float().div(255.0).unsqueeze(0)
+        tensor = (
+            torch.from_numpy(canvas_640)
+            .to(self.device, non_blocking=self.device.type == "cuda")
+            .permute(2, 0, 1)
+            .unsqueeze(0)
+            .float()
+            .mul_(1.0 / 255.0)
+        )
         probs, _, scores = self._engine(tensor)
         sync_device(self.device)
         model_ms = (time.perf_counter() - t0) * 1000.0
@@ -282,31 +300,22 @@ class LocalPatchDetector:
             sample = torch.rand((1, 3, size, size), device=self.device, dtype=dtype).contiguous(
                 memory_format=self._haiku.memory_format
             )
-            for _ in range(warmup):
-                self._haiku.forward_512(sample)
-            sync_device(self.device)
-            times_ms: list[float] = []
-            for _ in range(iters):
-                t0 = time.perf_counter()
-                self._haiku.forward_512(sample)
-                sync_device(self.device)
-                times_ms.append((time.perf_counter() - t0) * 1000.0)
+            runner = self._haiku.forward_512
         else:
             assert self._engine is not None
             sample = torch.rand((1, 3, MODEL_INPUT, MODEL_INPUT), device=self.device)
-            for _ in range(warmup):
-                self._engine(sample)
+            runner = self._engine
+        for _ in range(warmup):
+            runner(sample)
+        sync_device(self.device)
+        times_ms: list[float] = []
+        for _ in range(iters):
+            t0 = time.perf_counter()
+            runner(sample)
             sync_device(self.device)
-            times_ms = []
-            for _ in range(iters):
-                t0 = time.perf_counter()
-                self._engine(sample)
-                sync_device(self.device)
-                times_ms.append((time.perf_counter() - t0) * 1000.0)
-
+            times_ms.append((time.perf_counter() - t0) * 1000.0)
         arr = np.asarray(times_ms, dtype=np.float64)
         p50 = float(np.percentile(arr, 50))
-        p95 = float(np.percentile(arr, 95))
         peak_mb = (
             float(torch.cuda.max_memory_allocated(self.device) / (1024**2))
             if self.device.type == "cuda"
@@ -317,7 +326,7 @@ class LocalPatchDetector:
             "label": self.spec.label,
             "backend": self.backend_label,
             "p50_ms": round(p50, 3),
-            "p95_ms": round(p95, 3),
+            "p95_ms": round(float(np.percentile(arr, 95)), 3),
             "mean_ms": round(float(arr.mean()), 3),
             "fps": round(1000.0 / max(p50, 1e-6), 1),
             "peak_vram_mb": round(peak_mb, 1),
@@ -424,18 +433,6 @@ def run_frame_pipeline(
         stabilizer_ms=stabilizer_ms,
     )
     return display, heatmap, mitigated, pred, rect
-
-
-def save_cascade_bundle(
-    out_path: Path, ckpt_paths: tuple[Path, Path], *, version: str, label: str
-) -> Path:
-    """Pack a 2-model Fable cascade (p1 + p2) into a single .pt bundle file."""
-    payloads = [torch.load(p, map_location="cpu", weights_only=True) for p in ckpt_paths]
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {"bundle": "cascade", "version": version, "label": label, "models": payloads}, out_path
-    )
-    return out_path
 
 
 def bench_coreml_haiku(

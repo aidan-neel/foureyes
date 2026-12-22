@@ -73,9 +73,9 @@ class SafeForensicBranch(nn.Module):
 
         r, g, b = images.chunk(3, dim=1)
         chroma = torch.cat([r - g, 0.5 * (r + g) - b], dim=1)
-        moments = F.avg_pool2d(torch.cat([chroma, chroma.square()], dim=1), 2)
         gray = images.mean(1, keepdim=True)
-        low = F.avg_pool2d(gray, 2)
+        pooled_s2 = F.avg_pool2d(torch.cat([chroma, chroma.square(), gray], dim=1), 2)
+        moments, low = pooled_s2[:, :4], pooled_s2[:, 4:5]
         fine = F.conv2d(F.pad(gray, (2,) * 4, mode="replicate"), self.filters.float(), stride=2)
         coarse = F.conv2d(F.pad(low, (1,) * 4, mode="replicate"), self.coarse.float())
         gradients = torch.cat([fine[:, 4:], coarse], dim=1)
@@ -89,15 +89,14 @@ class SafeForensicBranch(nn.Module):
         ratio = high / (low_e + 1e-3)
         stats = torch.cat([residual, edges, c_var, ratio], dim=1)
 
-        # Masked 11x11 neighborhood standardization (letterbox bars contribute zero weight)
-        w_sum = F.avg_pool2d(valid, 11, stride=1, padding=5, count_include_pad=False).clamp_min(
-            1e-3
-        )
-        m1 = F.avg_pool2d(stats * valid, 11, stride=1, padding=5, count_include_pad=False) / w_sum
-        m2 = (
-            F.avg_pool2d(stats.square() * valid, 11, stride=1, padding=5, count_include_pad=False)
-            / w_sum
-        )
+        # Single fused 15-channel 11x11 masked neighborhood standardization
+        sv = stats * valid
+        packed = torch.cat([valid, sv, sv * stats], dim=1)
+        p11 = F.avg_pool2d(packed, 11, stride=1, padding=5, count_include_pad=False)
+        w_sum = p11[:, :1].clamp_min(1e-3)
+        inv_w = w_sum.reciprocal()
+        m1 = p11[:, 1:8] * inv_w
+        m2 = p11[:, 8:15] * inv_w
         var = (m2 - m1.square()).clamp_min(0.0)
         z = ((stats - m1) * torch.rsqrt(var + 1e-3)).clamp(-3.0, 3.0)
         return z * valid
@@ -154,8 +153,16 @@ class V11ForensicBranch(nn.Module):
         )
         self.aux_head = nn.Conv2d(self.out_channels, 1, 1)
 
-    def forward(self, images: Tensor, *, drop_mask: Tensor | None = None) -> tuple[Tensor, Tensor]:
-        raw = self.extractor(images).to(self.aux_head.weight.dtype)
+    def forward(
+        self,
+        images: Tensor,
+        *,
+        drop_mask: Tensor | None = None,
+        raw_forensics: Tensor | None = None,
+    ) -> tuple[Tensor, Tensor]:
+        raw = (raw_forensics if raw_forensics is not None else self.extractor(images)).to(
+            self.aux_head.weight.dtype
+        )
         if drop_mask is not None:
             raw = raw * drop_mask.to(raw.dtype)
         feat = self.decoder(raw)

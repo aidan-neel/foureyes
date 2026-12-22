@@ -70,6 +70,10 @@ def _build_engine_from_op(op: dict, device: str) -> V3DetectorEngine:
         cascade_fade_width=float(src.get("cascade_fade_width", 0.0)),
         roi_refine=RoiRefineConfig(**src["roi_refine"]) if src.get("roi_refine") else None,
         score_rule=ScoreRule(**src.get("score_rule", {"kind": "pool12"})),
+        mps_fp16=bool(src.get("mps_fp16", True)),
+        native_fp16=bool(src.get("native_fp16", False)),
+        cuda_graph=bool(src.get("cuda_graph", False)),
+        collapse_fpn=bool(src.get("collapse_fpn", False)),
     )
     return V3DetectorEngine(cfg, device=device)
 
@@ -144,12 +148,17 @@ def run_held_out(op: dict, device: str, out_dir: Path) -> dict:
         flagged_pixel=fpix,
         keep_probs=set(range(60)),
     )
-    prior = prior_recorded_hits(
-        extra=(
+    prior_paths = tuple(
+        p
+        for p in (
             Path("runs/defense_v7/held_out_results.json"),
             Path("runs/defense_v8/held_out_results.json"),
+            Path("runs/defense_v11/held_out_results.json"),
+            Path("runs/defense_v12/held_out_results.json"),
         )
+        if p.parent.resolve() != out_dir.resolve()
     )
+    prior = prior_recorded_hits(extra=prior_paths)
     gate = recorded_gate(rec_frames, thr5, prior)
     all_rows.extend(per_frame_rows(rec_frames, thr5, thr1))
 

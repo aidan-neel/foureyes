@@ -104,29 +104,142 @@ def _fp16_safe_shifted_window_attention_v2(
     return out[:, :h, :w, :].contiguous()
 
 
+def _build_shift_mask(
+    pad_h: int,
+    pad_w: int,
+    window_size: list[int],
+    shift_size: list[int],
+    device: torch.device,
+    dtype: torch.dtype,
+) -> Tensor:
+    """Build additive shifted-window mask of shape (num_windows, 1, N, N)."""
+    num_windows = (pad_h // window_size[0]) * (pad_w // window_size[1])
+    attn_mask = torch.zeros((pad_h, pad_w), device=device, dtype=torch.float32)
+    h_slices = ((0, -window_size[0]), (-window_size[0], -shift_size[0]), (-shift_size[0], None))
+    w_slices = ((0, -window_size[1]), (-window_size[1], -shift_size[1]), (-shift_size[1], None))
+    count = 0
+    for hs in h_slices:
+        for ws in w_slices:
+            attn_mask[hs[0] : hs[1], ws[0] : ws[1]] = count
+            count += 1
+    attn_mask = attn_mask.view(
+        pad_h // window_size[0], window_size[0], pad_w // window_size[1], window_size[1]
+    )
+    attn_mask = attn_mask.permute(0, 2, 1, 3).reshape(num_windows, window_size[0] * window_size[1])
+    diff = attn_mask.unsqueeze(1) - attn_mask.unsqueeze(2)
+    masked = diff.masked_fill(diff != 0, -100.0).masked_fill(diff == 0, 0.0)
+    return masked.unsqueeze(1).to(dtype=dtype)
+
+
 class FP16SafeShiftedWindowAttentionV2(nn.Module):
-    """Eval replacement for `ShiftedWindowAttentionV2` with FP16/ANE-safe normalize eps."""
+    """Eval replacement for `ShiftedWindowAttentionV2` with FP16/ANE-safe SDPA & cached biases."""
+
+    _qkv_bias: Tensor | None
+    _rpb: Tensor
+    _scale: Tensor
 
     def __init__(self, src: ShiftedWindowAttentionV2, eps: float = SWINV2_FP16_NORM_EPS) -> None:
         super().__init__()
         self.src = src
         self.eps = float(eps)
+        self._bias_cache: dict[tuple[int, int, str, torch.dtype], Tensor] = {}
+        with torch.no_grad():
+            if src.qkv.bias is not None:
+                qb = src.qkv.bias.detach().clone()
+                length = qb.numel() // 3
+                qb[length : 2 * length].zero_()
+                self.register_buffer("_qkv_bias", qb, persistent=False)
+            else:
+                self._qkv_bias = None
+            rpb = src.get_relative_position_bias().detach().clone()
+            self.register_buffer("_rpb", rpb, persistent=False)
+            scale = torch.clamp(src.logit_scale.detach(), max=math.log(100.0)).exp().clone()
+            self.register_buffer("_scale", scale, persistent=False)
+
+    def _get_attn_bias(
+        self,
+        pad_h: int,
+        pad_w: int,
+        sh: list[int],
+        b: int,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> Tensor:
+        rpb = self._rpb.to(device=device, dtype=dtype)
+        if sh[0] == 0 and sh[1] == 0:
+            return rpb
+        key = (pad_h, pad_w, str(device), dtype)
+        combined = self._bias_cache.get(key)
+        if combined is None:
+            shift = _build_shift_mask(pad_h, pad_w, self.src.window_size, sh, device, dtype)
+            combined = rpb + shift  # (num_windows, num_heads, N, N)
+            if not torch.jit.is_tracing():
+                self._bias_cache[key] = combined
+        return combined if b == 1 else combined.repeat(b, 1, 1, 1)
 
     def forward(self, x: Tensor) -> Tensor:
         s = self.src
-        return _fp16_safe_shifted_window_attention_v2(
-            x,
-            s.qkv.weight,
-            s.proj.weight,
-            s.get_relative_position_bias(),
-            s.window_size,
-            s.num_heads,
-            s.shift_size,
-            qkv_bias=s.qkv.bias,
-            proj_bias=s.proj.bias,
-            logit_scale=s.logit_scale,
-            eps=self.eps,
+        if torch.jit.is_tracing():
+            return _fp16_safe_shifted_window_attention_v2(
+                x,
+                s.qkv.weight,
+                s.proj.weight,
+                s.get_relative_position_bias(),
+                s.window_size,
+                s.num_heads,
+                s.shift_size,
+                qkv_bias=s.qkv.bias,
+                proj_bias=s.proj.bias,
+                logit_scale=s.logit_scale,
+                eps=self.eps,
+            )
+        b, h, w, c = x.shape
+        ws = s.window_size
+        pad_r = (ws[1] - w % ws[1]) % ws[1]
+        pad_b = (ws[0] - h % ws[0]) % ws[0]
+        padded = F.pad(x, (0, 0, 0, pad_r, 0, pad_b)) if (pad_r or pad_b) else x
+        _, pad_h, pad_w, _ = padded.shape
+
+        sh = [
+            0 if ws[0] >= pad_h else s.shift_size[0],
+            0 if ws[1] >= pad_w else s.shift_size[1],
+        ]
+        if sh[0] > 0 or sh[1] > 0:
+            padded = torch.roll(padded, shifts=(-sh[0], -sh[1]), dims=(1, 2))
+
+        nh_w, nw_w = pad_h // ws[0], pad_w // ws[1]
+        num_windows = nh_w * nw_w
+        n_tok = ws[0] * ws[1]
+        win = padded.view(b, nh_w, ws[0], nw_w, ws[1], c)
+        win = win.permute(0, 1, 3, 2, 4, 5).reshape(b * num_windows, n_tok, c)
+
+        qb = self._qkv_bias
+        qkv = F.linear(
+            win,
+            s.qkv.weight.to(win.dtype) if s.qkv.weight.dtype != win.dtype else s.qkv.weight,
+            qb.to(win.dtype) if (qb is not None and qb.dtype != win.dtype) else qb,
         )
+        qkv = qkv.reshape(b * num_windows, n_tok, 3, s.num_heads, c // s.num_heads).permute(
+            2, 0, 3, 1, 4
+        )
+        q, k, v = qkv[0], qkv[1], qkv[2]
+        scale = self._scale.to(device=q.device, dtype=q.dtype)
+        q = F.normalize(q, dim=-1, eps=self.eps) * scale
+        k = F.normalize(k, dim=-1, eps=self.eps)
+        attn_bias = self._get_attn_bias(pad_h, pad_w, sh, b, q.device, q.dtype)
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias, scale=1.0)
+        out = out.transpose(1, 2).reshape(b * num_windows, n_tok, c)
+        pb = s.proj.bias
+        out = F.linear(
+            out,
+            s.proj.weight.to(out.dtype) if s.proj.weight.dtype != out.dtype else s.proj.weight,
+            pb.to(out.dtype) if (pb is not None and pb.dtype != out.dtype) else pb,
+        )
+        out = out.view(b, nh_w, nw_w, ws[0], ws[1], c)
+        out = out.permute(0, 1, 3, 2, 4, 5).reshape(b, pad_h, pad_w, c)
+        if sh[0] > 0 or sh[1] > 0:
+            out = torch.roll(out, shifts=(sh[0], sh[1]), dims=(1, 2))
+        return out[:, :h, :w, :].contiguous() if (pad_r or pad_b) else out
 
 
 def patch_swinv2_fp16_normalize(model: nn.Module, eps: float = SWINV2_FP16_NORM_EPS) -> nn.Module:

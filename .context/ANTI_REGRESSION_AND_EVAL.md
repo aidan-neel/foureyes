@@ -41,6 +41,7 @@ Every new defense version (`v4`, `v5`, `v6`, ...) MUST be evaluated side-by-side
 | **v8 Fable** (`v8_fable_91_25fps`, pure-RGB 576, ANE FP16) | `+1.749` | **9/11** (`#2,4-8,15-17`) | **11/11** (`all`) | **20 / 22 (90.9%)** | **0/24** | **0/14** | **`2.72×` faster p95 (`40.3 ms`)**, regained `#16`; vs v3/v4/v7: **none**; vs v5c/v6f: `[#3]` |
 | **v11 Fable** (`runs/defense_v11`, blocked) | `-1.161` | 7/11 (missed `#2,3,4,7`) | **11/11** (`all`) | **18 / 22 (81.8%)** | **0/24** | **0/14** | **BLOCKED** (low-side cascade exit `-2.5`, `input_size=640`, negative forensic suppression) |
 | **v12 Fable** (`v12_fable`, YOLO11n+SafeForensics+Motion, FP16-safe) | `-0.223` | **11/11 (`all`)** | **11/11 (`all`)** | **22 / 22 (100.0%)** | **0/24** | **0/14** | **ZERO regressions vs ALL prior versions (`v3`..`v8`)**; Physical Score `95`, `dust2_fni=99.86%`, `coco_reserved=0.8%` |
+| **v13 Fable** (`v13_fable`, 12 perf rounds: FP16+CUDA Graphs+576+RoI) | `-0.839` | **11/11 (`all`)** | **11/11 (`all`)** | **22 / 22 (100.0%)** | **0/24** | **0/14** | **ZERO regressions vs ALL prior versions (`v3`..`v12`)**; Physical Score **`96`** (`+1`), `apricot=91.11%`, `photoreal=97.22%`, `dust2_fresh=97.68%`, `coco_reserved=0.8%`, **4.05× faster (`35.8 FPS` clean / `58.6 FPS` hits / `29.5 FPS` worst-case)** & **2× smaller (`150.4 MB`)** |
 
 ### Motion Stress & Moving-Clip Video Scoreboard (`v5 → v6`)
 | Benchmark | `v5_fable_94_30fps` | `v5_opus_90_142fps` | **`v6_fable_91_30fps`** | **`v6_opus_89_142fps`** |

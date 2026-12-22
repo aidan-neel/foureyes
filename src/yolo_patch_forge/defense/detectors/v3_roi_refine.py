@@ -81,7 +81,14 @@ def _proposals(pooled: np.ndarray, height: int, width: int, cfg: RoiRefineConfig
     return windows
 
 
+_WINDOW_CACHE: dict[tuple[int, str, str], Tensor] = {}
+
+
 def _window(size: int, kind: str, device: torch.device) -> Tensor:
+    key = (size, kind, str(device))
+    cached = _WINDOW_CACHE.get(key)
+    if cached is not None:
+        return cached
     if kind == "hann":
         axis = torch.hann_window(size, periodic=False, device=device)
     else:
@@ -89,7 +96,10 @@ def _window(size: int, kind: str, device: torch.device) -> Tensor:
         ramp = torch.clamp(torch.minimum(position, 1.0 - position) / _TAPER, 0.0, 1.0)
         axis = torch.sin(0.5 * torch.pi * ramp).square()
 
-    return torch.outer(axis, axis)
+    win = torch.outer(axis, axis)
+    if len(_WINDOW_CACHE) < 64:
+        _WINDOW_CACHE[key] = win
+    return win
 
 
 def _square(x: Tensor, size: int) -> Tensor:
@@ -109,21 +119,24 @@ def refine_logits_roi(
         return coarse_logits
 
     trigger_logit = math.log(cfg.trigger_prob / (1.0 - cfg.trigger_prob))
-    if float(coarse_logits.amax().item()) <= trigger_logit:
-        return coarse_logits
-
-    skipped: set[int] = set()
+    active = coarse_logits.amax(dim=(1, 2, 3)) > trigger_logit
     if cfg.skip_above_logit is not None:
         peaks = pool_peaks(coarse_logits, (12,))[:, 0]
-        skipped = set(torch.nonzero(peaks >= cfg.skip_above_logit).flatten().tolist())
+        active = active & (peaks < cfg.skip_above_logit)
 
-    pooled = F.avg_pool2d(coarse_logits.sigmoid(), _STRIDE, ceil_mode=True)
+    active_indices = torch.nonzero(active).flatten().tolist()
+    if not active_indices:
+        return coarse_logits
+
+    sub_logits = (
+        coarse_logits if len(active_indices) == coarse_logits.shape[0] else coarse_logits[active]
+    )
+    pooled = F.avg_pool2d(sub_logits.sigmoid(), _STRIDE, ceil_mode=True)
     grids = pooled[:, 0].to("cpu", torch.float32).numpy()
     h, w = images.shape[-2:]
     proposals = [
         (index, window)
-        for index, grid in enumerate(grids)
-        if index not in skipped
+        for index, grid in zip(active_indices, grids, strict=True)
         for window in _proposals(grid, h, w, cfg)
     ]
     if not proposals:
