@@ -48,11 +48,18 @@ def sanitize_score(raw_score: float) -> float:
 
 
 def downsample(prob: np.ndarray, tracking_width: int) -> np.ndarray:
+    """Peak-preserving downsample so motion-smeared blobs stay visible at tracking resolution."""
     height, width = prob.shape
     track_w = min(tracking_width, width)
     track_h = max(1, int(round(height * track_w / float(width))))
     if (track_h, track_w) == (height, width):
         return prob
+    kh = max(1, int(math.ceil(height / float(track_h))))
+    kw = max(1, int(math.ceil(width / float(track_w))))
+    if kh > 1 or kw > 1:
+        kernel = np.ones((kh, kw), dtype=np.uint8)
+        peaked = cv2.dilate(prob, kernel)
+        return cv2.resize(peaked, (track_w, track_h), interpolation=cv2.INTER_NEAREST)
     return cv2.resize(prob, (track_w, track_h), interpolation=cv2.INTER_AREA)
 
 
@@ -76,12 +83,14 @@ def union_roi(a: Roi, b: Roi | None) -> Roi:
 
 
 def local_pool_score(prob: np.ndarray, roi: Roi) -> float:
-    """Max of a k x k mean of logits over the crop: the same units as `thr_5` / `thr_1`."""
+    """Exact valid k x k mean of logits over the crop (matches F.avg_pool2d without border pad)."""
     x1, y1, x2, y2 = roi
-    crop = logit(prob[y1:y2, x1:x2])
-    k = min(POOL_K, crop.shape[0], crop.shape[1])
-    pooled = cv2.boxFilter(crop, -1, (k, k), normalize=True)
-    return float(pooled.max())
+    crop = logit(prob[y1:y2, x1:x2]).astype(np.float64, copy=False)
+    h, w = crop.shape
+    k = min(POOL_K, h, w)
+    integ = cv2.integral(crop)
+    sums = integ[k:, k:] - integ[:-k, k:] - integ[k:, :-k] + integ[:-k, :-k]
+    return float(sums.max() / float(k * k))
 
 
 @dataclass

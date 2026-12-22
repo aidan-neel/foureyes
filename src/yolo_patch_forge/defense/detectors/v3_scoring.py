@@ -97,3 +97,14 @@ def _fuse_logits(
         logits_list = [x.sigmoid() for x in logits_list]
     out = sum((x * w for x, w in zip(logits_list, weights, strict=True)), logits_list[0] * 0)
     return out if fusion_mode == "logit" else torch.logit(out.clamp(1e-6, 1.0 - 1e-6))
+
+
+def apply_cascade_fade(
+    logits0: Tensor, fused: Tensor, scores0: Tensor, hi: float | None, fade: float
+) -> Tensor:
+    """Smooth Hermite cubic fade from full fusion to Stage-1-only across [hi - fade, hi]."""
+    if fade <= 0.0 or hi is None:
+        return fused
+    u = ((hi - scores0.to(fused.device)) / fade).clamp(0.0, 1.0)
+    g = (u * u * (3.0 - 2.0 * u)).view(-1, 1, 1, 1)
+    return logits0 + g * (fused - logits0)

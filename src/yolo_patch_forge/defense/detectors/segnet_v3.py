@@ -20,6 +20,7 @@ from yolo_patch_forge.defense.detectors.v3_roi_refine import RoiRefineConfig, re
 from yolo_patch_forge.defense.detectors.v3_scoring import (
     ScoreRule,
     _fuse_logits,
+    apply_cascade_fade,
     fuse_peaks,  # noqa: F401
     score_logits,
 )
@@ -195,35 +196,26 @@ class PatchSegNetV3(nn.Module):
 
         if self.arch == "swinv2_t_fpn":
             x = F.pad(x, (0, -w % 32, 0, -h % 32))
-
         logits = self.net(x)["out"] if self.arch == "lraspp_mnv3" else self.net(x)
         if self.highpass is not None:
             residual = self.highpass(x)
             if residual.shape != logits.shape:
                 residual = _resize(residual, logits.shape[-2:])
-
             logits = logits + residual
-
         if self.arch != "lraspp_mnv3":
             logits = _resize(logits, x.shape[-2:])[..., :h, :w]
-
         if self.forensics is not None and self.forensic_proj is not None:
             features = self._drop_aux(self.forensics(images), self.forensics_dropout_prob)
             logits = logits + _resize(self.forensic_proj(features), (h, w))
-
         if self.yolo_proj is not None and not skip_yolo:
             logits = logits + _resize(self.yolo_proj(self._anomalies(images)), (h, w))
-
         if self.recon_proj is not None:
             if self.recon_extractor is None:
                 if self.recon_ae_checkpoint is None:
                     raise ValueError("supply recon_ae_checkpoint for the reconstruction branch")
-
                 self.recon_extractor = ReconAEExtractor(self.recon_ae_checkpoint)
-
             features = self._drop_aux(self.recon_extractor(images), self.aux_dropout_prob)
             logits = logits + _resize(self.recon_proj(features), (h, w))
-
         return logits
 
     def _anomalies(self, images: Tensor) -> Tensor:
@@ -257,7 +249,11 @@ def save_v3_checkpoint(
     )
 
 
-def _build_v3_payload(payload: dict, device: str) -> PatchSegNetV3:
+def _build_v3_payload(payload: dict, device: str) -> nn.Module:
+    if payload.get("v11"):
+        from yolo_patch_forge.defense.detectors.segnet_v11 import build_v11_from_payload
+
+        return build_v11_from_payload(payload, device)
     model = PatchSegNetV3(
         payload.get("arch", "lraspp_mnv3"),
         pretrained_backbone=False,
@@ -274,19 +270,21 @@ def _build_v3_payload(payload: dict, device: str) -> PatchSegNetV3:
 
 def load_v3_checkpoint(path: Path, device: str) -> PatchSegNetV3 | PatchSegNet:
     payload = torch.load(path, map_location="cpu", weights_only=True)
-    if payload.get("arch", "lraspp_mnv3") not in get_args(V3SegArch):
+    if not payload.get("v11") and payload.get("arch", "lraspp_mnv3") not in get_args(V3SegArch):
         return load_segnet(path, device)
-    return _build_v3_payload(payload, device)
+    return cast(PatchSegNetV3, _build_v3_payload(payload, device))
 
 
-def load_v3_models(paths: Sequence[Path], device: str) -> list[PatchSegNetV3 | PatchSegNet]:
+def load_v3_models(paths: Sequence[Path], device: str) -> list[nn.Module]:
     """Load one or more checkpoints, unpacking single-file cascade bundles automatically."""
-    loaded: list[PatchSegNetV3 | PatchSegNet] = []
+    loaded: list[nn.Module] = []
     for path in paths:
         payload = torch.load(path, map_location="cpu", weights_only=True)
         if payload.get("bundle") == "cascade" and isinstance(payload.get("models"), list):
             loaded.extend(_build_v3_payload(item, device) for item in payload["models"])
-        elif payload.get("arch", "lraspp_mnv3") not in get_args(V3SegArch):
+        elif not payload.get("v11") and payload.get("arch", "lraspp_mnv3") not in get_args(
+            V3SegArch
+        ):
             loaded.append(load_segnet(path, device))
         else:
             loaded.append(_build_v3_payload(payload, device))
@@ -305,6 +303,7 @@ class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     fusion_mode: Literal["logit", "prob", "soft_or"] = "logit"
     scale_fusion: Literal["mean", "max"] = "mean"
     cascade_gray_zone: tuple[float | None, float | None] | None = None
+    cascade_fade_width: float = Field(default=0.0, ge=0.0)
     input_size: int | None = Field(default=None, ge=32)
     mps_fp16: bool = True
     compile_models: bool = False
@@ -325,7 +324,7 @@ class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
             return self
         if not self.weights or min(self.weights) < 0 or sum(self.weights) <= 0:
             raise ValueError("ensemble weights must be nonnegative with a positive sum")
-        if self.checkpoints and len(self.weights) != len(self.checkpoints):
+        if len(self.checkpoints) > 1 and len(self.weights) != len(self.checkpoints):
             raise ValueError("supply one weight per checkpoint")
 
         return self
@@ -383,13 +382,15 @@ class V3DetectorEngine:
                 m = torch.compile(m, mode="reduce-overhead")
             self.models.append(m.eval())
         share_yolo_extractors(self.models)
+        from yolo_patch_forge.defense.detectors.v11_yolo_features import share_v11_yolo_extractors
+
+        share_v11_yolo_extractors(self.models)
 
     def _autocast(self) -> contextlib.AbstractContextManager:
         if self.device.type == "cuda":
             return torch.autocast("cuda", dtype=torch.bfloat16)
         if self.device.type == "mps" and self.config.mps_fp16:
             return torch.autocast("mps", dtype=torch.float16)
-
         return contextlib.nullcontext()
 
     @torch.inference_mode()
@@ -439,21 +440,19 @@ class V3DetectorEngine:
         crops = crops.contiguous(memory_format=self.memory_format)
         with self._autocast():
             if model is not None:
-                if skip_yolo and isinstance(model, PatchSegNetV3):
+                if skip_yolo and (
+                    isinstance(model, PatchSegNetV3) or hasattr(model, "use_v11_yolo")
+                ):
                     return model(crops, skip_yolo=True).float()
-
                 return model(crops).float()
-
             if not skip_yolo:
                 return self.combine_logits(m(crops).float() for m in self.models)
-
             outputs = [
                 m(crops, skip_yolo=True).float()
-                if isinstance(m, PatchSegNetV3)
+                if (isinstance(m, PatchSegNetV3) or hasattr(m, "use_v11_yolo"))
                 else m(crops).float()
                 for m in self.models
             ]
-
             return self.combine_logits(outputs)
 
     def reset_cascade_stats(self) -> None:
@@ -486,11 +485,12 @@ class V3DetectorEngine:
         self.cascade_secondary_calls += int(mask.sum().item())
         if not mask.any():
             return logits0
-
         logits1 = self.model_logits(self.models[1], images[mask.to(images.device)])
+        fused = self.combine_logits((logits0[mask], logits1))
         out = logits0.clone()
-        out[mask] = self.combine_logits((logits0[mask], logits1))
-
+        out[mask] = apply_cascade_fade(
+            logits0[mask], fused, scores0[mask], hi, self.config.cascade_fade_width
+        )
         return out
 
     @torch.inference_mode()
