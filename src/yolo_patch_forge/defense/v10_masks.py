@@ -13,7 +13,8 @@ HIST_TAU_FRAC = 0.75
 ALPHA_TABLE: tuple[tuple[float, float, float], ...] = (
     (0.03, 0.85, 0.22),
     (0.10, 0.70, 0.40),
-    (0.25, 0.50, 0.70),
+    (0.25, 0.50, 0.65),
+    (0.55, 0.25, 0.78),
 )
 _DISKS: dict[int, np.ndarray] = {}
 
@@ -29,8 +30,8 @@ def base_alpha(m: float, q: float, *, fresh: bool) -> float:
 
 
 def damp_cascade_switch(alpha: float, *, switched: bool, m: float, q: float, cap: float) -> float:
-    """Absorb the 1-model vs 2-model contour jump when the cascade flips on a still patch."""
-    if switched and q >= 0.70 and m <= 0.10:
+    """Absorb the 1-model vs 2-model contour jump when the cascade flips on a tracked patch."""
+    if switched and q >= 0.40 and m <= 0.30:
         return min(alpha, cap)
     return alpha
 

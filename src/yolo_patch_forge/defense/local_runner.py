@@ -195,7 +195,7 @@ class LocalPatchDetector:
         loaded_models = load_v3_models(checkpoints, str(self.device))
         cfg = V3InferenceConfig(
             checkpoints=(),
-            weights=(1.0 / len(loaded_models),) * len(loaded_models),
+            weights=spec.weights or (1.0 / len(loaded_models),) * len(loaded_models),
             scales=spec.scales,
             hflip=False,
             roi_refine=roi_cfg,
@@ -203,6 +203,7 @@ class LocalPatchDetector:
             fusion_mode=spec.fusion_mode,
             scale_fusion=spec.scale_fusion,
             cascade_gray_zone=spec.cascade_gray_zone,
+            cascade_fade_width=spec.cascade_fade_width,
             input_size=spec.input_size,
             mps_fp16=not fp32,
             compile_models=compile_models and self.device.type == "cuda",
@@ -456,9 +457,7 @@ def bench_coreml_haiku(
         ) from exc
 
     if not spec.is_haiku:
-        raise RuntimeError(
-            "--coreml FP16 ANE fast export is supported for Haiku (v6_haiku / v5_haiku)."
-        )
+        raise RuntimeError("--coreml FP16 ANE export is supported for Haiku (v6_haiku / v5_haiku).")
     size = spec.input_size or 512
     pkg_path = cache_dir / f"{spec.label}_fp16.mlpackage"
     if not pkg_path.exists():

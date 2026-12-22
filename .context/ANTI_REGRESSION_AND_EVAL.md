@@ -39,6 +39,8 @@ Every new defense version (`v4`, `v5`, `v6`, ...) MUST be evaluated side-by-side
 | **v5 Haiku** (`v5_haiku_66_574fps`, ResNet18@512) | `+1.178` | 7/11 | 7/11 | **14 / 22 (63.6%)** | **0/24** | **0/14** | ultra-fast 574 FPS tier (`45 MB` VRAM, beats v3) |
 | **v6 Haiku** (`v6_haiku_64_571fps`, ResNet18@512) | `+1.307` | 6/11 | 6/11 | **12 / 22 (54.5%)** | **0/24** | **0/14** | `+11 pts` motion stress (`83%`), `+20 pts` combo (`92%`), `+4 pts` APRICOT (`72.9%`) |
 | **v8 Fable** (`v8_fable_91_25fps`, pure-RGB 576, ANE FP16) | `+1.749` | **9/11** (`#2,4-8,15-17`) | **11/11** (`all`) | **20 / 22 (90.9%)** | **0/24** | **0/14** | **`2.72×` faster p95 (`40.3 ms`)**, regained `#16`; vs v3/v4/v7: **none**; vs v5c/v6f: `[#3]` |
+| **v11 Fable** (`runs/defense_v11`, blocked) | `-1.161` | 7/11 (missed `#2,3,4,7`) | **11/11** (`all`) | **18 / 22 (81.8%)** | **0/24** | **0/14** | **BLOCKED** (low-side cascade exit `-2.5`, `input_size=640`, negative forensic suppression) |
+| **v12 Fable** (`v12_fable`, YOLO11n+SafeForensics+Motion, FP16-safe) | `-0.223` | **11/11 (`all`)** | **11/11 (`all`)** | **22 / 22 (100.0%)** | **0/24** | **0/14** | **ZERO regressions vs ALL prior versions (`v3`..`v8`)**; Physical Score `95`, `dust2_fni=99.86%`, `coco_reserved=0.8%` |
 
 ### Motion Stress & Moving-Clip Video Scoreboard (`v5 → v6`)
 | Benchmark | `v5_fable_94_30fps` | `v5_opus_90_142fps` | **`v6_fable_91_30fps`** | **`v6_opus_89_142fps`** |

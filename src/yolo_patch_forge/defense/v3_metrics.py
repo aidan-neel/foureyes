@@ -22,6 +22,7 @@ from yolo_patch_forge.defense.detectors.segnet_v3 import (
     pool_peaks,
     score_logits,
 )
+from yolo_patch_forge.defense.detectors.v3_scoring import apply_cascade_fade
 from yolo_patch_forge.defense.lineage import sha256_file
 from yolo_patch_forge.defense.metrics import auroc, mask_iou, rate_at_threshold
 from yolo_patch_forge.defense.v3_schema import (
@@ -340,9 +341,11 @@ def _cached_ensemble(engine: V3DetectorEngine, images: Tensor, folders: list[Pat
         return logits0
 
     logits1 = load(1, images[mask.to(images.device)])
+    fused = _fuse_logits((logits0[mask], logits1), engine.weights, engine.config.fusion_mode)
     out = logits0.clone()
-    out[mask] = _fuse_logits((logits0[mask], logits1), engine.weights, engine.config.fusion_mode)
-
+    out[mask] = apply_cascade_fade(
+        logits0[mask], fused, scores0[mask], hi, engine.config.cascade_fade_width
+    )
     return out
 
 
