@@ -1,6 +1,6 @@
 import { Download } from "@mynaui/icons-react";
-import { Pill, SegmentedControl } from "@neel-ui/react";
-import type { LiveDownloadFile, LiveFrameResponse, TrackState } from "../api/schema";
+import { Pill, SegmentedControl, Switch } from "@neel-ui/react";
+import type { HeatmapStyle, LiveDownloadFile, LiveFrameResponse, TrackState } from "../api/schema";
 import { Stat } from "./media";
 
 export const TRACK_STATE_LABELS = {
@@ -52,6 +52,17 @@ export const FILL_OPTIONS = FILL_VALUES.map((value) => ({
   label: FILL_LABELS[value],
 }));
 
+export const HEATMAP_STYLE_LABELS: Record<HeatmapStyle, string> = {
+  ember: "Ember",
+  spectral: "Spectral",
+  contour: "Contour",
+};
+const HEATMAP_STYLE_VALUES: readonly HeatmapStyle[] = ["ember", "spectral", "contour"];
+export const HEATMAP_STYLE_OPTIONS = HEATMAP_STYLE_VALUES.map((value) => ({
+  value,
+  label: HEATMAP_STYLE_LABELS[value],
+}));
+
 export const DILATION_VALUES = ["0", "4", "12", "20"] as const;
 export const DILATION_OPTIONS = DILATION_VALUES.map((value) => ({
   value,
@@ -96,6 +107,28 @@ export function Choice<Value extends string>({
         options={options}
         value={value}
         onValueChange={onChange}
+      />
+    </div>
+  );
+}
+
+export function ToggleField({
+  label,
+  checked,
+  onChange,
+}: {
+  readonly label: string;
+  readonly checked: boolean;
+  readonly onChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="text-fg-muted text-meta">{label}</span>
+      <Switch
+        size="sm"
+        label={checked ? "On" : "Off"}
+        checked={checked}
+        onCheckedChange={onChange}
       />
     </div>
   );

@@ -19,6 +19,9 @@ from torch import Tensor
 from yolo_patch_forge.defense.detectors.segnet_v3 import V3DetectorEngine, V3InferenceConfig
 from yolo_patch_forge.defense.mitigate import FillMethod, dilate, fill
 from yolo_patch_forge.defense.v3_letterbox import MODEL_INPUT, PAD_GRAY, Rect, letterbox_rgb
+from yolo_patch_forge.defense.v6_temporal import TrackedPatchBox
+from yolo_patch_forge.defense.v13_viz import HeatmapStyle, render_heatmap, render_xray_maps
+from yolo_patch_forge.defense.v13_xray import XRayResult, fallback_xray_result, predict_xray
 from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
 from yolo_patch_forge.web.uploads import (
     ALLOWED_FORMATS,
@@ -44,6 +47,27 @@ class LiveDetection(BaseModel):
     confidence: float
     class_id: int
     class_name: str
+
+
+class LiveXRayPayload(BaseModel):
+    supported: bool
+    fused_score: float
+    rgb_score: float
+    yolo_score: float | None = None
+    forensic_score: float | None = None
+    rgb_peak: float
+    yolo_peak: float | None = None
+    forensic_peak: float | None = None
+    rgb_share: float
+    yolo_share: float
+    forensic_share: float
+    fusion_boost: float
+    dominant_branch: str
+    cascade_used_secondary: bool | None = None
+    composite_jpeg_b64: str
+    rgb_jpeg_b64: str
+    yolo_jpeg_b64: str | None = None
+    forensic_jpeg_b64: str | None = None
 
 
 class _YoloRunner:
@@ -143,6 +167,73 @@ def segment(
     return probability, float(scores.reshape(-1)[0].item())
 
 
+def segment_xray(
+    engine: Callable[[Tensor], tuple[Tensor, Tensor, Tensor]], canvas: np.ndarray
+) -> XRayResult:
+    """Run branch-level X-Ray decomposition when supported, with a clean pure-RGB fallback."""
+    if isinstance(engine, V3DetectorEngine):
+        result = predict_xray(engine, canvas)
+        if result.probs.shape != (MODEL_INPUT, MODEL_INPUT):
+            result.probs = cv2.resize(result.probs, (MODEL_INPUT, MODEL_INPUT))
+        return result
+
+    prob, score = segment(engine, canvas)
+    return fallback_xray_result(prob, score)
+
+
+def build_xray_payload(
+    display: np.ndarray,
+    xray: XRayResult,
+    rect: Rect,
+    *,
+    pixel_threshold: float,
+) -> LiveXRayPayload:
+    """Crop X-Ray maps to the active letterbox rect and encode optical plates as JPEG data URLs."""
+    left, top, new_w, new_h = rect
+
+    def _crop(arr: np.ndarray | None) -> np.ndarray | None:
+        if arr is None:
+            return None
+        if arr.shape != (MODEL_INPUT, MODEL_INPUT):
+            arr = cv2.resize(arr, (MODEL_INPUT, MODEL_INPUT), interpolation=cv2.INTER_LINEAR)
+        return arr[top : top + new_h, left : left + new_w]
+
+    rgb_crop = _crop(xray.rgb_prob)
+    assert rgb_crop is not None
+    visuals = render_xray_maps(
+        display,
+        rgb_prob=rgb_crop,
+        yolo_prob=_crop(xray.yolo_prob),
+        forensic_prob=_crop(xray.forensic_prob),
+        fused_prob=_crop(xray.probs),
+        fusion_delta=_crop(xray.fusion_delta),
+        pixel_threshold=pixel_threshold,
+    )
+    s = xray.summary
+    return LiveXRayPayload(
+        supported=s.supported,
+        fused_score=s.fused_score,
+        rgb_score=s.rgb_score,
+        yolo_score=s.yolo_score,
+        forensic_score=s.forensic_score,
+        rgb_peak=s.rgb_peak,
+        yolo_peak=s.yolo_peak,
+        forensic_peak=s.forensic_peak,
+        rgb_share=s.rgb_share,
+        yolo_share=s.yolo_share,
+        forensic_share=s.forensic_share,
+        fusion_boost=s.fusion_boost,
+        dominant_branch=s.dominant_branch,
+        cascade_used_secondary=s.cascade_used_secondary,
+        composite_jpeg_b64=jpeg_data_url(visuals.composite),
+        rgb_jpeg_b64=jpeg_data_url(visuals.rgb_map),
+        yolo_jpeg_b64=jpeg_data_url(visuals.yolo_map) if visuals.yolo_map is not None else None,
+        forensic_jpeg_b64=(
+            jpeg_data_url(visuals.forensic_map) if visuals.forensic_map is not None else None
+        ),
+    )
+
+
 def detect(yolo: _YoloRunner, canvas: np.ndarray, rect: Rect) -> list[LiveDetection]:
     left, top, new_w, new_h = rect
     found: list[LiveDetection] = []
@@ -204,10 +295,25 @@ def jpeg_data_url(rgb: np.ndarray) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buffer.tobytes()).decode("ascii")
 
 
-def heatmap_overlay(display: np.ndarray, probability: np.ndarray) -> np.ndarray:
-    heat_u8 = np.clip(probability * 255.0, 0, 255).astype(np.uint8)
-    heat_rgb = cv2.cvtColor(cv2.applyColorMap(heat_u8, cv2.COLORMAP_INFERNO), cv2.COLOR_BGR2RGB)
-    return cv2.addWeighted(display, 0.45, heat_rgb, 0.55, 0)
+def heatmap_overlay(
+    display: np.ndarray,
+    probability: np.ndarray,
+    *,
+    style: HeatmapStyle = "ember",
+    pixel_threshold: float = 0.15,
+    dilation_px: int = 12,
+    flagged: bool = False,
+    tracked_boxes: list[TrackedPatchBox] | None = None,
+) -> np.ndarray:
+    return render_heatmap(
+        display,
+        probability,
+        style=style,
+        pixel_threshold=pixel_threshold,
+        dilation_px=dilation_px,
+        flagged=flagged,
+        tracked_boxes=tracked_boxes,
+    )
 
 
 def mitigate(

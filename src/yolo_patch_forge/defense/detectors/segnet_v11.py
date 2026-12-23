@@ -179,7 +179,8 @@ class PatchSegNetV11(nn.Module):
             return V11Outputs(logits=rgb_full, rgb_logits=rgb_full)
 
         s4_h, s4_w = max(1, (h + 3) // 4), max(1, (w + 3) // 4)
-        rgb_s4 = F.interpolate(rgb_full, size=(s4_h, s4_w), mode="bilinear", align_corners=False)
+        rgb_for_s4 = rgb_full if padded else rgb_s2
+        rgb_s4 = F.interpolate(rgb_for_s4, size=(s4_h, s4_w), mode="bilinear", align_corners=False)
 
         evidence_feats: list[Tensor] = []
         yolo_full: Tensor | None = None

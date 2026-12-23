@@ -22,7 +22,7 @@ from yolo_patch_forge.defense.detectors.segnet_v3 import (
 )
 from yolo_patch_forge.defense.detectors.v3_roi_refine import RoiRefineConfig
 from yolo_patch_forge.defense.detectors.v3_scoring import ScoreRule, score_logits
-from yolo_patch_forge.defense.detectors.v6_haiku import FusedHaikuGuard, fold_bn_eval
+from yolo_patch_forge.defense.detectors.v6_haiku import fold_bn_eval
 from yolo_patch_forge.defense.detectors.v13_fast import save_cascade_bundle  # noqa: F401
 from yolo_patch_forge.defense.local_catalog import (  # noqa: F401
     DEFAULT_CACHE_DIR,
@@ -34,9 +34,22 @@ from yolo_patch_forge.defense.local_catalog import (  # noqa: F401
     resolve_checkpoints,
     resolve_model_spec,
 )
+from yolo_patch_forge.defense.local_coreml import bench_coreml_haiku  # noqa: F401
 from yolo_patch_forge.defense.v3_letterbox import MODEL_INPUT, PAD_GRAY, Rect, letterbox_rgb
-from yolo_patch_forge.defense.v6_temporal import TemporalPatchTracker
+from yolo_patch_forge.defense.v6_temporal import TemporalPatchTracker, TrackedPatchBox
 from yolo_patch_forge.defense.v10_stabilizer import V10Stabilizer
+from yolo_patch_forge.defense.v13_viz import (
+    HeatmapStyle,
+    XRayVisuals,
+    render_heatmap,
+    render_xray_maps,
+)
+from yolo_patch_forge.defense.v13_xray import (
+    XRayResult,
+    XRaySummary,
+    fallback_xray_result,
+    predict_xray,
+)
 
 LocalFill = Literal["gray", "svd80"]
 LocalGate = Literal["recall", "strict"]
@@ -72,6 +85,8 @@ class FramePrediction:
     total_pixels: int
     alert_confirmed: bool = False
     stabilizer_ms: float = 0.0
+    xray_summary: XRaySummary | None = None
+    xray_visuals: XRayVisuals | None = None
 
 
 class _HaikuFastGraph:
@@ -291,6 +306,16 @@ class LocalPatchDetector:
         return prob, float(scores.reshape(-1)[0].item()), model_ms
 
     @torch.inference_mode()
+    def predict_canvas_xray(self, canvas_640: np.ndarray) -> tuple[XRayResult, float]:
+        t0 = time.perf_counter()
+        if self._engine is not None:
+            res = predict_xray(self._engine, canvas_640)
+            sync_device(self.device)
+            return res, (time.perf_counter() - t0) * 1000.0
+        prob, score, model_ms = self.predict_canvas(canvas_640)
+        return fallback_xray_result(prob, score), model_ms
+
+    @torch.inference_mode()
     def benchmark(self, *, warmup: int = 20, iters: int = 100) -> dict[str, float | str]:
         if self.device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(self.device)
@@ -367,6 +392,8 @@ def run_frame_pipeline(
     *,
     gate: LocalGate = "recall",
     fill_method: LocalFill = "gray",
+    heatmap_style: HeatmapStyle = "ember",
+    xray: bool = False,
     dilation_px: int = 12,
     tracker: V10Stabilizer | TemporalPatchTracker | None = None,
     context_key: str | None = None,
@@ -375,15 +402,22 @@ def run_frame_pipeline(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, FramePrediction, Rect]:
     canvas, rect = letterbox_rgb(rgb, MODEL_INPUT, PAD_GRAY)
     left, top, new_w, new_h = rect
-    prev_sec = getattr(detector._engine, "cascade_secondary_calls", None)
-    prob_canvas, score, model_ms = detector.predict_canvas(canvas)
-    cur_sec = getattr(detector._engine, "cascade_secondary_calls", None)
-    used_secondary = bool(cur_sec > prev_sec) if isinstance(prev_sec, int) else None
+    xr: XRayResult | None = None
+    if xray:
+        xr, model_ms = detector.predict_canvas_xray(canvas)
+        prob_canvas, score = xr.probs, xr.score
+        used_secondary = xr.summary.cascade_used_secondary
+    else:
+        prev_sec = getattr(detector._engine, "cascade_secondary_calls", None)
+        prob_canvas, score, model_ms = detector.predict_canvas(canvas)
+        cur_sec = getattr(detector._engine, "cascade_secondary_calls", None)
+        used_secondary = bool(cur_sec > prev_sec) if isinstance(prev_sec, int) else None
     display = canvas[top : top + new_h, left : left + new_w]
     prob = heat_prob = prob_canvas[top : top + new_h, left : left + new_w]
     spec, cutoff = detector.spec, detector.spec.flagged_pixel_threshold
     flagged = raw_flagged = alert_confirmed = bool(score >= detector.threshold(gate))
     track_state, stabilizer_ms, extra_px, base_mask = "off", 0.0, 0, prob >= cutoff
+    tracked_boxes: list[TrackedPatchBox] = []
 
     if isinstance(tracker, V10Stabilizer):
         result = tracker.update(
@@ -401,7 +435,7 @@ def run_frame_pipeline(
         )
         flagged, alert_confirmed = result.flagged, result.alert_confirmed
         track_state, stabilizer_ms = result.track_state, float(result.stabilizer_ms)
-        base_mask, heat_prob = result.mask, result.heatmap_prob
+        base_mask, heat_prob, tracked_boxes = result.mask, result.heatmap_prob, result.boxes
     elif tracker is not None:
         legacy = tracker.update(
             prob,
@@ -415,11 +449,30 @@ def run_frame_pipeline(
         track_state, heat_prob = legacy.track_state, legacy.prob_map
         base_mask, extra_px = heat_prob >= cutoff, legacy.extra_dilation_px
 
-    mask = dilate_mask(base_mask, dilation_px + extra_px) if flagged else np.zeros_like(base_mask)
+    eff_dil = dilation_px + extra_px
+    mask = dilate_mask(base_mask, eff_dil) if flagged else np.zeros_like(base_mask)
     mitigated = apply_fill(display, mask, fill_method) if flagged else display.copy()
-    heat_u8 = np.clip(heat_prob * 255.0, 0, 255).astype(np.uint8)
-    heat_rgb = cv2.cvtColor(cv2.applyColorMap(heat_u8, cv2.COLORMAP_INFERNO), cv2.COLOR_BGR2RGB)
-    heatmap = cv2.addWeighted(display, 0.45, heat_rgb, 0.55, 0)
+    heatmap = render_heatmap(
+        display,
+        heat_prob,
+        style=heatmap_style,
+        pixel_threshold=cutoff,
+        dilation_px=eff_dil,
+        flagged=flagged,
+        tracked_boxes=tracked_boxes,
+    )
+    xr_vis: XRayVisuals | None = None
+    if xr is not None:
+        sl = (slice(top, top + new_h), slice(left, left + new_w))
+        xr_vis = render_xray_maps(
+            display,
+            rgb_prob=xr.rgb_prob[sl],
+            yolo_prob=xr.yolo_prob[sl] if xr.yolo_prob is not None else None,
+            forensic_prob=xr.forensic_prob[sl] if xr.forensic_prob is not None else None,
+            fused_prob=prob,
+            fusion_delta=xr.fusion_delta[sl] if xr.fusion_delta is not None else None,
+            pixel_threshold=cutoff,
+        )
     pred = FramePrediction(
         prob_canvas=prob_canvas,
         score=score,
@@ -431,66 +484,7 @@ def run_frame_pipeline(
         total_pixels=int(mask.size),
         alert_confirmed=alert_confirmed,
         stabilizer_ms=stabilizer_ms,
+        xray_summary=xr.summary if xr is not None else None,
+        xray_visuals=xr_vis,
     )
     return display, heatmap, mitigated, pred, rect
-
-
-def bench_coreml_haiku(
-    spec: LocalModelSpec,
-    ckpt: Path,
-    *,
-    cache_dir: Path = DEFAULT_CACHE_DIR,
-    warmup: int = 20,
-    iters: int = 100,
-) -> dict[str, float | str]:
-    """Export folded Haiku to FP16 CoreML (.mlpackage) and benchmark on Apple Neural Engine."""
-    try:
-        import coremltools as ct
-    except ImportError as exc:
-        raise RuntimeError(
-            "coremltools is not installed. Run on macOS with:\n"
-            "  uv run --script --with coremltools scripts/foureyes_local.py "
-            f"--model {spec.name} --bench --coreml"
-        ) from exc
-
-    if not spec.is_haiku:
-        raise RuntimeError("--coreml FP16 ANE export is supported for Haiku (v6_haiku / v5_haiku).")
-    size = spec.input_size or 512
-    pkg_path = cache_dir / f"{spec.label}_fp16.mlpackage"
-    if not pkg_path.exists():
-        print(f"[foureyes] converting {spec.label} -> CoreML FP16 ANE ({pkg_path}) ...")
-        model = load_v3_checkpoint(ckpt, "cpu")
-        assert isinstance(model, PatchSegNetV3)
-        guard = FusedHaikuGuard(fold_bn_eval(model).eval()).eval()
-        sample = torch.rand(1, 3, size, size)
-        traced = torch.jit.trace(guard, sample)
-        mlmodel = ct.convert(
-            traced,
-            inputs=[ct.TensorType(name="images", shape=sample.shape)],
-            compute_precision=ct.precision.FLOAT16,
-            compute_units=ct.ComputeUnit.ALL,
-        )
-        mlmodel.save(str(pkg_path))
-    else:
-        mlmodel = ct.models.MLModel(str(pkg_path), compute_units=ct.ComputeUnit.ALL)
-
-    feed = {"images": np.random.rand(1, 3, size, size).astype(np.float32)}
-    for _ in range(warmup):
-        mlmodel.predict(feed)
-    times_ms: list[float] = []
-    for _ in range(iters):
-        t0 = time.perf_counter()
-        mlmodel.predict(feed)
-        times_ms.append((time.perf_counter() - t0) * 1000.0)
-    arr = np.asarray(times_ms, dtype=np.float64)
-    p50 = float(np.percentile(arr, 50))
-    return {
-        "model": spec.name,
-        "label": spec.label,
-        "backend": "CoreML FP16 (ANE/ALL)",
-        "p50_ms": round(p50, 3),
-        "p95_ms": round(float(np.percentile(arr, 95)), 3),
-        "mean_ms": round(float(arr.mean()), 3),
-        "fps": round(1000.0 / max(p50, 1e-6), 1),
-        "peak_vram_mb": 0.0,
-    }

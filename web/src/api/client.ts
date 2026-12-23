@@ -9,6 +9,7 @@ import {
 } from "./photoreal-schema";
 import {
   defenseSchema,
+  type HeatmapStyle,
   healthSchema,
   type LiveFill,
   type LiveGate,
@@ -70,6 +71,8 @@ export interface LiveFrameParams {
   readonly mode: LiveMode;
   readonly gate: LiveGate;
   readonly fill: LiveFill;
+  readonly heatmapStyle: HeatmapStyle;
+  readonly xray: boolean;
   readonly dilationPx: number;
   readonly pixelThreshold: number;
   readonly runYolo: boolean;
@@ -84,6 +87,8 @@ function liveFrameQuery(params: LiveFrameParams): string {
     mode: params.mode,
     gate: params.gate,
     fill: params.fill,
+    heatmap_style: params.heatmapStyle,
+    xray: String(params.xray),
     dilation_px: String(params.dilationPx),
     pixel_threshold: String(params.pixelThreshold),
     run_yolo: String(params.runYolo),

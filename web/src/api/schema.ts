@@ -141,6 +141,9 @@ export type LiveGate = (typeof LIVE_GATES)[number];
 export const LIVE_FILLS = ["gray", "svd80", "blur", "telea"] as const;
 export type LiveFill = (typeof LIVE_FILLS)[number];
 
+export const HEATMAP_STYLES = ["ember", "spectral", "contour"] as const;
+export type HeatmapStyle = (typeof HEATMAP_STYLES)[number];
+
 const liveDetectionSchema = z.object({
   x1: z.number(),
   y1: z.number(),
@@ -225,6 +228,28 @@ export type TrackedPatchBox = z.infer<typeof trackedBoxSchema>;
 export const TRACK_STATES = ["clean", "tentative", "confirmed", "coasting"] as const;
 export type TrackState = (typeof TRACK_STATES)[number];
 
+export const liveXRaySchema = z.object({
+  supported: z.boolean(),
+  fused_score: z.number(),
+  rgb_score: z.number(),
+  yolo_score: z.number().nullable().optional(),
+  forensic_score: z.number().nullable().optional(),
+  rgb_peak: z.number(),
+  yolo_peak: z.number().nullable().optional(),
+  forensic_peak: z.number().nullable().optional(),
+  rgb_share: z.number(),
+  yolo_share: z.number(),
+  forensic_share: z.number(),
+  fusion_boost: z.number(),
+  dominant_branch: z.string(),
+  cascade_used_secondary: z.boolean().nullable().optional(),
+  composite_jpeg_b64: jpegDataUrl,
+  rgb_jpeg_b64: jpegDataUrl,
+  yolo_jpeg_b64: jpegDataUrl.nullable().optional(),
+  forensic_jpeg_b64: jpegDataUrl.nullable().optional(),
+});
+export type LiveXRayPayload = z.infer<typeof liveXRaySchema>;
+
 export const liveFrameResponseSchema = z.object({
   version: z.enum(LIVE_VERSIONS).optional(),
   score: z.number(),
@@ -233,6 +258,7 @@ export const liveFrameResponseSchema = z.object({
   gate: z.enum(LIVE_GATES),
   mode: z.enum(LIVE_MODES),
   fill: z.enum(LIVE_FILLS),
+  heatmap_style: z.enum(HEATMAP_STYLES).optional(),
   dilation_px: z.number(),
   pixel_threshold: z.number(),
   mask_pixels: z.number(),
@@ -249,6 +275,7 @@ export const liveFrameResponseSchema = z.object({
   tracked_boxes: z.array(trackedBoxSchema).default([]),
   alert_confirmed: z.boolean().optional(),
   stabilizer_ms: z.number().optional(),
+  xray: liveXRaySchema.nullable().optional(),
 });
 export type LiveFrameResponse = z.infer<typeof liveFrameResponseSchema>;
 
