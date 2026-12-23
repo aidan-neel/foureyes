@@ -21,6 +21,7 @@ from yolo_patch_forge.photoreal.config import DEFAULT_EVAL_MODELS, HELD_OUT_MODE
 from yolo_patch_forge.web import catalog, uploads
 from yolo_patch_forge.web.defense import DefenseResponse, list_defense_runs
 from yolo_patch_forge.web.defense_live import (
+    HeatmapStyle,
     LiveDefenseEngine,
     LiveDefenseStatus,
     LiveFrameOptions,
@@ -217,6 +218,8 @@ def _add_api_routes(
         mode: Annotated[LiveMode, Query()] = "cascade",
         gate: Annotated[LiveGate, Query()] = "recall",
         fill: Annotated[FillMethod, Query()] = "gray",
+        heatmap_style: Annotated[HeatmapStyle, Query()] = "ember",
+        xray: Annotated[bool, Query()] = False,
         dilation_px: Annotated[int, Query(ge=0, le=64)] = 12,
         pixel_threshold: Annotated[float | None, Query(gt=0, lt=1)] = None,
         run_yolo: Annotated[bool, Query()] = True,
@@ -231,6 +234,8 @@ def _add_api_routes(
             mode=mode,
             gate=gate,
             fill=fill,
+            heatmap_style=heatmap_style,
+            xray=xray,
             dilation_px=dilation_px,
             pixel_threshold=pixel_threshold,
             run_yolo=run_yolo,
@@ -260,6 +265,8 @@ def _add_api_routes(
         mode: Annotated[LiveMode, Query()] = "cascade",
         gate: Annotated[LiveGate, Query()] = "recall",
         fill: Annotated[FillMethod, Query()] = "gray",
+        heatmap_style: Annotated[HeatmapStyle, Query()] = "ember",
+        xray: Annotated[bool, Query()] = False,
         dilation_px: Annotated[int, Query(ge=0, le=64)] = 12,
         pixel_threshold: Annotated[float | None, Query(gt=0, lt=1)] = None,
         run_yolo: Annotated[bool, Query()] = True,
@@ -272,6 +279,8 @@ def _add_api_routes(
             mode=mode,
             gate=gate,
             fill=fill,
+            heatmap_style=heatmap_style,
+            xray=xray,
             dilation_px=dilation_px,
             pixel_threshold=pixel_threshold,
             run_yolo=run_yolo,

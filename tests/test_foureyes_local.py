@@ -56,9 +56,9 @@ def test_load_v3_checkpoint_supports_folded_bn(tmp_path: Path) -> None:
 
 def test_resolve_model_spec_aliases_and_errors() -> None:
     assert resolve_model_spec("haiku").name == "v6_haiku"
-    assert resolve_model_spec("opus").name == "v12_opus"
-    assert resolve_model_spec("sonnet").name == "v12_opus"
-    assert resolve_model_spec("fable").name == "v12_fable"
+    assert resolve_model_spec("opus").name == "v13_opus"
+    assert resolve_model_spec("sonnet").name == "v13_opus"
+    assert resolve_model_spec("fable").name == "v13_fable"
     for name in MODEL_SPECS:
         assert resolve_model_spec(name).name == name
     with pytest.raises(ValueError, match="unknown model"):

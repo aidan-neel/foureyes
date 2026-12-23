@@ -133,9 +133,11 @@ class PatchSegNetV11(nn.Module):
         bb_ids = {id(p) for p in self.backbone_parameters()}
         return (p for p in self.parameters() if id(p) not in bb_ids)
 
-    def _get_yolo(self, images: Tensor) -> V11YoloRaw:
+    def _get_yolo(self, images: Tensor, *, use_cache: bool = True) -> V11YoloRaw:
         if self.v11_yolo_extractor is None:
             self.v11_yolo_extractor = V11YoloExtractor(self.yolo_weights)
+        if not use_cache:
+            return self.v11_yolo_extractor(images, use_cache=False)
         return self.v11_yolo_extractor(images)
 
     def forward_with_aux(
@@ -144,25 +146,41 @@ class PatchSegNetV11(nn.Module):
         *,
         rgb_images: Tensor | None = None,
         yolo_raw: V11YoloRaw | None = None,
+        forensic_raw: Tensor | None = None,
         skip_yolo: bool = False,
         yolo_drop_mask: Tensor | None = None,
         forensic_drop_mask: Tensor | None = None,
         rgb_bypass_mask: Tensor | None = None,
+        return_aux: bool = True,
     ) -> V11Outputs:
         h, w = images.shape[-2:]
         rgb_in = images if rgb_images is None else rgb_images
         x = (rgb_in - self.mean) / self.std
-        if self.arch == "swinv2_t_fpn":
+        padded = False
+        if self.arch == "swinv2_t_fpn" and (h % 32 or w % 32):
             x = F.pad(x, (0, -w % 32, 0, -h % 32))
+            padded = True
         rgb_s2 = self.net(x)
-        rgb_full = F.interpolate(rgb_s2, size=x.shape[-2:], mode="bilinear", align_corners=False)[
-            ..., :h, :w
-        ]
+        need_rgb_full = (
+            return_aux
+            or rgb_bypass_mask is not None
+            or self.fusion is None
+            or (skip_yolo and not self.use_v11_forensics)
+            or padded
+        )
+        rgb_full = (
+            F.interpolate(rgb_s2, size=x.shape[-2:], mode="bilinear", align_corners=False)[
+                ..., :h, :w
+            ]
+            if need_rgb_full
+            else rgb_s2
+        )
         if self.fusion is None or (skip_yolo and not self.use_v11_forensics):
             return V11Outputs(logits=rgb_full, rgb_logits=rgb_full)
 
         s4_h, s4_w = max(1, (h + 3) // 4), max(1, (w + 3) // 4)
-        rgb_s4 = F.interpolate(rgb_full, size=(s4_h, s4_w), mode="bilinear", align_corners=False)
+        rgb_for_s4 = rgb_full if padded else rgb_s2
+        rgb_s4 = F.interpolate(rgb_for_s4, size=(s4_h, s4_w), mode="bilinear", align_corners=False)
 
         evidence_feats: list[Tensor] = []
         yolo_full: Tensor | None = None
@@ -182,12 +200,18 @@ class PatchSegNetV11(nn.Module):
                     y_aux_f = y_aux * dm
                 else:
                     y_aux_f = y_aux
-                yolo_full = F.interpolate(y_aux, size=(h, w), mode="bilinear", align_corners=False)
+                if return_aux:
+                    yolo_full = F.interpolate(
+                        y_aux, size=(h, w), mode="bilinear", align_corners=False
+                    )
                 evidence_feats.extend([y_feat, torch.tanh(y_aux_f / 4.0)])
 
         if self.forensic_branch is not None:
-            f_feat, f_aux = self.forensic_branch(images, drop_mask=forensic_drop_mask)
-            for_full = F.interpolate(f_aux, size=(h, w), mode="bilinear", align_corners=False)
+            f_feat, f_aux = self.forensic_branch(
+                images, drop_mask=forensic_drop_mask, raw_forensics=forensic_raw
+            )
+            if return_aux:
+                for_full = F.interpolate(f_aux, size=(h, w), mode="bilinear", align_corners=False)
             evidence_feats.extend([f_feat, torch.tanh(f_aux / 4.0)])
 
         fused_s4 = self.fusion(rgb_s4, evidence_feats)
@@ -202,8 +226,21 @@ class PatchSegNetV11(nn.Module):
             forensic_logits=for_full,
         )
 
-    def forward(self, images: Tensor, *, skip_yolo: bool = False) -> Tensor:
-        return self.forward_with_aux(images, skip_yolo=skip_yolo).logits
+    def forward(
+        self,
+        images: Tensor,
+        *,
+        skip_yolo: bool = False,
+        yolo_raw: V11YoloRaw | None = None,
+        forensic_raw: Tensor | None = None,
+    ) -> Tensor:
+        return self.forward_with_aux(
+            images,
+            skip_yolo=skip_yolo,
+            yolo_raw=yolo_raw,
+            forensic_raw=forensic_raw,
+            return_aux=False,
+        ).logits
 
 
 def warm_start_rgb_from_checkpoint(model: PatchSegNetV11, ckpt_path: Path) -> int:

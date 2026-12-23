@@ -112,7 +112,7 @@ def test_v8_script_help_and_subcommands() -> None:
 
 
 def test_forge_and_local_catalog_know_v8() -> None:
-    assert versions.VERSION_ORDER == ("v12", "v8", "v7", "v6", "v5", "v4", "v3")
+    assert versions.VERSION_ORDER == ("v13", "v12", "v8", "v7", "v6", "v5", "v4", "v3")
     names = (versions.VERSION_DIRS, versions.VERSION_LABELS, versions.VERSION_DOWNLOAD_NAMES)
     assert [n["v8"] for n in names] == [
         "defense_v8",
@@ -122,4 +122,4 @@ def test_forge_and_local_catalog_know_v8() -> None:
     spec = resolve_model_spec("v8_fable")
     assert spec.collapse_fpn and spec.cascade_gray_zone == (None, 4.0) and not spec.use_roi
     assert spec.input_size == 576 and spec.fusion_mode == "soft_or"
-    assert resolve_model_spec("fable").name == "v12_fable"
+    assert resolve_model_spec("fable").name == "v13_fable"

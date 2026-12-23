@@ -20,7 +20,6 @@ from yolo_patch_forge.defense.detectors.v3_roi_refine import RoiRefineConfig, re
 from yolo_patch_forge.defense.detectors.v3_scoring import (
     ScoreRule,
     _fuse_logits,
-    apply_cascade_fade,
     fuse_peaks,  # noqa: F401
     score_logits,
 )
@@ -306,6 +305,8 @@ class V3InferenceConfig(BaseModel, extra="forbid", allow_inf_nan=False):
     cascade_fade_width: float = Field(default=0.0, ge=0.0)
     input_size: int | None = Field(default=None, ge=32)
     mps_fp16: bool = True
+    native_fp16: bool = False
+    cuda_graph: bool = False
     compile_models: bool = False
     collapse_fpn: bool = False
 
@@ -372,10 +373,18 @@ class V3DetectorEngine:
 
         self.weights = tuple(w / sum(weights) for w in weights)
         cuda = self.device.type == "cuda"
+        self.use_native_fp16 = bool(self.config.native_fp16 and self.device.type in {"cuda", "mps"})
+        self.graph_bank = None
+        if self.config.cuda_graph and cuda and not self.config.compile_models:
+            from yolo_patch_forge.defense.detectors.v13_graphs import CudaGraphBank
+
+            self.graph_bank = CudaGraphBank(self.device)
         self.memory_format = torch.channels_last if cuda else torch.contiguous_format
         self.models = []
         for m in models:
             m = m.to(self.device)
+            if self.use_native_fp16:
+                m = m.half()
             if cuda:
                 m = nn.utils.convert_conv2d_weight_memory_format(m, torch.channels_last)
             if self.config.compile_models and cuda:
@@ -387,6 +396,8 @@ class V3DetectorEngine:
         share_v11_yolo_extractors(self.models)
 
     def _autocast(self) -> contextlib.AbstractContextManager:
+        if self.use_native_fp16:
+            return contextlib.nullcontext()
         if self.device.type == "cuda":
             return torch.autocast("cuda", dtype=torch.bfloat16)
         if self.device.type == "mps" and self.config.mps_fp16:
@@ -394,29 +405,25 @@ class V3DetectorEngine:
         return contextlib.nullcontext()
 
     @torch.inference_mode()
-    def model_logits(self, model: nn.Module, images: Tensor) -> Tensor:
+    def model_logits(
+        self, model: nn.Module, images: Tensor, *, frame_cache: object | None = None
+    ) -> Tensor:
+        from yolo_patch_forge.defense.detectors.v13_fast import FrameScaleCache, run_model_on_scale
+
         images = images.to(self.device, memory_format=self.memory_format)
         h, w = images.shape[-2:]
         total = images.new_zeros((len(images), 1, h, w), dtype=torch.float32)
         best: Tensor | None = None
         flips = (False, True) if self.config.hflip else (False,)
-        target = self.config.input_size
+        fcache = frame_cache if isinstance(frame_cache, FrameScaleCache) else None
 
         for scale in self.config.scales:
-            size = (max(1, round(h * scale)), max(1, round(w * scale)))
-            batch = images if size == (h, w) else _resize(images, size)
-            resized = target is not None and batch.shape[-2:] != (target, target)
-            feed = _resize(batch, (target, target)) if resized else batch
-
             for flip in flips:
-                with self._autocast():
-                    output = model(feed.flip(-1) if flip else feed).float()
-
+                output, size, resized = run_model_on_scale(self, model, images, scale, flip, fcache)
                 if resized:
-                    output = _resize(output, batch.shape[-2:])
+                    output = _resize(output, size)
                 if flip:
                     output = output.flip(-1)
-
                 aligned = output if size == (h, w) else _resize(output, (h, w))
                 if self.config.scale_fusion == "max":
                     best = aligned if best is None else torch.maximum(best, aligned)
@@ -437,9 +444,13 @@ class V3DetectorEngine:
     def zoom_logits(
         self, crops: Tensor, model: nn.Module | None = None, *, skip_yolo: bool = False
     ) -> Tensor:
+        if self.use_native_fp16 and crops.dtype != torch.float16:
+            crops = crops.half()
         crops = crops.contiguous(memory_format=self.memory_format)
         with self._autocast():
             if model is not None:
+                if self.graph_bank is not None:
+                    return self.graph_bank.run_roi(model, crops, skip_yolo=skip_yolo)
                 if skip_yolo and (
                     isinstance(model, PatchSegNetV3) or hasattr(model, "use_v11_yolo")
                 ):
@@ -469,29 +480,9 @@ class V3DetectorEngine:
 
     @torch.inference_mode()
     def _predict_logits(self, images: Tensor) -> Tensor:
-        zone = self.config.cascade_gray_zone
-        if zone is None or len(self.models) != 2:
-            return self.combine_logits(self.model_logits(m, images) for m in self.models)
+        from yolo_patch_forge.defense.detectors.v13_fast import predict_logits_fast
 
-        logits0 = self.model_logits(self.models[0], images)
-        scores0 = score_logits(logits0, self.config.score_rule)
-        lo, hi = zone
-        mask = torch.ones_like(scores0, dtype=torch.bool)
-        if lo is not None:
-            mask = mask & (scores0 >= lo)
-        if hi is not None:
-            mask = mask & (scores0 < hi)
-        self.cascade_total_frames += int(images.shape[0])
-        self.cascade_secondary_calls += int(mask.sum().item())
-        if not mask.any():
-            return logits0
-        logits1 = self.model_logits(self.models[1], images[mask.to(images.device)])
-        fused = self.combine_logits((logits0[mask], logits1))
-        out = logits0.clone()
-        out[mask] = apply_cascade_fade(
-            logits0[mask], fused, scores0[mask], hi, self.config.cascade_fade_width
-        )
-        return out
+        return predict_logits_fast(self, images)
 
     @torch.inference_mode()
     def __call__(self, images: Tensor) -> tuple[Tensor, Tensor, Tensor]:

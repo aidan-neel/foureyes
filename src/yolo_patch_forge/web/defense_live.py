@@ -18,11 +18,13 @@ from yolo_patch_forge.defense.detectors.segnet_v3 import V3InferenceConfig
 from yolo_patch_forge.defense.mitigate import FillMethod
 from yolo_patch_forge.defense.v6_temporal import TrackedPatchBox
 from yolo_patch_forge.defense.v10_stabilizer import V10Stabilizer, V10StabilizerConfig
+from yolo_patch_forge.defense.v13_viz import HeatmapStyle, VisualHeatDecay
 from yolo_patch_forge.web import catalog
 from yolo_patch_forge.web import defense_live_render as render
 from yolo_patch_forge.web.defense_live_render import (
     LiveDetection,
     LiveModels,
+    LiveXRayPayload,
     SessionBoxSmoother,
     load_live_models,
 )
@@ -41,6 +43,7 @@ LiveGate = Literal["recall", "strict"]
 FLAGGED_PIXEL_THRESHOLD = 0.15
 TrackState = Literal["clean", "tentative", "confirmed", "coasting"]
 __all__ = [
+    "HeatmapStyle",
     "LiveDefenseEngine",
     "LiveDefenseStatus",
     "LiveFrameOptions",
@@ -49,6 +52,7 @@ __all__ = [
     "LiveMode",
     "LiveVersion",
     "LiveVersionInfo",
+    "LiveXRayPayload",
 ]
 
 
@@ -57,6 +61,8 @@ class LiveFrameOptions(BaseModel):
     mode: LiveMode = "cascade"
     gate: LiveGate = "recall"
     fill: FillMethod = "gray"
+    heatmap_style: HeatmapStyle = "ember"
+    xray: bool = False
     dilation_px: int = Field(default=12, ge=0, le=64)
     pixel_threshold: float | None = Field(default=None, gt=0, lt=1)
     run_yolo: bool = True
@@ -101,6 +107,7 @@ class LiveFrameResponse(BaseModel):
     gate: LiveGate
     mode: LiveMode
     fill: FillMethod
+    heatmap_style: HeatmapStyle = "ember"
     dilation_px: int
     pixel_threshold: float
     mask_pixels: int
@@ -117,6 +124,7 @@ class LiveFrameResponse(BaseModel):
     tracked_boxes: list[TrackedPatchBox] = Field(default_factory=list)
     alert_confirmed: bool = False
     stabilizer_ms: float = 0.0
+    xray: LiveXRayPayload | None = None
 
 
 class LiveDefenseEngine:
@@ -143,20 +151,29 @@ class LiveDefenseEngine:
         self._downloads = build_downloads(runs_dir, weights_dir, self._states)
         self._trackers: OrderedDict[str, V10Stabilizer] = OrderedDict()
         self._smoothers: dict[str, SessionBoxSmoother] = {}
+        self._heat_decays: dict[str, VisualHeatDecay] = {}
         self._max_trackers = 16
         self._stabilizer_config: V10StabilizerConfig | None = None
 
     def reset_tracker(self, session_id: str | None = None) -> bool:
         with self._lock:
             if session_id is None:
-                had = bool(self._trackers) or bool(self._smoothers)
+                had = bool(self._trackers) or bool(self._smoothers) or bool(self._heat_decays)
                 self._trackers.clear()
                 self._smoothers.clear()
+                self._heat_decays.clear()
                 return had
             smoother = self._smoothers.pop(session_id, None)
-            return self._trackers.pop(session_id, None) is not None or smoother is not None
+            decay = self._heat_decays.pop(session_id, None)
+            return (
+                self._trackers.pop(session_id, None) is not None
+                or smoother is not None
+                or decay is not None
+            )
 
-    def _tracker_locked(self, session_id: str) -> tuple[V10Stabilizer, SessionBoxSmoother]:
+    def _tracker_locked(
+        self, session_id: str
+    ) -> tuple[V10Stabilizer, SessionBoxSmoother, VisualHeatDecay]:
         tracker = self._trackers.get(session_id)
         if tracker is None:
             tracker = V10Stabilizer(self._stabilizer_config)
@@ -166,7 +183,12 @@ class LiveDefenseEngine:
         while len(self._trackers) > self._max_trackers:
             evicted, _ = self._trackers.popitem(last=False)
             self._smoothers.pop(evicted, None)
-        return tracker, self._smoothers.setdefault(session_id, SessionBoxSmoother())
+            self._heat_decays.pop(evicted, None)
+        return (
+            tracker,
+            self._smoothers.setdefault(session_id, SessionBoxSmoother()),
+            self._heat_decays.setdefault(session_id, VisualHeatDecay()),
+        )
 
     def download_file(self, file_id: str) -> tuple[Path, str]:
         entry = self._downloads.get(file_id)
@@ -304,14 +326,19 @@ class LiveDefenseEngine:
         else:
             engine = models.cascade
             thr_5, thr_1 = state.thr_at_5, state.thr_at_1
-        prev_sec = getattr(engine, "cascade_secondary_calls", None)
-        probability, score = render.segment(engine, canvas)
-        cur_sec = getattr(engine, "cascade_secondary_calls", None)
-        used_secondary = (
-            bool(cur_sec > prev_sec)
-            if isinstance(prev_sec, int) and isinstance(cur_sec, int)
-            else None
-        )
+        xray_res = render.segment_xray(engine, canvas) if opts.xray else None
+        if xray_res is not None:
+            probability, score = xray_res.probs, xray_res.score
+            used_secondary = xray_res.summary.cascade_used_secondary
+        else:
+            prev_sec = getattr(engine, "cascade_secondary_calls", None)
+            probability, score = render.segment(engine, canvas)
+            cur_sec = getattr(engine, "cascade_secondary_calls", None)
+            used_secondary = (
+                bool(cur_sec > prev_sec)
+                if isinstance(prev_sec, int) and isinstance(cur_sec, int)
+                else None
+            )
         threshold = thr_5 if opts.gate == "recall" else thr_1
         raw_flagged = bool(score >= threshold)
         cutoff = (
@@ -323,8 +350,9 @@ class LiveDefenseEngine:
         tracked_boxes: list[TrackedPatchBox] = []
         extra_dilation = 0
         smoother: SessionBoxSmoother | None = None
+        heat_phase = 0.0
         if opts.temporal:
-            tracker, smoother = self._tracker_locked(opts.session_id)
+            tracker, smoother, heat_decay = self._tracker_locked(opts.session_id)
             result = tracker.update(
                 prob,
                 score,
@@ -342,13 +370,28 @@ class LiveDefenseEngine:
             track_state, tracked_boxes = result.track_state, result.boxes
             stabilizer_ms = round(float(result.stabilizer_ms), 3)
             extra_dilation = result.extra_dilation_px
-            base_mask, heatmap_prob = result.mask, result.heatmap_prob
+            base_mask = result.mask
+            heatmap_prob, heat_phase = heat_decay.update(result.heatmap_prob)
         else:
             base_mask = prob >= cutoff if raw_flagged else np.zeros(prob.shape, bool)
             heatmap_prob = prob
         effective_dilation = opts.dilation_px + extra_dilation
         mask, filled = render.mitigate(display, base_mask, flagged, opts.fill, effective_dilation)
-        heatmap = render.heatmap_overlay(display, heatmap_prob)
+        heatmap = render.heatmap_overlay(
+            display,
+            heatmap_prob,
+            style=opts.heatmap_style,
+            pixel_threshold=cutoff,
+            dilation_px=effective_dilation,
+            flagged=flagged,
+            tracked_boxes=tracked_boxes,
+            phase=heat_phase,
+        )
+        xray_payload = (
+            render.build_xray_payload(display, xray_res, rect, pixel_threshold=cutoff)
+            if xray_res is not None
+            else None
+        )
 
         before_dets: list[LiveDetection] = []
         after_dets: list[LiveDetection] = []
@@ -383,6 +426,7 @@ class LiveDefenseEngine:
             gate=opts.gate,
             mode=opts.mode,
             fill=opts.fill,
+            heatmap_style=opts.heatmap_style,
             dilation_px=effective_dilation,
             pixel_threshold=cutoff,
             mask_pixels=mask_pixels,
@@ -399,4 +443,5 @@ class LiveDefenseEngine:
             tracked_boxes=tracked_boxes,
             alert_confirmed=alert_confirmed,
             stabilizer_ms=stabilizer_ms,
+            xray=xray_payload,
         )

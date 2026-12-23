@@ -42,12 +42,73 @@ class LocalModelSpec:
     use_roi: bool
     is_haiku: bool = False
     collapse_fpn: bool = False
+    native_fp16: bool = False
+    cuda_graph: bool = False
     roi_alpha: float = 0.65
     weights: tuple[float, ...] | None = None
     cascade_fade_width: float = 0.0
 
 
 MODEL_SPECS: dict[str, LocalModelSpec] = {
+    "v13_fable": LocalModelSpec(
+        name="v13_fable",
+        tier="fable",
+        label="v13_fable",
+        assets=(
+            CheckpointAsset(
+                local_rel="runs/defense_v13/exports/v13_fable.pt",
+                cache_name="v13_fable.pt",
+                forge_id="foureyes_v13_fable",
+                release_tag="foureyes-v13.0",
+                release_asset="v13_fable.pt",
+            ),
+        ),
+        thr_at_1=6.488404,
+        thr_at_5=-0.839151,
+        pixel_threshold=0.30,
+        flagged_pixel_threshold=0.15,
+        input_size=576,
+        scales=(1.0,),
+        fusion_mode="prob",
+        scale_fusion="mean",
+        cascade_gray_zone=(None, 4.0),
+        use_roi=True,
+        collapse_fpn=True,
+        native_fp16=True,
+        cuda_graph=True,
+        roi_alpha=0.30,
+        weights=(0.55, 0.45),
+        cascade_fade_width=1.5,
+    ),
+    "v13_opus": LocalModelSpec(
+        name="v13_opus",
+        tier="opus",
+        label="v13_opus",
+        assets=(
+            CheckpointAsset(
+                local_rel="runs/defense_v13/exports/v13_opus.pt",
+                cache_name="v13_opus.pt",
+                forge_id="foureyes_v13_fast",
+                release_tag="foureyes-v13.0",
+                release_asset="v13_opus.pt",
+            ),
+        ),
+        thr_at_1=6.252740,
+        thr_at_5=-1.213415,
+        pixel_threshold=0.30,
+        flagged_pixel_threshold=0.15,
+        input_size=512,
+        scales=(1.0,),
+        fusion_mode="prob",
+        scale_fusion="mean",
+        cascade_gray_zone=None,
+        use_roi=True,
+        collapse_fpn=True,
+        native_fp16=True,
+        cuda_graph=True,
+        roi_alpha=0.30,
+        weights=(1.0,),
+    ),
     "v12_fable": LocalModelSpec(
         name="v12_fable",
         tier="fable",
@@ -302,11 +363,11 @@ MODEL_SPECS: dict[str, LocalModelSpec] = {
 
 MODEL_ALIASES: dict[str, str] = {
     "haiku": "v6_haiku",
-    "opus": "v12_opus",
-    "sonnet": "v12_opus",
+    "opus": "v13_opus",
+    "sonnet": "v13_opus",
     "v6_sonnet": "v6_opus",
     "v5_sonnet": "v5_opus",
-    "fable": "v12_fable",
+    "fable": "v13_fable",
 }
 
 

@@ -1,5 +1,5 @@
 import { Upload } from "@mynaui/icons-react";
-import { Button, Pill, Spinner, StatusNotice, Switch } from "@neel-ui/react";
+import { Button, Pill, Spinner, StatusNotice } from "@neel-ui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   analyzeLiveFrame,
@@ -10,7 +10,14 @@ import {
   startRtspStream,
   stopRtspStream,
 } from "../api/client";
-import type { LiveFill, LiveFrameResponse, LiveGate, LiveMode, LiveVersion } from "../api/schema";
+import type {
+  HeatmapStyle,
+  LiveFill,
+  LiveFrameResponse,
+  LiveGate,
+  LiveMode,
+  LiveVersion,
+} from "../api/schema";
 import { errorMessage, useResource } from "../hooks/use-resource";
 import {
   CheckpointDownloads,
@@ -22,6 +29,8 @@ import {
   type FrameClock,
   formatScore,
   GATE_OPTIONS,
+  HEATMAP_STYLE_LABELS,
+  HEATMAP_STYLE_OPTIONS,
   LiveReadout,
   MODE_OPTIONS,
   newFrameClock,
@@ -30,10 +39,12 @@ import {
   sleep,
   THRESHOLD_OPTIONS,
   type ThresholdValue,
+  ToggleField,
   tickByMediaTime,
   watchVideoFrames,
 } from "./live-defense-parts";
 import { ZoomImage } from "./media";
+import { XRayInspector } from "./xray-inspector";
 
 export function WebcamDefensePanel() {
   const { state, reload } = useResource(getLiveDefenseStatus);
@@ -42,11 +53,14 @@ export function WebcamDefensePanel() {
   const [mode, setMode] = useState<LiveMode>("cascade");
   const [gate, setGate] = useState<LiveGate>("recall");
   const [fill, setFill] = useState<LiveFill>("gray");
+  const [heatmapStyle, setHeatmapStyle] = useState<HeatmapStyle>("ember");
+  const [xray, setXray] = useState(false);
   const [dilation, setDilation] = useState<DilationValue>("12");
   const [threshold, setThreshold] = useState<ThresholdValue>("0.15");
   const [runYolo, setRunYolo] = useState(true);
   const [temporal, setTemporal] = useState(true);
   const [rtspUrl, setRtspUrl] = useState("");
+  const lastFileRef = useRef<File | null>(null);
   const sessionIdRef = useRef<string>("");
   if (!sessionIdRef.current) sessionIdRef.current = newSessionId();
   const availableVersions = status?.available_versions ?? [];
@@ -68,13 +82,26 @@ export function WebcamDefensePanel() {
       mode: effectiveMode,
       gate,
       fill,
+      heatmapStyle,
+      xray,
       dilationPx: Number(dilation),
       pixelThreshold: Number(threshold),
       runYolo,
       temporal,
       sessionId: sessionIdRef.current,
     }),
-    [selectedVersion, effectiveMode, gate, fill, dilation, threshold, runYolo, temporal],
+    [
+      selectedVersion,
+      effectiveMode,
+      gate,
+      fill,
+      heatmapStyle,
+      xray,
+      dilation,
+      threshold,
+      runYolo,
+      temporal,
+    ],
   );
   const optionsRef = useRef(options);
   const resetTracker = useCallback(
@@ -287,28 +314,45 @@ export function WebcamDefensePanel() {
     }
   };
 
-  const analyzeFile = async (file: File) => {
-    if (file.type !== "image/jpeg" && file.type !== "image/png") {
-      setError(`${file.name} is not a JPEG or PNG. Export it and retry.`);
-      return;
-    }
+  const analyzeFile = useCallback(
+    async (file: File, override?: Partial<LiveFrameParams>) => {
+      if (file.type !== "image/jpeg" && file.type !== "image/png") {
+        setError(`${file.name} is not a JPEG or PNG. Export it and retry.`);
+        return;
+      }
 
-    stopWebcam();
-    stopRtsp();
-    const gen = loopGenRef.current;
-    setError(null);
-    setTesting(true);
-    try {
-      const result = await analyzeLiveFrame(file, { ...optionsRef.current, temporal: false });
-      if (loopGenRef.current !== gen) return;
-      setFrame(result);
-      setFps(null);
-    } catch (cause) {
-      if (loopGenRef.current === gen) setError(errorMessage(cause));
-    } finally {
-      setTesting(false);
-    }
-  };
+      lastFileRef.current = file;
+      stopWebcam();
+      stopRtsp();
+      const gen = loopGenRef.current;
+      setError(null);
+      setTesting(true);
+      try {
+        const result = await analyzeLiveFrame(file, {
+          ...optionsRef.current,
+          ...override,
+          temporal: false,
+        });
+        if (loopGenRef.current !== gen) return;
+        setFrame(result);
+        setFps(null);
+      } catch (cause) {
+        if (loopGenRef.current === gen) setError(errorMessage(cause));
+      } finally {
+        setTesting(false);
+      }
+    },
+    [stopRtsp, stopWebcam],
+  );
+
+  const reanalyzeLastFile = useCallback(
+    (override: Partial<LiveFrameParams>) => {
+      if (!live && !rtspActive && lastFileRef.current) {
+        void analyzeFile(lastFileRef.current, override);
+      }
+    },
+    [analyzeFile, live, rtspActive],
+  );
 
   return (
     <div className="flex flex-col gap-5">
@@ -351,57 +395,61 @@ export function WebcamDefensePanel() {
           onDismiss={() => setError(null)}
         />
       ) : null}
-      <section
-        aria-label="Defense controls"
-        className={`grid gap-4 sm:grid-cols-2 lg:grid-cols-3 ${PANEL}`}
-      >
-        {versionOptions.length > 0 && selectedVersion ? (
+      <section aria-label="Defense controls" className={`flex flex-col gap-4 ${PANEL}`}>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {versionOptions.length > 0 && selectedVersion ? (
+            <Choice
+              label="Defense version"
+              options={versionOptions}
+              value={selectedVersion}
+              onChange={(next) => {
+                setVersion(next);
+                void resetTracker();
+              }}
+            />
+          ) : null}
           <Choice
-            label="Defense version"
-            options={versionOptions}
-            value={selectedVersion}
+            label="Model speed"
+            options={modeOptions}
+            value={effectiveMode}
+            onChange={setMode}
+          />
+          <Choice label="Detection gate" options={GATE_OPTIONS} value={gate} onChange={setGate} />
+          <Choice label="Mitigation fill" options={FILL_OPTIONS} value={fill} onChange={setFill} />
+          <Choice
+            label="Heatmap style"
+            options={HEATMAP_STYLE_OPTIONS}
+            value={heatmapStyle}
             onChange={(next) => {
-              setVersion(next);
-              void resetTracker();
+              setHeatmapStyle(next);
+              reanalyzeLastFile({ heatmapStyle: next });
             }}
           />
-        ) : null}
-        <Choice
-          label="Model speed"
-          options={modeOptions}
-          value={effectiveMode}
-          onChange={setMode}
-        />
-        <Choice label="Detection gate" options={GATE_OPTIONS} value={gate} onChange={setGate} />
-        <Choice label="Mitigation fill" options={FILL_OPTIONS} value={fill} onChange={setFill} />
-        <Choice
-          label="Mask dilation"
-          options={DILATION_OPTIONS}
-          value={dilation}
-          onChange={setDilation}
-        />
-        <Choice
-          label="Mask probability threshold"
-          options={THRESHOLD_OPTIONS}
-          value={threshold}
-          onChange={setThreshold}
-        />
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-fg-muted text-meta">YOLO11n overlay (before / after)</span>
-          <Switch
-            size="sm"
-            label={runYolo ? "On" : "Off"}
-            checked={runYolo}
-            onCheckedChange={(checked) => setRunYolo(checked)}
+          <Choice
+            label="Mask dilation"
+            options={DILATION_OPTIONS}
+            value={dilation}
+            onChange={setDilation}
           />
         </div>
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-fg-muted text-meta">Motion tracking (temporal)</span>
-          <Switch
-            size="sm"
-            label={temporal ? "On" : "Off"}
-            checked={temporal}
-            onCheckedChange={(checked) => setTemporal(checked)}
+        <div className="flex flex-wrap items-end gap-x-8 gap-y-3 border-[var(--color-line)] border-t pt-3.5">
+          <div className="w-full sm:w-60">
+            <Choice
+              label="Mask probability threshold"
+              options={THRESHOLD_OPTIONS}
+              value={threshold}
+              onChange={setThreshold}
+            />
+          </div>
+          <ToggleField label="YOLO11n overlay" checked={runYolo} onChange={setRunYolo} />
+          <ToggleField label="Motion tracking" checked={temporal} onChange={setTemporal} />
+          <ToggleField
+            label="Evidence X-Ray"
+            checked={xray}
+            onChange={(next) => {
+              setXray(next);
+              reanalyzeLastFile({ xray: next });
+            }}
           />
         </div>
       </section>
@@ -472,7 +520,7 @@ export function WebcamDefensePanel() {
         />
         <ZoomImage
           src={frame?.heatmap_jpeg_b64 ?? null}
-          title={`Defense ${frame?.version ?? selectedVersion ?? ""} heatmap`}
+          title={`Defense ${frame?.version ?? selectedVersion ?? ""} · ${HEATMAP_STYLE_LABELS[frame?.heatmap_style ?? heatmapStyle]}`}
           aspect="aspect-[4/3]"
         />
         <ZoomImage
@@ -481,6 +529,11 @@ export function WebcamDefensePanel() {
           aspect="aspect-[4/3]"
         />
       </div>
+      <XRayInspector
+        xray={frame?.xray ?? null}
+        enabled={xray}
+        version={frame?.version ?? selectedVersion}
+      />
       {status && status.downloads.length > 0 ? (
         <CheckpointDownloads downloads={status.downloads} />
       ) : null}

@@ -74,14 +74,15 @@ def _scale_class_stats(logits: Tensor) -> Tensor:
     probs = lg.sigmoid()
     top2 = probs.topk(2, dim=1).values
     max_p = top2[:, 0:1]
-    margin = (top2[:, 0:1] - top2[:, 1:2]).clamp(0.0, 1.0)
+    margin = (max_p - top2[:, 1:2]).clamp(0.0, 1.0)
     total = probs.sum(dim=1, keepdim=True).clamp_min(1e-4)
     dist = probs / total
     entropy = -(dist * dist.clamp_min(1e-6).log()).sum(dim=1, keepdim=True) / _LOG_80
     # Smooth density around p=0.10 (logit ~ -2.2), normalized to ~[0, 3]
     soft_hits = torch.sigmoid((lg + 2.2) * 2.0).sum(dim=1, keepdim=True)
-    soft_density = torch.log1p(_local_mean(soft_hits, 3)).clamp(0.0, 4.0)
-    local_conf_contrast = (_local_mean(max_p, 3) - _local_mean(max_p, 11)).clamp(-1.0, 1.0)
+    mean3 = _local_mean(torch.cat([max_p, soft_hits], dim=1), 3)
+    soft_density = torch.log1p(mean3[:, 1:2]).clamp(0.0, 4.0)
+    local_conf_contrast = (mean3[:, 0:1] - _local_mean(max_p, 11)).clamp(-1.0, 1.0)
     return torch.cat(
         [max_p, margin, entropy.clamp(0.0, 1.5), soft_density, local_conf_contrast], dim=1
     )
@@ -95,6 +96,10 @@ class V11YoloRaw:
     p4: Tensor  # (B, 128, H/16, W/16)
     p5: Tensor  # (B, 256, H/32, W/32)
     stats: Tensor  # (B, 24, H/8, W/8)
+
+    def select(self, mask: Tensor) -> V11YoloRaw:
+        idx = mask.to(self.p3.device)
+        return V11YoloRaw(p3=self.p3[idx], p4=self.p4[idx], p5=self.p5[idx], stats=self.stats[idx])
 
 
 class V11YoloExtractor:
@@ -112,42 +117,47 @@ class V11YoloExtractor:
         self.weights_path = Path(weights_path)
         self.detector = net.eval().requires_grad_(False)
         self.device: torch.device | None = None
-        self._last_in: Tensor | None = None
-        self._last_out: V11YoloRaw | None = None
+        self._cache: list[tuple[Tensor, V11YoloRaw]] = []
+        self._max_cache = 4
 
     def clear_cache(self) -> None:
-        self._last_in = None
-        self._last_out = None
+        self._cache.clear()
 
     @torch.no_grad()
-    def __call__(self, images: Tensor) -> V11YoloRaw:
-        can_cache = not torch.is_grad_enabled()
-        if (
-            can_cache
-            and self._last_in is not None
-            and self._last_out is not None
-            and self._last_in.shape == images.shape
-            and self._last_in.device == images.device
-            and self._last_in.dtype == images.dtype
-            and bool(torch.equal(self._last_in, images))
-        ):
-            return self._last_out
+    def __call__(self, images: Tensor, *, use_cache: bool = True) -> V11YoloRaw:
+        capturing = images.is_cuda and torch.cuda.is_current_stream_capturing()
+        can_cache = use_cache and not torch.is_grad_enabled() and not capturing
+        if can_cache:
+            for cached_in, cached_out in self._cache:
+                if (
+                    cached_in.shape == images.shape
+                    and cached_in.device == images.device
+                    and cached_in.dtype == images.dtype
+                    and bool(torch.equal(cached_in, images))
+                ):
+                    return cached_out
 
         if self.device != images.device:
             self.detector = self.detector.to(images.device)
             if images.is_cuda:
+                self.detector = self.detector.half()
                 nn.utils.convert_conv2d_weight_memory_format(self.detector, torch.channels_last)
+            elif images.device.type == "mps":
+                self.detector = self.detector.half()
             self.device = images.device
 
         h, w = images.shape[-2:]
-        inp = images.float() if images.dtype != torch.float32 else images
+        det_dtype = torch.float16 if images.device.type in {"cuda", "mps"} else torch.float32
+        inp = images.to(dtype=det_dtype) if images.dtype != det_dtype else images
         if h % 32 or w % 32:
             inp = F.pad(inp, (0, -w % 32, 0, -h % 32), mode="replicate")
+        if images.is_cuda:
+            inp = inp.contiguous(memory_format=torch.channels_last)
 
-        features, scores = self.detector(inp)
-        p3, p4, p5 = features[0], features[1], features[2]
-        h8, w8 = (h + 7) // 8, (w + 7) // 8
         with torch.autocast(images.device.type, enabled=False):
+            features, scores = self.detector(inp)
+            p3, p4, p5 = features[0], features[1], features[2]
+            h8, w8 = (h + 7) // 8, (w + 7) // 8
             stat_maps = []
             for f, s in zip((p3, p4, p5), scores, strict=True):
                 combined = torch.cat([_scale_feature_stats(f), _scale_class_stats(s)], dim=1)
@@ -157,15 +167,15 @@ class V11YoloExtractor:
                     )
                 stat_maps.append(combined)
             stats = torch.cat(stat_maps, dim=1)
-            # Light per-channel standardization via bounded tanh scaling (no global spatial z-score)
-            p3_c = p3.float()[..., :h8, :w8]
-            p4_c = p4.float()[..., : (h + 15) // 16, : (w + 15) // 16]
-            p5_c = p5.float()[..., : (h + 31) // 32, : (w + 31) // 32]
+            p3_c = p3[..., :h8, :w8]
+            p4_c = p4[..., : (h + 15) // 16, : (w + 15) // 16]
+            p5_c = p5[..., : (h + 31) // 32, : (w + 31) // 32]
 
         out = V11YoloRaw(p3=p3_c, p4=p4_c, p5=p5_c, stats=stats)
         if can_cache:
-            self._last_in = images.detach().clone()
-            self._last_out = out
+            if len(self._cache) >= self._max_cache:
+                self._cache.pop(0)
+            self._cache.append((images.detach().clone(), out))
         return out
 
 
