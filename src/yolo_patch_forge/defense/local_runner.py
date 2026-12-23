@@ -40,6 +40,7 @@ from yolo_patch_forge.defense.v6_temporal import TemporalPatchTracker, TrackedPa
 from yolo_patch_forge.defense.v10_stabilizer import V10Stabilizer
 from yolo_patch_forge.defense.v13_viz import (
     HeatmapStyle,
+    VisualHeatDecay,
     XRayVisuals,
     render_heatmap,
     render_xray_maps,
@@ -396,6 +397,7 @@ def run_frame_pipeline(
     xray: bool = False,
     dilation_px: int = 12,
     tracker: V10Stabilizer | TemporalPatchTracker | None = None,
+    heat_decay: VisualHeatDecay | None = None,
     context_key: str | None = None,
     source_seq: int | None = None,
     capture_ms: float | None = None,
@@ -452,14 +454,18 @@ def run_frame_pipeline(
     eff_dil = dilation_px + extra_px
     mask = dilate_mask(base_mask, eff_dil) if flagged else np.zeros_like(base_mask)
     mitigated = apply_fill(display, mask, fill_method) if flagged else display.copy()
+    vis_prob, heat_phase = (
+        heat_decay.update(heat_prob) if heat_decay is not None else (heat_prob, 0.0)
+    )
     heatmap = render_heatmap(
         display,
-        heat_prob,
+        vis_prob,
         style=heatmap_style,
         pixel_threshold=cutoff,
         dilation_px=eff_dil,
         flagged=flagged,
         tracked_boxes=tracked_boxes,
+        phase=heat_phase,
     )
     xr_vis: XRayVisuals | None = None
     if xr is not None:

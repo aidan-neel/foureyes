@@ -56,6 +56,7 @@ from yolo_patch_forge.defense.v10_stabilizer import V10Stabilizer  # noqa: E402
 from yolo_patch_forge.defense.v13_viz import (  # noqa: E402
     HEATMAP_STYLES,
     HeatmapStyle,
+    VisualHeatDecay,
     render_xray_strip,
 )
 
@@ -322,6 +323,7 @@ def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
     detector.warmup(2)
     reader = _LatestFrameCapture(source)
     tracker: V10Stabilizer | None = V10Stabilizer() if args.temporal else None
+    heat_decay = VisualHeatDecay()
     gate: LocalGate = args.gate
     fill_method: LocalFill = args.fill
     heatmap_style: HeatmapStyle = args.heatmap
@@ -352,6 +354,7 @@ def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
                 xray=xray_on,
                 dilation_px=args.dilation,
                 tracker=tracker,
+                heat_decay=heat_decay,
                 source_seq=last_seq,
                 capture_ms=capture_ms,
             )
@@ -402,10 +405,12 @@ def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
                 print(f"[foureyes] switching model -> {target} ...")
                 detector = _build_detector(target, args)
                 model_ms_ema = None
+                heat_decay.reset()
                 if tracker is not None:
                     tracker = V10Stabilizer()
             elif key == ord("t"):
                 tracker = None if tracker is not None else V10Stabilizer()
+                heat_decay.reset()
                 print(f"[foureyes] temporal tracker: {'ON' if tracker is not None else 'OFF'}")
             elif key == ord("f"):
                 fill_method = "svd80" if fill_method == "gray" else "gray"

@@ -18,7 +18,7 @@ from yolo_patch_forge.defense.detectors.segnet_v3 import V3InferenceConfig
 from yolo_patch_forge.defense.mitigate import FillMethod
 from yolo_patch_forge.defense.v6_temporal import TrackedPatchBox
 from yolo_patch_forge.defense.v10_stabilizer import V10Stabilizer, V10StabilizerConfig
-from yolo_patch_forge.defense.v13_viz import HeatmapStyle
+from yolo_patch_forge.defense.v13_viz import HeatmapStyle, VisualHeatDecay
 from yolo_patch_forge.web import catalog
 from yolo_patch_forge.web import defense_live_render as render
 from yolo_patch_forge.web.defense_live_render import (
@@ -151,20 +151,29 @@ class LiveDefenseEngine:
         self._downloads = build_downloads(runs_dir, weights_dir, self._states)
         self._trackers: OrderedDict[str, V10Stabilizer] = OrderedDict()
         self._smoothers: dict[str, SessionBoxSmoother] = {}
+        self._heat_decays: dict[str, VisualHeatDecay] = {}
         self._max_trackers = 16
         self._stabilizer_config: V10StabilizerConfig | None = None
 
     def reset_tracker(self, session_id: str | None = None) -> bool:
         with self._lock:
             if session_id is None:
-                had = bool(self._trackers) or bool(self._smoothers)
+                had = bool(self._trackers) or bool(self._smoothers) or bool(self._heat_decays)
                 self._trackers.clear()
                 self._smoothers.clear()
+                self._heat_decays.clear()
                 return had
             smoother = self._smoothers.pop(session_id, None)
-            return self._trackers.pop(session_id, None) is not None or smoother is not None
+            decay = self._heat_decays.pop(session_id, None)
+            return (
+                self._trackers.pop(session_id, None) is not None
+                or smoother is not None
+                or decay is not None
+            )
 
-    def _tracker_locked(self, session_id: str) -> tuple[V10Stabilizer, SessionBoxSmoother]:
+    def _tracker_locked(
+        self, session_id: str
+    ) -> tuple[V10Stabilizer, SessionBoxSmoother, VisualHeatDecay]:
         tracker = self._trackers.get(session_id)
         if tracker is None:
             tracker = V10Stabilizer(self._stabilizer_config)
@@ -174,7 +183,12 @@ class LiveDefenseEngine:
         while len(self._trackers) > self._max_trackers:
             evicted, _ = self._trackers.popitem(last=False)
             self._smoothers.pop(evicted, None)
-        return tracker, self._smoothers.setdefault(session_id, SessionBoxSmoother())
+            self._heat_decays.pop(evicted, None)
+        return (
+            tracker,
+            self._smoothers.setdefault(session_id, SessionBoxSmoother()),
+            self._heat_decays.setdefault(session_id, VisualHeatDecay()),
+        )
 
     def download_file(self, file_id: str) -> tuple[Path, str]:
         entry = self._downloads.get(file_id)
@@ -336,8 +350,9 @@ class LiveDefenseEngine:
         tracked_boxes: list[TrackedPatchBox] = []
         extra_dilation = 0
         smoother: SessionBoxSmoother | None = None
+        heat_phase = 0.0
         if opts.temporal:
-            tracker, smoother = self._tracker_locked(opts.session_id)
+            tracker, smoother, heat_decay = self._tracker_locked(opts.session_id)
             result = tracker.update(
                 prob,
                 score,
@@ -355,7 +370,8 @@ class LiveDefenseEngine:
             track_state, tracked_boxes = result.track_state, result.boxes
             stabilizer_ms = round(float(result.stabilizer_ms), 3)
             extra_dilation = result.extra_dilation_px
-            base_mask, heatmap_prob = result.mask, result.heatmap_prob
+            base_mask = result.mask
+            heatmap_prob, heat_phase = heat_decay.update(result.heatmap_prob)
         else:
             base_mask = prob >= cutoff if raw_flagged else np.zeros(prob.shape, bool)
             heatmap_prob = prob
@@ -369,6 +385,7 @@ class LiveDefenseEngine:
             dilation_px=effective_dilation,
             flagged=flagged,
             tracked_boxes=tracked_boxes,
+            phase=heat_phase,
         )
         xray_payload = (
             render.build_xray_payload(display, xray_res, rect, pixel_threshold=cutoff)

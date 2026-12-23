@@ -327,3 +327,54 @@ def test_predict_xray_and_live_api_endpoint(tmp_path: Path) -> None:
         assert body_on["xray"] is not None
         assert body_on["xray"]["composite_jpeg_b64"].startswith("data:image/jpeg;base64,")
         assert body_on["xray"]["rgb_jpeg_b64"].startswith("data:image/jpeg;base64,")
+
+
+def test_visual_heat_decay_and_editorial_reticles_and_dashed_phase() -> None:
+    import numpy as np
+
+    from yolo_patch_forge.defense.v6_temporal import TrackedPatchBox
+    from yolo_patch_forge.defense.v13_viz import VisualHeatDecay, render_heatmap
+
+    decay = VisualHeatDecay(attack=0.75, release=0.25, floor=0.01)
+    zeros = np.zeros((64, 64), dtype=np.float32)
+    hot = np.zeros((64, 64), dtype=np.float32)
+    hot[16:48, 16:48] = 0.90
+
+    # Fast attack from cold start
+    s0, p0 = decay.update(zeros)
+    assert float(s0.max()) == 0.0 and p0 == 1.0
+    s1, p1 = decay.update(hot)
+    assert float(s1.max()) > 0.65 and p1 == 2.0
+
+    # Liquid release cools smoothly over multiple frames without snapping to 0
+    s2, _ = decay.update(zeros)
+    s3, _ = decay.update(zeros)
+    assert float(s1.max()) > float(s2.max()) > float(s3.max()) > 0.25
+    decay.reset()
+    assert decay.phase == 0.0
+
+    # Dashed outer halo animates with phase, and all 3 tracker states render cleanly
+    display = np.full((140, 200, 3), 120, dtype=np.uint8)
+    prob = np.zeros((140, 200), dtype=np.float32)
+    prob[35:105, 50:150] = 0.92
+    a = render_heatmap(display, prob, style="ember", dilation_px=10, flagged=True, phase=0.0)
+    b = render_heatmap(display, prob, style="ember", dilation_px=10, flagged=True, phase=4.0)
+    assert not np.array_equal(a, b), "dashed safety halo should shift with animation phase"
+
+    for state in ("tentative", "confirmed", "coasting"):
+        box = TrackedPatchBox(
+            track_id=2,
+            x1=50.0,
+            y1=35.0,
+            x2=150.0,
+            y2=105.0,
+            vx=5.0,
+            vy=-2.0,
+            peak_prob=0.92,
+            area_px=7000,
+            state=state,
+        )
+        out = render_heatmap(
+            display, prob, style="contour", dilation_px=10, flagged=True, tracked_boxes=[box]
+        )
+        assert out.shape == display.shape and out.dtype == np.uint8

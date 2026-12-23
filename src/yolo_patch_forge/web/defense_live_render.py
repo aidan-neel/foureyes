@@ -304,6 +304,7 @@ def heatmap_overlay(
     dilation_px: int = 12,
     flagged: bool = False,
     tracked_boxes: list[TrackedPatchBox] | None = None,
+    phase: float = 0.0,
 ) -> np.ndarray:
     return render_heatmap(
         display,
@@ -313,6 +314,7 @@ def heatmap_overlay(
         dilation_px=dilation_px,
         flagged=flagged,
         tracked_boxes=tracked_boxes,
+        phase=phase,
     )
 
 
