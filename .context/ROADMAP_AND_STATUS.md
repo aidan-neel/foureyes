@@ -44,7 +44,7 @@
 - **Defense v14 (Experiment — Not Shipped; preserved in `runs/defense_v14/`)**:
   - 3-epoch ConvNeXt-S and SwinV2-T continuations souped into v12. **No candidate was frozen; `val_confirm*` and held-out stayed closed; v13 stays live.**
   - Only `a030` (30% v14, 70% v12) passed every dev guardrail. Against v13 weights at the same cascade setting (`cgz=8.5`), strict-gate `val` recall was `85.8%` vs `83.8%`: `+2.1 pp`, 95% CI `-0.3` to `+3.8`. Live-gate recall was level (`96.4%` vs `96.5%`). Larger blends reached `87.7%` but failed guardrails.
-  - Widening the cascade from `cgz=4.0` to `8.5` on **unchanged v13 weights** moves strict-gate `val` recall `79.3% → 83.8%`, live-gate recall unchanged, with the second model running on `67%` instead of `55%` of dev images. Speed cost not measured; not shipped.
+  - Widening the cascade from `cgz=4.0` to `8.5` on **unchanged v13 weights** moves strict-gate `val` recall `79.3% → 83.8%`, live-gate recall unchanged, with the second model running on `67%` instead of `55%` of dev images. The 95% CI is `-0.9` to `+8.9`, so this is not established either. `a030` at `cgz=4.0` gains `+3.5 pp` (CI `-0.04` to `+6.0`). Add independent dev lineages before another strict-gate attempt.
   - **Shipped alongside, no new weights**: `bleed` ("Seamless") fill, true `phosphor` heatmap, RESCUED/SUPPRESSED callouts, CLI HUD + demo recorder, split-compare slider, detection-diff bar, threat sparkline.
 
 ## Related Work
