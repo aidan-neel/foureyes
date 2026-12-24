@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from pathlib import Path
 
 import cv2
@@ -24,7 +25,12 @@ from yolo_patch_forge.defense.mitigate import (
     object_found,
     suppress_inside,
 )
-from yolo_patch_forge.defense.v3_schema import V3_CACHE_DIR, load_v3_sample, read_v3_fit_index
+from yolo_patch_forge.defense.v3_schema import (
+    V3_CACHE_DIR,
+    V3SampleRecord,
+    load_v3_sample,
+    read_v3_fit_index,
+)
 from yolo_patch_forge.defense.v13_viz import render_heatmap
 from yolo_patch_forge.models.yolo_adapter import DifferentiableYOLO
 
@@ -106,42 +112,47 @@ def _render_showcase(engine: V3DetectorEngine, thr5: float) -> Path:
     return out_p
 
 
+def _outcome(rec: V3SampleRecord) -> str | None:
+    """Which question a `val` patch can answer.
+
+    Its person-hiding shirts do not actually hide anyone from YOLO11n, so they can only show
+    whether a fill damages a person who was already visible, not whether it recovers one.
+    """
+    if not rec.label or rec.target_box_xyxy is None:
+        return None
+    if rec.attack_mode == "fpi":
+        return "fake_objects_left"
+    if rec.domain == "dust2_shirt" and rec.target_class_id == 0:
+        return "people_still_visible"
+    return None
+
+
 def _score_fills(eng: V3DetectorEngine, yolo: DifferentiableYOLO, thr5: float) -> dict:
-    """Count fake objects left on posters and real objects found on shirts, over all of `val`."""
     configs = [("none", False)] + [(m, s) for m in ("gray", "bleed") for s in (False, True)]
-    counts = {c: {"dust2_poster": [0, 0], "dust2_shirt": [0, 0]} for c in configs}
-    flagged_n = {"dust2_poster": 0, "dust2_shirt": 0}
+    counts: dict[tuple[str, bool], Counter] = {c: Counter() for c in configs}
+    totals: Counter = Counter()
     for rec in read_v3_fit_index("val", V3_CACHE_DIR):
-        if not rec.label or rec.domain not in flagged_n or rec.target_class_id is None:
-            continue
-        if rec.domain == "dust2_poster" and rec.target_box_xyxy is None:
+        outcome = _outcome(rec)
+        if outcome is None:
             continue
         image = load_v3_sample(rec, V3_CACHE_DIR).image
         t = torch.from_numpy(image).permute(2, 0, 1)[None].float().to("cuda") / 255.0
         _, probs, score = eng(t)
         flagged = float(score.item()) >= thr5
-        flagged_n[rec.domain] += flagged
+        totals[outcome] += 1
+        totals[f"{outcome}_flagged"] += flagged
         mask = dilate(probs[0, 0].cpu().numpy() >= 0.15, 12) if flagged else None
-        dets_by_fill = {}
+        check = hallucinated if outcome == "fake_objects_left" else object_found
         for method in ("none", "gray", "bleed"):
             use = image if mask is None or method == "none" else fill(image, mask, method)
             t_in = torch.from_numpy(use).permute(2, 0, 1)[None].float().to("cuda") / 255.0
-            dets_by_fill[method] = yolo.predict_nms(t_in)[0]
-        check = hallucinated if rec.domain == "dust2_poster" else object_found
-        for method, suppress in configs:
-            dets = dets_by_fill[method]
-            if suppress and mask is not None:
-                dets = suppress_inside(dets, mask)
-            tally = counts[method, suppress][rec.domain]
-            tally[0] += bool(check(dets, rec.target_class_id, rec.target_box_xyxy))
-            tally[1] += 1
-    return {"flagged": flagged_n} | {
-        f"{method}_sup{int(suppress)}": {
-            "poster_hallucinations": "/".join(map(str, c["dust2_poster"])),
-            "shirt_recovered": "/".join(map(str, c["dust2_shirt"])),
-            "shirt_recovery_rate": round(c["dust2_shirt"][0] / max(1, c["dust2_shirt"][1]), 4),
-        }
-        for (method, suppress), c in counts.items()
+            dets = yolo.predict_nms(t_in)[0]
+            for suppress in (False,) if method == "none" else (False, True):
+                kept = suppress_inside(dets, mask) if suppress and mask is not None else dets
+                hit = check(kept, rec.target_class_id, rec.target_box_xyxy)
+                counts[method, suppress][outcome] += bool(hit)
+    return {"totals": dict(totals)} | {
+        f"{method}_sup{int(suppress)}": dict(c) for (method, suppress), c in counts.items()
     }
 
 
