@@ -106,6 +106,45 @@ def _render_showcase(engine: V3DetectorEngine, thr5: float) -> Path:
     return out_p
 
 
+def _score_fills(eng: V3DetectorEngine, yolo: DifferentiableYOLO, thr5: float) -> dict:
+    """Count fake objects left on posters and real objects found on shirts, over all of `val`."""
+    configs = [("none", False)] + [(m, s) for m in ("gray", "bleed") for s in (False, True)]
+    counts = {c: {"dust2_poster": [0, 0], "dust2_shirt": [0, 0]} for c in configs}
+    flagged_n = {"dust2_poster": 0, "dust2_shirt": 0}
+    for rec in read_v3_fit_index("val", V3_CACHE_DIR):
+        if not rec.label or rec.domain not in flagged_n or rec.target_class_id is None:
+            continue
+        if rec.domain == "dust2_poster" and rec.target_box_xyxy is None:
+            continue
+        image = load_v3_sample(rec, V3_CACHE_DIR).image
+        t = torch.from_numpy(image).permute(2, 0, 1)[None].float().to("cuda") / 255.0
+        _, probs, score = eng(t)
+        flagged = float(score.item()) >= thr5
+        flagged_n[rec.domain] += flagged
+        mask = dilate(probs[0, 0].cpu().numpy() >= 0.15, 12) if flagged else None
+        dets_by_fill = {}
+        for method in ("none", "gray", "bleed"):
+            use = image if mask is None or method == "none" else fill(image, mask, method)
+            t_in = torch.from_numpy(use).permute(2, 0, 1)[None].float().to("cuda") / 255.0
+            dets_by_fill[method] = yolo.predict_nms(t_in)[0]
+        check = hallucinated if rec.domain == "dust2_poster" else object_found
+        for method, suppress in configs:
+            dets = dets_by_fill[method]
+            if suppress and mask is not None:
+                dets = suppress_inside(dets, mask)
+            tally = counts[method, suppress][rec.domain]
+            tally[0] += bool(check(dets, rec.target_class_id, rec.target_box_xyxy))
+            tally[1] += 1
+    return {"flagged": flagged_n} | {
+        f"{method}_sup{int(suppress)}": {
+            "poster_hallucinations": "/".join(map(str, c["dust2_poster"])),
+            "shirt_recovered": "/".join(map(str, c["dust2_shirt"])),
+            "shirt_recovery_rate": round(c["dust2_shirt"][0] / max(1, c["dust2_shirt"][1]), 4),
+        }
+        for (method, suppress), c in counts.items()
+    }
+
+
 def main() -> None:
     op = json.loads(Path("runs/defense_v13/frozen_operating_points.json").read_text())
     thr5 = float(op["val"]["thr_at_5"])
@@ -130,62 +169,7 @@ def main() -> None:
     )
     yolo = DifferentiableYOLO(model_name="yolo11n.pt", device="cuda")
 
-    recs = read_v3_fit_index("val", V3_CACHE_DIR)
-    poster_recs = [r for r in recs if r.label == 1 and r.domain == "dust2_poster"][:60]
-    shirt_recs = [r for r in recs if r.label == 1 and r.domain == "dust2_shirt"][:60]
-
-    def _detect_np(arr: np.ndarray):
-        t_in = torch.from_numpy(arr).permute(2, 0, 1)[None].float().to("cuda") / 255.0
-        return yolo.predict_nms(t_in)[0]
-
-    stats: dict[str, dict] = {}
-    for method in ("none", "gray", "bleed"):
-        for sup in (False,) if method == "none" else (False, True):
-            fpi_rem = fpi_tot = fni_rec = fni_tot = 0
-            for rec in poster_recs:
-                s = load_v3_sample(rec, V3_CACHE_DIR)
-                if rec.target_class_id is None or rec.target_box_xyxy is None:
-                    continue
-                t = torch.from_numpy(s.image).permute(2, 0, 1)[None].float() / 255.0
-                _, probs, sc = eng(t.to("cuda"))
-                flagged = float(sc.item()) >= thr5
-                dmask = (
-                    dilate(probs[0, 0].cpu().numpy() >= 0.15, 12)
-                    if flagged
-                    else np.zeros_like(s.mask)
-                )
-                filled = fill(s.image, dmask, method) if flagged and method != "none" else s.image
-                dets = _detect_np(filled)
-                if sup and flagged:
-                    dets = suppress_inside(dets, dmask)
-                fpi_tot += 1
-                if hallucinated(dets, rec.target_class_id, rec.target_box_xyxy):
-                    fpi_rem += 1
-            for rec in shirt_recs:
-                s = load_v3_sample(rec, V3_CACHE_DIR)
-                if rec.target_class_id is None:
-                    continue
-                t = torch.from_numpy(s.image).permute(2, 0, 1)[None].float() / 255.0
-                _, probs, sc = eng(t.to("cuda"))
-                flagged = float(sc.item()) >= thr5
-                dmask = (
-                    dilate(probs[0, 0].cpu().numpy() >= 0.15, 12)
-                    if flagged
-                    else np.zeros_like(s.mask)
-                )
-                filled = fill(s.image, dmask, method) if flagged and method != "none" else s.image
-                dets = _detect_np(filled)
-                if sup and flagged:
-                    dets = suppress_inside(dets, dmask)
-                fni_tot += 1
-                if object_found(dets, rec.target_class_id, rec.target_box_xyxy):
-                    fni_rec += 1
-            stats[f"{method}_sup{int(sup)}"] = {
-                "poster_hallucinations": f"{fpi_rem}/{fpi_tot}",
-                "shirt_recovered": f"{fni_rec}/{fni_tot}",
-                "shirt_recovery_rate": round(fni_rec / max(1, fni_tot), 4),
-            }
-
+    stats = _score_fills(eng, yolo, thr5)
     showcase_p = _render_showcase(eng, thr5)
     report = {
         "latency": _bench_fill_latency(),
