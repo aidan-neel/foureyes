@@ -80,7 +80,7 @@ def _build_engine_from_op(op: dict, device: str) -> V3DetectorEngine:
 
 def run_confirm(op: dict, device: str) -> dict:
     """Evaluate ALL val_confirm suites strictly at the frozen `val` thr_at_5 / thr_at_1."""
-    from yolo_patch_forge.defense.metrics import auroc, rate_at_threshold
+    from yolo_patch_forge.defense.metrics import auroc, rate_at_threshold, threshold_at_fpr
     from yolo_patch_forge.defense.v3_schema import load_v3_sample, read_v3_fit_index
 
     eng = _build_engine_from_op(op, device)
@@ -111,6 +111,13 @@ def run_confirm(op: dict, device: str) -> dict:
             "fixed_tpr_at_5": float(rate_at_threshold(pos_s, thr5) or 0.0),
             "fixed_fpr_at_5": float(rate_at_threshold(neg_s, thr5) or 0.0),
             "fixed_tpr_at_1": float(rate_at_threshold(pos_s, thr1) or 0.0),
+            "fixed_fpr_at_1": float(rate_at_threshold(neg_s, thr1) or 0.0),
+            "matched_tpr_at_5": float(
+                rate_at_threshold(pos_s, threshold_at_fpr(neg_s, 0.05)) or 0.0
+            ),
+            "matched_tpr_at_1": float(
+                rate_at_threshold(pos_s, threshold_at_fpr(neg_s, 0.01)) or 0.0
+            ),
             "auroc": float(auroc(pos_s + neg_s, [1] * len(pos_s) + [0] * len(neg_s)) or 0.0),
             "clean_coco_fpr": float(rate_at_threshold(coco_s, thr5) or 0.0) if coco_s else 0.0,
         },
@@ -155,8 +162,9 @@ def run_held_out(op: dict, device: str, out_dir: Path) -> dict:
             Path("runs/defense_v8/held_out_results.json"),
             Path("runs/defense_v11/held_out_results.json"),
             Path("runs/defense_v12/held_out_results.json"),
+            Path("runs/defense_v13/held_out_results.json"),
         )
-        if p.parent.resolve() != out_dir.resolve()
+        if p.parent.resolve() != out_dir.resolve() and p.is_file()
     )
     prior = prior_recorded_hits(extra=prior_paths)
     gate = recorded_gate(rec_frames, thr5, prior)
@@ -194,9 +202,15 @@ def main() -> None:
     parser.add_argument("--op", type=Path, default=V11_DIR / "frozen_operating_points.json")
     parser.add_argument("--mode", choices=("confirm", "held-out"), required=True)
     parser.add_argument("--device", type=str, default="cuda")
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        help="Write here instead of beside --op (frozen runs)",
+    )
     args = parser.parse_args()
 
-    out_dir = args.op.parent
+    out_dir = args.out_dir or args.op.parent
+    out_dir.mkdir(parents=True, exist_ok=True)
     op = json.loads(args.op.read_text())
     prefix = str(op.get("release_prefix") or str(op.get("label", "v12")).split("_")[0])
     if args.mode == "confirm":

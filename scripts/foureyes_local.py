@@ -43,7 +43,6 @@ from yolo_patch_forge.defense.local_runner import (  # noqa: E402
     DEFAULT_CACHE_DIR,
     DEFAULT_FORGE_URL,
     MODEL_SPECS,
-    FramePrediction,
     LocalFill,
     LocalGate,
     LocalPatchDetector,
@@ -52,13 +51,14 @@ from yolo_patch_forge.defense.local_runner import (  # noqa: E402
     resolve_model_spec,
     run_frame_pipeline,
 )
+from yolo_patch_forge.defense.mitigate import FILL_METHODS  # noqa: E402
 from yolo_patch_forge.defense.v10_stabilizer import V10Stabilizer  # noqa: E402
 from yolo_patch_forge.defense.v13_viz import (  # noqa: E402
     HEATMAP_STYLES,
     HeatmapStyle,
     VisualHeatDecay,
-    render_xray_strip,
 )
+from yolo_patch_forge.defense.v14_hud import DemoRecorder, load_yolo, render_hud  # noqa: E402
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
@@ -111,80 +111,6 @@ class _LatestFrameCapture:
         self._stop.set()
         self._thread.join(timeout=1.0)
         self.cap.release()
-
-
-def _render_hud(
-    display: np.ndarray,
-    heatmap: np.ndarray,
-    mitigated: np.ndarray,
-    pred: FramePrediction,
-    *,
-    detector: LocalPatchDetector,
-    gate: LocalGate,
-    fill_method: LocalFill,
-    heatmap_style: HeatmapStyle = "ember",
-    loop_fps: float,
-    model_fps_ema: float,
-) -> np.ndarray:
-    h, w = display.shape[:2]
-    triptych = np.concatenate([display, heatmap, mitigated], axis=1)
-    bar_h = 68
-    canvas = np.zeros((h + bar_h, w * 3, 3), dtype=np.uint8)
-    canvas[:bar_h] = (18, 20, 26)
-    canvas[bar_h:] = triptych
-
-    status = "PATCH DETECTED" if pred.flagged else "CLEAN"
-    status_color = (239, 68, 68) if pred.flagged else (34, 197, 94)
-    thr = detector.threshold(gate)
-    pct = 100.0 * pred.masked_pixels / max(pred.total_pixels, 1)
-    line1 = (
-        f"{status}  |  {detector.spec.name} ({detector.backend_label})  |  "
-        f"Model: {pred.model_ms:.2f} ms ({model_fps_ema:.0f} FPS)  |  Loop: {loop_fps:.1f} FPS"
-    )
-    xray_tag = "ON" if pred.xray_summary is not None else "OFF"
-    line2 = (
-        f"Score: {pred.score:+.2f} / thr({gate}): {thr:+.2f} | "
-        f"Mask: {pct:.1f}% ({fill_method}) | Heat: {heatmap_style} | XRay: {xray_tag} | "
-        "[1-3]Model [H]Heat [X]XRay [T]Track [F]Fill [G]Gate [Q]Quit"
-    )
-    cv2.putText(
-        canvas, line1, (14, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.60, status_color, 2, cv2.LINE_AA
-    )
-    cv2.putText(
-        canvas, line2, (14, 54), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (203, 213, 225), 1, cv2.LINE_AA
-    )
-
-    pane_titles = (
-        "Input",
-        f"{detector.spec.name} ({heatmap_style})",
-        f"Mitigated ({fill_method})",
-    )
-    for idx, title in enumerate(pane_titles):
-        x = idx * w + 10
-        cv2.putText(
-            canvas,
-            title,
-            (x, bar_h + 24),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.58,
-            (248, 250, 252),
-            2,
-            cv2.LINE_AA,
-        )
-    if pred.xray_visuals is not None and pred.xray_summary is not None:
-        s = pred.xray_summary
-        strip = render_xray_strip(
-            pred.xray_visuals,
-            rgb_share=s.rgb_share,
-            yolo_share=s.yolo_share,
-            forensic_share=s.forensic_share,
-            fusion_boost=s.fusion_boost,
-            dominant_branch=s.dominant_branch,
-            supported=s.supported,
-            target_width=w * 3,
-        )
-        canvas = np.vstack([canvas, strip])
-    return canvas
 
 
 def _build_detector(model_name: str, args: argparse.Namespace) -> LocalPatchDetector:
@@ -261,7 +187,7 @@ def _run_image(detector: LocalPatchDetector, path: Path, args: argparse.Namespac
         raise FileNotFoundError(f"could not read image: {path}")
     detector.warmup(2)
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-    display, heatmap, mitigated, pred, _ = run_frame_pipeline(
+    display, heatmap, mitigated, pred, rect = run_frame_pipeline(
         detector,
         rgb,
         gate=args.gate,
@@ -271,11 +197,13 @@ def _run_image(detector: LocalPatchDetector, path: Path, args: argparse.Namespac
         dilation_px=args.dilation,
     )
     model_fps = 1000.0 / max(pred.model_ms, 1e-6)
-    panel = _render_hud(
+    panel = render_hud(
         display,
         heatmap,
         mitigated,
         pred,
+        rect,
+        yolo=load_yolo(args.yolo, str(detector.device)),
         detector=detector,
         gate=args.gate,
         fill_method=args.fill,
@@ -294,6 +222,9 @@ def _run_image(detector: LocalPatchDetector, path: Path, args: argparse.Namespac
         "model_fps": round(model_fps, 1),
         "masked_pixels": pred.masked_pixels,
         "heatmap_style": args.heatmap,
+        "fill": args.fill,
+        "rescued_count": pred.rescued_count,
+        "suppressed_count": pred.suppressed_count,
     }
     if pred.xray_summary is not None:
         s = pred.xray_summary
@@ -321,6 +252,9 @@ def _run_image(detector: LocalPatchDetector, path: Path, args: argparse.Namespac
 def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
     source: int | str = int(args.source) if args.source.isdigit() else args.source
     detector.warmup(2)
+    yolo = load_yolo(args.yolo, str(detector.device))
+    recorder = DemoRecorder(REPO_ROOT / "runs" / "recordings")
+    split, wipe = False, 0.5
     reader = _LatestFrameCapture(source)
     tracker: V10Stabilizer | None = V10Stabilizer() if args.temporal else None
     heat_decay = VisualHeatDecay()
@@ -345,7 +279,7 @@ def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
             if bgr is None:
                 break
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            display, heatmap, mitigated, pred, _ = run_frame_pipeline(
+            display, heatmap, mitigated, pred, rect = run_frame_pipeline(
                 detector,
                 rgb,
                 gate=gate,
@@ -370,11 +304,16 @@ def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
             model_fps = 1000.0 / max(model_ms_ema, 1e-6)
             frames += 1
 
-            panel = _render_hud(
+            panel = render_hud(
                 display,
                 heatmap,
                 mitigated,
                 pred,
+                rect,
+                yolo=yolo,
+                split=split,
+                wipe=wipe,
+                recording=recorder.writer is not None,
                 detector=detector,
                 gate=gate,
                 fill_method=fill_method,
@@ -396,34 +335,50 @@ def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
                     )
                 continue
 
-            cv2.imshow("Foureyes Local", cv2.cvtColor(panel, cv2.COLOR_RGB2BGR))
-            key = cv2.waitKey(1) & 0xFF
-            if key in (ord("q"), 27):
+            preview = cv2.cvtColor(panel, cv2.COLOR_RGB2BGR)
+            recorder.write(preview)
+            cv2.imshow("Foureyes Local", preview)
+            key = chr(cv2.waitKey(1) & 0xFF).lower()
+            if key in ("q", "\x1b"):
                 break
-            if key in (ord("1"), ord("2"), ord("3")):
-                target = {ord("1"): "v6_haiku", ord("2"): "v6_opus", ord("3"): "v6_fable"}[key]
+            if key in ("1", "2", "3"):
+                target = {"1": "v6_haiku", "2": "v6_opus", "3": "v6_fable"}[key]
                 print(f"[foureyes] switching model -> {target} ...")
                 detector = _build_detector(target, args)
                 model_ms_ema = None
                 heat_decay.reset()
                 if tracker is not None:
                     tracker = V10Stabilizer()
-            elif key == ord("t"):
+            elif key == "t":
                 tracker = None if tracker is not None else V10Stabilizer()
                 heat_decay.reset()
                 print(f"[foureyes] temporal tracker: {'ON' if tracker is not None else 'OFF'}")
-            elif key == ord("f"):
-                fill_method = "svd80" if fill_method == "gray" else "gray"
-            elif key == ord("h"):
-                heatmap_style = HEATMAP_STYLES[(HEATMAP_STYLES.index(heatmap_style) + 1) % 3]
-            elif key == ord("x"):
+            elif key in ("m", "f"):
+                fill_method = FILL_METHODS[
+                    (FILL_METHODS.index(fill_method) + 1) % len(FILL_METHODS)
+                ]
+            elif key == "v":
+                split = not split
+            elif key in ("[", "]"):
+                wipe = min(0.90, max(0.10, wipe + (0.05 if key == "]" else -0.05)))
+            elif key == "r":
+                try:
+                    recorder.toggle(panel, loop_fps_ema)
+                except (OSError, cv2.error) as error:
+                    print(f"[foureyes] {error}", file=sys.stderr)
+            elif key == "h":
+                heatmap_style = HEATMAP_STYLES[
+                    (HEATMAP_STYLES.index(heatmap_style) + 1) % len(HEATMAP_STYLES)
+                ]
+            elif key == "x":
                 xray_on = not xray_on
-            elif key == ord("g"):
+            elif key == "g":
                 gate = "strict" if gate == "recall" else "recall"
-            elif key == ord("b"):
+            elif key == "b":
                 stats = detector.benchmark(warmup=10, iters=100)
                 print(f"[foureyes] raw bench: {json.dumps(stats)}")
     finally:
+        recorder.close()
         reader.close()
         if not args.headless:
             cv2.destroyAllWindows()
@@ -431,7 +386,13 @@ def _run_stream(detector: LocalPatchDetector, args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog=(
+            "Live controls: H heatmap, M fill, V view, [ / ] move wipe, X X-Ray, R record, "
+            "T tracking, G gate, 1-3 model, B benchmark, Q quit."
+        ),
+    )
     parser.add_argument(
         "--model",
         default="v6_haiku",
@@ -453,8 +414,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--warmup", type=int, default=20, help="Benchmark warmup iterations.")
     parser.add_argument("--iters", type=int, default=100, help="Benchmark timed iterations.")
     parser.add_argument("--gate", choices=("recall", "strict"), default="recall")
-    parser.add_argument("--fill", choices=("gray", "svd80"), default="gray")
+    parser.add_argument("--fill", choices=FILL_METHODS, default="gray")
     parser.add_argument("--heatmap", choices=HEATMAP_STYLES, default="ember")
+    parser.add_argument(
+        "--yolo",
+        type=Path,
+        nargs="?",
+        const=REPO_ROOT / "weights",
+        help="Compare detections on flagged frames (requires ultralytics and yolo11n.pt).",
+    )
     parser.add_argument("--xray", action="store_true", help="Show 3-branch Evidence X-Ray strip.")
     parser.add_argument("--dilation", type=int, default=12)
     parser.add_argument(

@@ -115,6 +115,9 @@ class LiveFrameResponse(BaseModel):
     latency_ms: float
     before_detections: list[LiveDetection]
     after_detections: list[LiveDetection]
+    rescued_detections: list[LiveDetection] = Field(default_factory=list)
+    suppressed_detections: list[LiveDetection] = Field(default_factory=list)
+    cascade_used_secondary: bool | None = None
     before_jpeg_b64: str
     heatmap_jpeg_b64: str
     after_jpeg_b64: str
@@ -326,6 +329,8 @@ class LiveDefenseEngine:
         else:
             engine = models.cascade
             thr_5, thr_1 = state.thr_at_5, state.thr_at_1
+        engine_cfg = getattr(engine, "config", None)
+        cascaded = getattr(engine_cfg, "cascade_gray_zone", None) is not None
         xray_res = render.segment_xray(engine, canvas) if opts.xray else None
         if xray_res is not None:
             probability, score = xray_res.probs, xray_res.score
@@ -406,7 +411,12 @@ class LiveDefenseEngine:
         if smoother is not None and opts.run_yolo:
             now_ms = opts.capture_ms if opts.capture_ms is not None else time.monotonic() * 1e3
             draw_before, draw_after = smoother.update(before_dets, after_dets, flagged, now_ms)
-
+        # Call out only boxes the viewer can see that are absent from both raw and shown sets.
+        rescued: list[LiveDetection] = []
+        suppressed: list[LiveDetection] = []
+        if flagged:
+            rescued = render.diff_detections([*before_dets, *draw_before], draw_after)[0]
+            suppressed = render.diff_detections(draw_before, [*after_dets, *draw_after])[1]
         mask_pixels = int(mask.sum())
         before_b64 = render.jpeg_data_url(
             render.draw_boxes(display, draw_before, render.BEFORE_BOX) if draw_before else display
@@ -415,7 +425,7 @@ class LiveDefenseEngine:
             before_b64
             if not flagged and not draw_before and not draw_after
             else render.jpeg_data_url(
-                render.draw_boxes(filled, draw_after, render.AFTER_BOX) if draw_after else filled
+                render.draw_after_boxes(filled, draw_after, rescued, suppressed)
             )
         )
         return LiveFrameResponse(
@@ -434,6 +444,9 @@ class LiveDefenseEngine:
             latency_ms=0.0,
             before_detections=before_dets,
             after_detections=after_dets,
+            rescued_detections=rescued,
+            suppressed_detections=suppressed,
+            cascade_used_secondary=used_secondary if cascaded else None,
             before_jpeg_b64=before_b64,
             heatmap_jpeg_b64=render.jpeg_data_url(heatmap),
             after_jpeg_b64=after_b64,

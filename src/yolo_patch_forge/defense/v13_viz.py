@@ -23,13 +23,15 @@ __all__ = [
     "HeatmapStyle",
     "VisualHeatDecay",
     "XRayVisuals",
+    "draw_dashed_contour",
+    "draw_rounded_pill",
     "render_heatmap",
     "render_xray_maps",
     "render_xray_strip",
 ]
 
-HeatmapStyle = Literal["ember", "spectral", "contour"]
-HEATMAP_STYLES: tuple[HeatmapStyle, ...] = ("ember", "spectral", "contour")
+HeatmapStyle = Literal["ember", "spectral", "contour", "phosphor"]
+HEATMAP_STYLES: tuple[HeatmapStyle, ...] = ("ember", "spectral", "contour", "phosphor")
 
 # Editorial perceptual optical ramps (RGB): rich luminous hues that stay crisp over real video.
 _LUT_EMBER = build_lut(
@@ -40,6 +42,16 @@ _LUT_EMBER = build_lut(
         (0.78, (250, 144, 24)),
         (0.95, (255, 192, 62)),
         (1.00, (255, 214, 108)),
+    )
+)
+_LUT_PHOSPHOR = build_lut(
+    (
+        (0.00, (3, 14, 17)),
+        (0.20, (0, 72, 66)),
+        (0.45, (12, 220, 199)),
+        (0.68, (56, 255, 152)),
+        (0.88, (174, 255, 86)),
+        (1.00, (238, 255, 194)),
     )
 )
 _LUT_SPECTRAL = build_lut(
@@ -89,7 +101,7 @@ class VisualHeatDecay:
         return self._state, float(self._phase)
 
 
-def _draw_dashed_contour(
+def draw_dashed_contour(
     canvas: np.ndarray,
     contour: np.ndarray,
     color: tuple[int, int, int],
@@ -169,7 +181,7 @@ def _draw_editorial_contours(
         if big_outer:
             halo_layer = out.copy()
             for cnt in big_outer:
-                _draw_dashed_contour(
+                draw_dashed_contour(
                     halo_layer,
                     cnt,
                     halo_color,
@@ -204,7 +216,7 @@ def _draw_editorial_contours(
     return out
 
 
-def _draw_rounded_pill(
+def draw_rounded_pill(
     canvas: np.ndarray,
     x: int,
     y: int,
@@ -224,18 +236,22 @@ def _draw_rounded_pill(
     y1 = max(3, min(y - pill_h - 4, h - pill_h - 3))
     x2, y2 = x1 + pill_w, y1 + pill_h
 
-    overlay = canvas.copy()
+    roi = canvas[y1 : y2 + 1, x1 : x2 + 1]
+    if not roi.size:
+        return
+    overlay = roi.copy()
+    x1, y1, x2, y2 = 0, 0, pill_w, pill_h
     r = min(5, pill_h // 2)
     cv2.rectangle(overlay, (x1 + r, y1), (x2 - r, y2), (14, 16, 22), -1)
     cv2.rectangle(overlay, (x1, y1 + r), (x2, y2 - r), (14, 16, 22), -1)
     for cx, cy in ((x1 + r, y1 + r), (x2 - r, y1 + r), (x1 + r, y2 - r), (x2 - r, y2 - r)):
         cv2.circle(overlay, (cx, cy), r, (14, 16, 22), -1, cv2.LINE_AA)
-    cv2.addWeighted(overlay, 0.78, canvas, 0.22, 0.0, dst=canvas)
+    cv2.addWeighted(overlay, 0.78, roi, 0.22, 0.0, dst=roi)
 
     cy_mid = (y1 + y2) // 2
-    cv2.circle(canvas, (x1 + pad_x + 2, cy_mid), 3, dot_color, -1, cv2.LINE_AA)
+    cv2.circle(roi, (x1 + pad_x + 2, cy_mid), 3, dot_color, -1, cv2.LINE_AA)
     cv2.putText(
-        canvas, text, (x1 + pad_x + dot_w, y2 - pad_y), font, scale, text_color, 1, cv2.LINE_AA
+        roi, text, (x1 + pad_x + dot_w, y2 - pad_y), font, scale, text_color, 1, cv2.LINE_AA
     )
 
 
@@ -271,6 +287,7 @@ def _fallback_boxes_from_prob(prob: np.ndarray, pixel_threshold: float) -> list[
 def _draw_corner_reticles(
     canvas: np.ndarray,
     boxes: list[TrackedPatchBox],
+    style: HeatmapStyle,
 ) -> np.ndarray:
     """Render editorial corner reticles, state-colored frosted pills, and velocity vectors."""
     if not boxes:
@@ -286,6 +303,8 @@ def _draw_corner_reticles(
         arm = max(7, min(18, min(bw, bh) // 4))
         if box.state == "confirmed":
             bracket_col, dot_col = (255, 246, 228), (244, 63, 94)
+            if style == "phosphor":
+                bracket_col, dot_col = (231, 255, 201), (76, 255, 158)
             suffix = ""
         elif box.state == "coasting":
             bracket_col, dot_col = (250, 190, 56), (250, 190, 56)
@@ -312,7 +331,7 @@ def _draw_corner_reticles(
         pct = int(round(box.peak_prob * 100))
         tag = f"#{box.track_id} {pct}%{suffix}" if box.track_id > 0 else f"{pct}%"
         pill_y = y1 if y1 >= 26 else min(h - 4, y2 + 24)
-        _draw_rounded_pill(out, x1, pill_y, tag, dot_col, bracket_col)
+        draw_rounded_pill(out, x1, pill_y, tag, dot_col, bracket_col)
 
         speed = math.hypot(box.vx, box.vy)
         if speed >= 2.0:
@@ -337,6 +356,8 @@ def render_heatmap(
     phase: float = 0.0,
 ) -> np.ndarray:
     """Render an alive, editorial optical heatmap that preserves clean video pixels identically."""
+    if style == "phosphor" and not flagged:
+        return display.copy()
     prob = np.clip(probability.astype(np.float32), 0.0, 1.0)
     if prob.shape != display.shape[:2]:
         prob = cv2.resize(
@@ -354,6 +375,8 @@ def render_heatmap(
     if flagged:
         bg_w = (1.0 - smoothstep(0.04, 0.24, prob))[..., None]
         cool_gray = np.stack([luma * 0.94, luma * 0.98, np.clip(luma * 1.05, 0.0, 255.0)], axis=-1)
+        if style == "phosphor":
+            cool_gray = np.stack((luma * 0.56, luma * 0.86 + 8, luma * 0.82 + 8), axis=-1)
         base = base * (1.0 - 0.34 * bg_w) + cool_gray * (0.34 * bg_w)
 
     # Soft optical bloom computed at quarter-res (~0.2 ms) radiating around active hotspots
@@ -377,6 +400,11 @@ def render_heatmap(
         alpha = (smoothstep(max(0.08, pixel_threshold * 0.8), 0.90, prob) * 0.20)[..., None]
         bloom_rgb = np.array([232.0, 92.0, 32.0], dtype=np.float32) * (bloom_w * 0.14)
         core_col, halo_col = (255, 228, 138), (249, 132, 56)
+    elif style == "phosphor":
+        color_map = _LUT_PHOSPHOR[idx].astype(np.float32)
+        alpha = (smoothstep(0.035, 0.75, prob) * 0.72)[..., None]
+        bloom_rgb = np.array([10, 250, 155], dtype=np.float32) * (bloom_w * 0.28)
+        core_col, halo_col = (191, 255, 123), (44, 248, 171)
     elif style == "spectral":
         color_map = _LUT_SPECTRAL[idx].astype(np.float32)
         alpha = (smoothstep(0.04, 0.72, prob) * 0.58)[..., None]
@@ -412,5 +440,5 @@ def render_heatmap(
         else (_fallback_boxes_from_prob(prob, pixel_threshold) if flagged else [])
     )
     if reticles:
-        blended = _draw_corner_reticles(blended, reticles)
+        blended = _draw_corner_reticles(blended, reticles, style)
     return blended

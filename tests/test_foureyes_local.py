@@ -138,6 +138,10 @@ def test_cli_headless_image_and_bench(tmp_path: Path) -> None:
             str(cache_dir),
             "--no-download",
             "--headless",
+            "--heatmap",
+            "phosphor",
+            "--fill",
+            "bleed",
             "--save-out",
             str(out_png),
         ],
@@ -147,6 +151,7 @@ def test_cli_headless_image_and_bench(tmp_path: Path) -> None:
     )
     payload = json.loads(proc.stdout)
     assert payload["model"] == "v6_haiku"
+    assert payload["heatmap_style"] == "phosphor" and payload["fill"] == "bleed"
     assert out_png.is_file()
 
     bench = subprocess.run(
@@ -254,3 +259,96 @@ def test_run_frame_pipeline_v10_strict_hit_confirms_only_on_fresh_seq() -> None:
     assert first.flagged and first.track_state == duplicate.track_state == "tentative"
     fresh = _run_v10(detector, tracker, "strict", 8)
     assert fresh.flagged and fresh.track_state == "confirmed" and fresh.masked_pixels > 0
+
+
+def test_hud_comparison_and_clean_phosphor():
+    from unittest.mock import Mock
+
+    from yolo_patch_forge.defense.v14_hud import render_hud
+    from yolo_patch_forge.web.defense_live_render import LiveDetection
+
+    detector = _ScriptedDetector(8.0)
+    detector.backend_label = "CPU"
+    image = np.full((360, 640, 3), 130, np.uint8)
+    image[130:230, 270:370] = 0
+    frame = run_frame_pipeline(detector, image, fill_method="bleed", heatmap_style="phosphor")
+    a = LiveDetection(x1=100, y1=180, x2=300, y2=350, confidence=0.8, class_id=1, class_name="car")
+    yolo = Mock()
+    yolo.detect.side_effect = [[a], [a.model_copy(update={"class_id": 2, "class_name": "dog"})]]
+    hud = render_hud(
+        *frame,
+        detector=detector,
+        gate="strict",
+        fill_method="bleed",
+        heatmap_style="phosphor",
+        loop_fps=30,
+        model_fps_ema=50,
+        yolo=yolo,
+    )
+    assert frame[3].rescued_count == frame[3].suppressed_count == 1
+    assert hud.shape[1] == 3 * image.shape[1]
+    assert frame[1][175, 325, 1] > frame[1][175, 325, 2]
+    detector.score = -9
+    clean = run_frame_pipeline(detector, image, heatmap_style="phosphor")
+    assert np.array_equal(clean[0], clean[1])
+
+
+def test_stream_controls_and_recording(tmp_path: Path, monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import foureyes_local as cli
+
+    detector = _ScriptedDetector(8.0)
+    detector.backend_label, detector.device, detector.warmup = "CPU", "cpu", Mock()
+    image = np.full((360, 640, 3), 130, np.uint8)
+    frame = run_frame_pipeline(detector, image)
+    pipeline = Mock(return_value=frame)
+    reader = Mock()
+    reader.read.return_value = image, 1, 0
+    keys = iter("RHHHMMV][Xq")
+    panels = []
+    monkeypatch.setattr(cli, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(cli, "_LatestFrameCapture", lambda source: reader)
+    monkeypatch.setattr(cli, "run_frame_pipeline", pipeline)
+    monkeypatch.setattr(cv2, "waitKey", lambda delay: ord(next(keys)))
+    monkeypatch.setattr(cv2, "imshow", lambda name, bgr: panels.append(bgr))
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+
+    assert cli._run_stream(detector, cli.build_parser().parse_args([])) == 0
+    reader.close.assert_called_once()
+    assert pipeline.call_args.kwargs["fill_method"] == "bleed"
+    assert pipeline.call_args.kwargs["heatmap_style"] == "phosphor"
+    assert pipeline.call_args.kwargs["xray"]
+    assert panels[0].shape != panels[-1].shape
+    assert not np.array_equal(panels[7][76:], panels[8][76:])
+    assert np.array_equal(panels[7][76:], panels[9][76:])
+    (path,) = (tmp_path / "runs" / "recordings").glob("foureyes_*.mp4")
+    video = cv2.VideoCapture(str(path))
+    try:
+        assert video.isOpened()
+        assert int(video.get(cv2.CAP_PROP_FRAME_COUNT)) >= 1
+        assert video.read()[1].shape == panels[0].shape
+    finally:
+        video.release()
+
+
+def test_recorder_keeps_wall_clock_speed_when_loop_rate_changes(tmp_path: Path):
+    from yolo_patch_forge.defense.v14_hud import DemoRecorder
+
+    panel = np.zeros((48, 64, 3), np.uint8)
+    recorder = DemoRecorder(tmp_path)
+    recorder.toggle(panel, 30.0, now=0.0)
+    for i in range(20):  # 2 s at 10 FPS
+        recorder.write(panel, now=i / 10)
+    for i in range(120):  # 2 s at 60 FPS
+        recorder.write(panel, now=2 + i / 60)
+    assert abs(recorder.frames - 4 * 30) <= 1
+    recorder.write(panel, now=64.0)  # a one-minute stall adds one second, not sixty
+    assert abs(recorder.frames - 5 * 30) <= 1
+    recorder.write(panel, now=64.1)
+    assert abs(recorder.frames - 5.1 * 30) <= 1
+    recorder.close()
+    video = cv2.VideoCapture(str(next(tmp_path.glob("*.mp4"))))
+    assert int(video.get(cv2.CAP_PROP_FRAME_COUNT)) == recorder.frames
+    video.release()

@@ -129,7 +129,7 @@ export type DefenseRun = z.infer<typeof defenseRunSchema>;
 export const defenseSchema = z.object({ runs: z.array(defenseRunSchema) });
 export type Defense = z.infer<typeof defenseSchema>;
 
-export const LIVE_VERSIONS = ["v13", "v12", "v8", "v7", "v6", "v5", "v4", "v3"] as const;
+export const LIVE_VERSIONS = ["v14", "v13", "v12", "v8", "v7", "v6", "v5", "v4", "v3"] as const;
 export type LiveVersion = (typeof LIVE_VERSIONS)[number];
 
 export const LIVE_MODES = ["cascade", "fast", "haiku"] as const;
@@ -138,10 +138,10 @@ export type LiveMode = (typeof LIVE_MODES)[number];
 export const LIVE_GATES = ["recall", "strict"] as const;
 export type LiveGate = (typeof LIVE_GATES)[number];
 
-export const LIVE_FILLS = ["gray", "svd80", "blur", "telea"] as const;
+export const LIVE_FILLS = ["gray", "svd80", "bleed", "blur", "telea"] as const;
 export type LiveFill = (typeof LIVE_FILLS)[number];
 
-export const HEATMAP_STYLES = ["ember", "spectral", "contour"] as const;
+export const HEATMAP_STYLES = ["ember", "spectral", "contour", "phosphor"] as const;
 export type HeatmapStyle = (typeof HEATMAP_STYLES)[number];
 
 const liveDetectionSchema = z.object({
@@ -266,6 +266,9 @@ export const liveFrameResponseSchema = z.object({
   latency_ms: z.number(),
   before_detections: z.array(liveDetectionSchema),
   after_detections: z.array(liveDetectionSchema),
+  rescued_detections: z.array(liveDetectionSchema).default([]),
+  suppressed_detections: z.array(liveDetectionSchema).default([]),
+  cascade_used_secondary: z.boolean().nullable().optional(),
   before_jpeg_b64: jpegDataUrl,
   heatmap_jpeg_b64: jpegDataUrl,
   after_jpeg_b64: jpegDataUrl,
