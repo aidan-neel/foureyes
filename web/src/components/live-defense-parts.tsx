@@ -1,12 +1,23 @@
 import { Download } from "@mynaui/icons-react";
-import { Pill, SegmentedControl, Switch } from "@neel-ui/react";
-import type { HeatmapStyle, LiveDownloadFile, LiveFrameResponse, TrackState } from "../api/schema";
+import { Button, Pill, SegmentedControl, Spinner, StatusNotice, Switch } from "@neel-ui/react";
+import {
+  LIVE_FILLS as FILL_VALUES,
+  HEATMAP_STYLES as HEATMAP_STYLE_VALUES,
+  type HeatmapStyle,
+  type LiveDefenseStatus,
+  type LiveDownloadFile,
+  type LiveFrameResponse,
+  type TrackState,
+} from "../api/schema";
+import type { Resource } from "../hooks/use-resource";
+import { DetectionDiffBar } from "./detection-diff-bar";
 import { Stat } from "./media";
+import { type ThreatSample, ThreatSparkline, type Thresholds } from "./threat-sparkline";
 
 export const TRACK_STATE_LABELS = {
-  confirmed: "CONFIRMED",
-  coasting: "COASTING (motion)",
-  tentative: "TENTATIVE",
+  confirmed: "Confirmed",
+  coasting: "Coasting (motion)",
+  tentative: "Tentative",
 } as const;
 
 export function trackStateTone(state: TrackState): "success" | "accent" | "warning" {
@@ -43,10 +54,10 @@ export const GATE_OPTIONS = GATE_VALUES.map((value) => ({
 export const FILL_LABELS = {
   gray: "Gray-Out",
   svd80: "0.8 SVD",
+  bleed: "Seamless",
   blur: "Blur",
   telea: "Telea",
 } as const;
-const FILL_VALUES = ["gray", "svd80", "blur", "telea"] as const;
 export const FILL_OPTIONS = FILL_VALUES.map((value) => ({
   value,
   label: FILL_LABELS[value],
@@ -56,8 +67,8 @@ export const HEATMAP_STYLE_LABELS: Record<HeatmapStyle, string> = {
   ember: "Ember",
   spectral: "Spectral",
   contour: "Contour",
+  phosphor: "Phosphor",
 };
-const HEATMAP_STYLE_VALUES: readonly HeatmapStyle[] = ["ember", "spectral", "contour"];
 export const HEATMAP_STYLE_OPTIONS = HEATMAP_STYLE_VALUES.map((value) => ({
   value,
   label: HEATMAP_STYLE_LABELS[value],
@@ -103,6 +114,8 @@ export function Choice<Value extends string>({
       <span className="text-fg-muted text-meta">{label}</span>
       <SegmentedControl
         size="sm"
+        aria-label={label}
+        className="**:data-[slot=item]:flex-auto **:data-[slot=item]:px-1"
         fullWidth
         options={options}
         value={value}
@@ -200,17 +213,19 @@ export function CheckpointDownloads({ downloads }: { readonly downloads: LiveDow
 
 interface LiveReadoutProps {
   readonly frame: LiveFrameResponse | null;
+  readonly history: readonly ThreatSample[];
+  readonly thresholds: Thresholds;
   readonly fps: number | null;
   readonly temporal: boolean;
 }
 
-export function LiveReadout({ frame, fps, temporal }: LiveReadoutProps) {
+export function LiveReadout({ frame, fps, temporal, history, thresholds }: LiveReadoutProps) {
   const yoloCount = `${frame?.before_detections.length ?? 0} → ${frame?.after_detections.length ?? 0}`;
   return (
     <section aria-label="Live readout" className={`flex flex-col gap-3 ${PANEL}`}>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex min-h-6 flex-wrap items-center gap-2">
         <Pill tone={frame ? (frame.flagged ? "danger" : "success") : "neutral"} dot>
-          {frame ? (frame.flagged ? "PATCH DETECTED" : "CLEAN") : "READY"}
+          {frame ? (frame.flagged ? "Patch detected" : "Clean") : "Ready"}
         </Pill>
         {frame && temporal && frame.track_state && frame.track_state !== "clean" ? (
           <Pill size="sm" tone={trackStateTone(frame.track_state)} dot>
@@ -222,23 +237,87 @@ export function LiveReadout({ frame, fps, temporal }: LiveReadoutProps) {
             ? `${frame.mode === "cascade" ? "Fable" : frame.mode === "haiku" ? "Haiku" : "Opus"} · ${FILL_LABELS[frame.fill]} · dilation ${frame.dilation_px} px · pixel ${frame.pixel_threshold.toFixed(2)}`
             : "Start the webcam, start an RTSP stream, or upload a photo to see live patch detection."}
         </span>
+        {frame && <DetectionDiffBar frame={frame} />}
       </div>
       {frame ? (
-        <dl className="grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-3 lg:grid-cols-6">
-          <Stat label="Score" value={formatScore(frame.score)} />
-          <Stat
-            label={`Threshold (${frame.gate === "recall" ? "@5%" : "@1%"})`}
-            value={formatScore(frame.threshold)}
-          />
-          <Stat label="Latency" value={`${frame.latency_ms.toFixed(0)} ms`} />
-          <Stat label="FPS" value={fps === null ? "–" : fps.toFixed(1)} />
-          <Stat
-            label="Masked px"
-            value={`${frame.mask_pixels} (${(frame.mask_frac * 100).toFixed(1)}%)`}
-          />
-          <Stat label="YOLO objects" value={yoloCount} />
-        </dl>
+        <div className="grid items-center gap-4 lg:grid-cols-[3fr_2fr]">
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3 [&_dd]:font-sans">
+            <Stat label="Score" value={formatScore(frame.score)} />
+            <Stat
+              label={`Threshold (${frame.gate === "recall" ? "@5%" : "@1%"})`}
+              value={formatScore(frame.threshold)}
+            />
+            <Stat label="Latency" value={`${frame.latency_ms.toFixed(0)} ms`} />
+            <Stat label="FPS" value={fps === null ? "–" : fps.toFixed(1)} />
+            <Stat
+              label="Masked px"
+              value={`${frame.mask_pixels} (${(frame.mask_frac * 100).toFixed(1)}%)`}
+            />
+            <Stat label="YOLO objects" value={yoloCount} />
+          </dl>
+          <ThreatSparkline frame={frame} history={history} thresholds={thresholds} />
+        </div>
       ) : null}
     </section>
+  );
+}
+
+export function LiveStatus({
+  state,
+  reload,
+  selectedVersion,
+  thresholds,
+  error,
+  onDismiss,
+}: {
+  readonly state: Resource<LiveDefenseStatus>;
+  readonly reload: () => Promise<void>;
+  readonly selectedVersion: string | undefined;
+  readonly thresholds: Thresholds;
+  readonly error: string | null;
+  readonly onDismiss: () => void;
+}) {
+  const status = state.status === "ready" ? state.data : null;
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="font-semibold text-title">Live Webcam Defense</h2>
+        {status ? (
+          <>
+            <Pill size="sm" tone={status.ready ? "success" : "warning"} dot>
+              {status.ready ? `Frozen ${selectedVersion ?? ""} ready` : "Not ready"}
+            </Pill>
+            <Pill size="sm" title={status.git_head ?? undefined}>
+              {status.device} · {status.models_loaded ? "loaded" : "lazy"} · thr@5{" "}
+              {formatScore(thresholds.recall)} · thr@1 {formatScore(thresholds.strict)}
+            </Pill>
+          </>
+        ) : null}
+      </div>
+      {state.status === "loading" ? <Spinner size="md" label="Loading live defense" /> : null}
+      {state.status === "error" ? (
+        <StatusNotice
+          tone="danger"
+          title="Live defense status did not load"
+          description={state.message}
+          action={<Button onClick={() => void reload()}>Retry</Button>}
+        />
+      ) : null}
+      {status && !status.ready ? (
+        <StatusNotice
+          tone="warning"
+          title="Defense is not ready"
+          description={status.error ?? "Frozen operating points are missing."}
+        />
+      ) : null}
+      {error ? (
+        <StatusNotice
+          tone="danger"
+          title="Live analysis failed"
+          description={error}
+          onDismiss={onDismiss}
+        />
+      ) : null}
+    </>
   );
 }

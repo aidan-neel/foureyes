@@ -1,5 +1,5 @@
 import { Upload } from "@mynaui/icons-react";
-import { Button, Pill, Spinner, StatusNotice } from "@neel-ui/react";
+import { Button, Pill } from "@neel-ui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   analyzeLiveFrame,
@@ -24,14 +24,12 @@ import {
   Choice,
   DILATION_OPTIONS,
   type DilationValue,
-  FILL_LABELS,
   FILL_OPTIONS,
   type FrameClock,
-  formatScore,
   GATE_OPTIONS,
-  HEATMAP_STYLE_LABELS,
   HEATMAP_STYLE_OPTIONS,
   LiveReadout,
+  LiveStatus,
   MODE_OPTIONS,
   newFrameClock,
   newSessionId,
@@ -43,7 +41,8 @@ import {
   tickByMediaTime,
   watchVideoFrames,
 } from "./live-defense-parts";
-import { ZoomImage } from "./media";
+import { DefenseViewer } from "./split-compare";
+import { appendSample, modelThresholds, type ThreatSample } from "./threat-sparkline";
 import { XRayInspector } from "./xray-inspector";
 
 export function WebcamDefensePanel() {
@@ -60,7 +59,7 @@ export function WebcamDefensePanel() {
   const [runYolo, setRunYolo] = useState(true);
   const [temporal, setTemporal] = useState(true);
   const [rtspUrl, setRtspUrl] = useState("");
-  const lastFileRef = useRef<File | null>(null);
+  const [photo, setPhoto] = useState<File | null>(null);
   const sessionIdRef = useRef<string>("");
   if (!sessionIdRef.current) sessionIdRef.current = newSessionId();
   const availableVersions = status?.available_versions ?? [];
@@ -76,7 +75,8 @@ export function WebcamDefensePanel() {
     [versionInfo?.has_haiku],
   );
   const effectiveMode: LiveMode = mode === "haiku" && !versionInfo?.has_haiku ? "fast" : mode;
-  const options: LiveFrameParams = useMemo(
+  const thresholds = modelThresholds(effectiveMode, versionInfo, status);
+  const options = useMemo(
     () => ({
       ...(selectedVersion ? { version: selectedVersion } : {}),
       mode: effectiveMode,
@@ -87,23 +87,10 @@ export function WebcamDefensePanel() {
       dilationPx: Number(dilation),
       pixelThreshold: Number(threshold),
       runYolo,
-      temporal,
-      sessionId: sessionIdRef.current,
     }),
-    [
-      selectedVersion,
-      effectiveMode,
-      gate,
-      fill,
-      heatmapStyle,
-      xray,
-      dilation,
-      threshold,
-      runYolo,
-      temporal,
-    ],
+    [selectedVersion, effectiveMode, gate, fill, heatmapStyle, xray, dilation, threshold, runYolo],
   );
-  const optionsRef = useRef(options);
+  const optionsRef = useRef({ ...options, temporal });
   const resetTracker = useCallback(
     (sessionId: string = sessionIdRef.current) =>
       resetLiveTracker(sessionId).then(
@@ -125,27 +112,35 @@ export function WebcamDefensePanel() {
   const [rtspActive, setRtspActive] = useState(false);
   const [rtspConnecting, setRtspConnecting] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [history, setHistory] = useState<ThreatSample[]>([]);
   const [frame, setFrame] = useState<LiveFrameResponse | null>(null);
   const [fps, setFps] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    optionsRef.current = options;
-  }, [options]);
+    optionsRef.current = { ...options, temporal };
+  }, [options, temporal]);
 
   const nextGeneration = useCallback(() => {
     loopGenRef.current += 1;
     return loopGenRef.current;
   }, []);
 
+  const clearResults = useCallback(() => {
+    setHistory([]);
+    setFrame(null);
+    setFps(null);
+    lastTimeRef.current = null;
+  }, []);
+
   const beginSession = useCallback(async () => {
     const previous = sessionIdRef.current;
     sessionIdRef.current = newSessionId();
     frameClockRef.current = newFrameClock();
-    lastTimeRef.current = null;
+    clearResults();
     await resetTracker(previous);
     return sessionIdRef.current;
-  }, [resetTracker]);
+  }, [clearResults, resetTracker]);
 
   const stopWebcam = useCallback(() => {
     nextGeneration();
@@ -181,6 +176,7 @@ export function WebcamDefensePanel() {
     const previous = lastTimeRef.current;
     lastTimeRef.current = now;
     setFrame(result);
+    setHistory((previous) => appendSample(previous, result));
     setError(null);
     if (previous === null) setFps(result.latency_ms > 0 ? 1000 / result.latency_ms : null);
     else setFps(1000 / Math.max(now - previous, 1));
@@ -223,10 +219,11 @@ export function WebcamDefensePanel() {
         lastSentSeq = sourceSeq;
 
         try {
-          const params = { ...optionsRef.current, sessionId, sourceSeq, captureMs };
+          const options = optionsRef.current;
+          const params = { ...options, sessionId, sourceSeq, captureMs };
           const result = await analyzeLiveFrame(blob, params);
           if (loopGenRef.current !== gen) break;
-          applyResult(result, performance.now());
+          if (options === optionsRef.current) applyResult(result, performance.now());
         } catch (cause) {
           if (loopGenRef.current !== gen) break;
           setError(errorMessage(cause));
@@ -241,9 +238,10 @@ export function WebcamDefensePanel() {
     async (gen: number, sessionId: string) => {
       while (loopGenRef.current === gen) {
         try {
-          const result = await analyzeRtspFrame({ ...optionsRef.current, sessionId });
+          const options = optionsRef.current;
+          const result = await analyzeRtspFrame({ ...options, sessionId });
           if (loopGenRef.current !== gen) break;
-          applyResult(result, performance.now());
+          if (options === optionsRef.current) applyResult(result, performance.now());
         } catch (cause) {
           if (loopGenRef.current !== gen) break;
           setError(errorMessage(cause));
@@ -262,6 +260,7 @@ export function WebcamDefensePanel() {
       return;
     }
 
+    setPhoto(null);
     const gen = nextGeneration();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -276,6 +275,7 @@ export function WebcamDefensePanel() {
       streamRef.current = stream;
       video.srcObject = stream;
       await video.play();
+      if (loopGenRef.current !== gen) return;
       const sessionId = await beginSession();
       if (loopGenRef.current !== gen) return;
       setLive(true);
@@ -298,11 +298,13 @@ export function WebcamDefensePanel() {
       return;
     }
     stopWebcam();
+    setPhoto(null);
     const gen = nextGeneration();
     setError(null);
     setRtspConnecting(true);
     try {
       await startRtspStream(url);
+      if (loopGenRef.current !== gen) return;
       const sessionId = await beginSession();
       if (loopGenRef.current !== gen) return;
       setRtspActive(true);
@@ -314,87 +316,58 @@ export function WebcamDefensePanel() {
     }
   };
 
-  const analyzeFile = useCallback(
-    async (file: File, override?: Partial<LiveFrameParams>) => {
-      if (file.type !== "image/jpeg" && file.type !== "image/png") {
-        setError(`${file.name} is not a JPEG or PNG. Export it and retry.`);
-        return;
-      }
+  const upload = (file: File) => {
+    if (file.type !== "image/jpeg" && file.type !== "image/png") {
+      setError(`${file.name} is not a JPEG or PNG. Export it and retry.`);
+      return;
+    }
+    stopWebcam();
+    stopRtsp();
+    clearResults();
+    setPhoto(file);
+  };
 
-      lastFileRef.current = file;
-      stopWebcam();
-      stopRtsp();
-      const gen = loopGenRef.current;
-      setError(null);
-      setTesting(true);
-      try {
-        const result = await analyzeLiveFrame(file, {
-          ...optionsRef.current,
-          ...override,
-          temporal: false,
-        });
-        if (loopGenRef.current !== gen) return;
+  useEffect(() => {
+    if (!photo) {
+      setTesting(false);
+      return;
+    }
+    let current = true;
+    setError(null);
+    setTesting(true);
+    const params: LiveFrameParams = {
+      ...options,
+      temporal: false,
+      sessionId: sessionIdRef.current,
+    };
+    void analyzeLiveFrame(photo, params).then(
+      (result) => {
+        if (!current) return;
         setFrame(result);
-        setFps(null);
-      } catch (cause) {
-        if (loopGenRef.current === gen) setError(errorMessage(cause));
-      } finally {
+        setHistory(appendSample([], result));
         setTesting(false);
-      }
-    },
-    [stopRtsp, stopWebcam],
-  );
-
-  const reanalyzeLastFile = useCallback(
-    (override: Partial<LiveFrameParams>) => {
-      if (!live && !rtspActive && lastFileRef.current) {
-        void analyzeFile(lastFileRef.current, override);
-      }
-    },
-    [analyzeFile, live, rtspActive],
-  );
+      },
+      (cause) => {
+        if (!current) return;
+        setError(errorMessage(cause));
+        setTesting(false);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [photo, options]);
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="font-semibold text-title">Live Webcam Defense</h2>
-        {status ? (
-          <>
-            <Pill size="sm" tone={status.ready ? "success" : "warning"} dot>
-              {status.ready ? `Frozen ${selectedVersion ?? ""} ready` : "Not ready"}
-            </Pill>
-            <Pill size="sm" face="code" title={status.git_head ?? undefined}>
-              {status.device} · {status.models_loaded ? "loaded" : "lazy"} · thr@5{" "}
-              {formatScore(versionInfo?.thr_at_5 ?? status.thr_at_5)} · thr@1{" "}
-              {formatScore(versionInfo?.thr_at_1 ?? status.thr_at_1)}
-            </Pill>
-          </>
-        ) : null}
-      </div>
-      {state.status === "loading" ? <Spinner size="md" label="Loading live defense" /> : null}
-      {state.status === "error" ? (
-        <StatusNotice
-          tone="danger"
-          title="Live defense status did not load"
-          description={state.message}
-          action={<Button onClick={() => void reload()}>Retry</Button>}
-        />
-      ) : null}
-      {status && !status.ready ? (
-        <StatusNotice
-          tone="warning"
-          title="Defense is not ready"
-          description={status.error ?? "Frozen operating points are missing."}
-        />
-      ) : null}
-      {error ? (
-        <StatusNotice
-          tone="danger"
-          title="Live analysis failed"
-          description={error}
-          onDismiss={() => setError(null)}
-        />
-      ) : null}
+      <LiveStatus
+        state={state}
+        reload={reload}
+        selectedVersion={selectedVersion}
+        thresholds={thresholds}
+        error={error}
+        onDismiss={() => setError(null)}
+      />
       <section aria-label="Defense controls" className={`flex flex-col gap-4 ${PANEL}`}>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {versionOptions.length > 0 && selectedVersion ? (
@@ -403,6 +376,7 @@ export function WebcamDefensePanel() {
               options={versionOptions}
               value={selectedVersion}
               onChange={(next) => {
+                clearResults();
                 setVersion(next);
                 void resetTracker();
               }}
@@ -412,7 +386,10 @@ export function WebcamDefensePanel() {
             label="Model speed"
             options={modeOptions}
             value={effectiveMode}
-            onChange={setMode}
+            onChange={(next) => {
+              clearResults();
+              setMode(next);
+            }}
           />
           <Choice label="Detection gate" options={GATE_OPTIONS} value={gate} onChange={setGate} />
           <Choice label="Mitigation fill" options={FILL_OPTIONS} value={fill} onChange={setFill} />
@@ -420,10 +397,7 @@ export function WebcamDefensePanel() {
             label="Heatmap style"
             options={HEATMAP_STYLE_OPTIONS}
             value={heatmapStyle}
-            onChange={(next) => {
-              setHeatmapStyle(next);
-              reanalyzeLastFile({ heatmapStyle: next });
-            }}
+            onChange={setHeatmapStyle}
           />
           <Choice
             label="Mask dilation"
@@ -443,14 +417,7 @@ export function WebcamDefensePanel() {
           </div>
           <ToggleField label="YOLO11n overlay" checked={runYolo} onChange={setRunYolo} />
           <ToggleField label="Motion tracking" checked={temporal} onChange={setTemporal} />
-          <ToggleField
-            label="Evidence X-Ray"
-            checked={xray}
-            onChange={(next) => {
-              setXray(next);
-              reanalyzeLastFile({ xray: next });
-            }}
-          />
+          <ToggleField label="Evidence X-Ray" checked={xray} onChange={setXray} />
         </div>
       </section>
       <div className="flex flex-wrap items-center gap-2">
@@ -468,7 +435,7 @@ export function WebcamDefensePanel() {
           onChange={(event) => {
             const file = event.target.files?.[0];
             event.target.value = "";
-            if (file) void analyzeFile(file);
+            if (file) upload(file);
           }}
         />
         <Button
@@ -511,24 +478,14 @@ export function WebcamDefensePanel() {
           </Pill>
         ) : null}
       </div>
-      <LiveReadout frame={frame} fps={fps} temporal={temporal} />
-      <div className="grid gap-4 md:grid-cols-3">
-        <ZoomImage
-          src={frame?.before_jpeg_b64 ?? null}
-          title="Input + YOLO before"
-          aspect="aspect-[4/3]"
-        />
-        <ZoomImage
-          src={frame?.heatmap_jpeg_b64 ?? null}
-          title={`Defense ${frame?.version ?? selectedVersion ?? ""} · ${HEATMAP_STYLE_LABELS[frame?.heatmap_style ?? heatmapStyle]}`}
-          aspect="aspect-[4/3]"
-        />
-        <ZoomImage
-          src={frame?.after_jpeg_b64 ?? null}
-          title={`Mitigated (${FILL_LABELS[fill]}) + YOLO after`}
-          aspect="aspect-[4/3]"
-        />
-      </div>
+      <LiveReadout
+        frame={frame}
+        fps={fps}
+        temporal={temporal}
+        history={history}
+        thresholds={thresholds}
+      />
+      <DefenseViewer frame={frame} />
       <XRayInspector
         xray={frame?.xray ?? null}
         enabled={xray}
