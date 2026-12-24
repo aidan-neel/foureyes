@@ -77,12 +77,14 @@ def eval_index_at_fixed_thr(
             "tpr_at_5": float(rate_at_threshold(pos, thr5) or 0.0) if pos else None,
             "fpr_at_5": float(rate_at_threshold(neg, thr5) or 0.0) if neg else None,
             "tpr_at_1": float(rate_at_threshold(pos, thr1) or 0.0) if pos else None,
+            "fpr_at_1": float(rate_at_threshold(neg, thr1) or 0.0) if neg else None,
             "auroc": float(auc) if auc is not None else None,
         }
     overall_auc = auroc(all_pos + all_neg, [1] * len(all_pos) + [0] * len(all_neg))
     cell_tprs = [c["tpr_at_5"] for c in cells.values() if c["tpr_at_5"] is not None]
-    # Matched-FPR@5% on this suite (diagnostic only alongside fixed-threshold TPR/FPR)
+    # Matched-FPR on this suite (diagnostic only alongside fixed-threshold TPR/FPR)
     suite_thr5 = threshold_at_fpr(all_neg, 0.05) if all_neg else thr5
+    suite_thr1 = threshold_at_fpr(all_neg, 0.01) if all_neg else thr1
     return {
         "n_pos": len(all_pos),
         "n_neg": len(all_neg),
@@ -90,7 +92,9 @@ def eval_index_at_fixed_thr(
         "fixed_tpr_at_5": float(rate_at_threshold(all_pos, thr5) or 0.0),
         "fixed_fpr_at_5": float(rate_at_threshold(all_neg, thr5) or 0.0),
         "fixed_tpr_at_1": float(rate_at_threshold(all_pos, thr1) or 0.0),
+        "fixed_fpr_at_1": float(rate_at_threshold(all_neg, thr1) or 0.0),
         "matched_tpr_at_5": float(rate_at_threshold(all_pos, suite_thr5) or 0.0),
+        "matched_tpr_at_1": float(rate_at_threshold(all_pos, suite_thr1) or 0.0),
         "worst_cell_tpr_at_5": min(cell_tprs) if cell_tprs else 0.0,
         "auroc": float(overall_auc or 0.0),
         "cells": cells,
