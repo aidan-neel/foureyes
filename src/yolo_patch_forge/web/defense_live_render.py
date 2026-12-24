@@ -19,8 +19,12 @@ from torch import Tensor
 from yolo_patch_forge.defense.detectors.segnet_v3 import V3DetectorEngine, V3InferenceConfig
 from yolo_patch_forge.defense.mitigate import FillMethod, dilate, fill
 from yolo_patch_forge.defense.v3_letterbox import MODEL_INPUT, PAD_GRAY, Rect, letterbox_rgb
-from yolo_patch_forge.defense.v6_temporal import TrackedPatchBox
-from yolo_patch_forge.defense.v13_viz import HeatmapStyle, render_heatmap, render_xray_maps
+from yolo_patch_forge.defense.v13_viz import (
+    draw_dashed_contour,
+    draw_rounded_pill,
+    render_heatmap,
+    render_xray_maps,
+)
 from yolo_patch_forge.defense.v13_xray import XRayResult, fallback_xray_result, predict_xray
 from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
 from yolo_patch_forge.web.uploads import (
@@ -31,6 +35,7 @@ from yolo_patch_forge.web.uploads import (
     UploadTooLargeError,
 )
 
+heatmap_overlay = render_heatmap
 JPEG_QUALITY = 82
 YOLO_WEIGHTS = "yolo11n.pt"
 YOLO_CONF = 0.25
@@ -70,7 +75,7 @@ class LiveXRayPayload(BaseModel):
     forensic_jpeg_b64: str | None = None
 
 
-class _YoloRunner:
+class YoloRunner:
     def __init__(self, weights_dir: Path, device: str) -> None:
         self.model = DifferentiableYOLO(YOLO_WEIGHTS, weights_dir, device)
         self.device = device
@@ -84,7 +89,7 @@ class _YoloRunner:
 class LiveModels:
     cascade: Callable[[Tensor], tuple[Tensor, Tensor, Tensor]]
     fast: Callable[[Tensor], tuple[Tensor, Tensor, Tensor]]
-    yolo: _YoloRunner | None = None
+    yolo: YoloRunner | None = None
     haiku: Callable[[Tensor], tuple[Tensor, Tensor, Tensor]] | None = None
 
 
@@ -101,7 +106,7 @@ def load_live_models(
     if fast_config is not None:
         fast = V3DetectorEngine(fast_config, device)
         return LiveModels(
-            cascade=cascade, fast=fast, yolo=_YoloRunner(weights_dir, device), haiku=haiku
+            cascade=cascade, fast=fast, yolo=YoloRunner(weights_dir, device), haiku=haiku
         )
     index = 1 if len(cascade.models) > 1 else 0
     derived = config.model_copy(
@@ -112,9 +117,7 @@ def load_live_models(
         }
     )
     fast = V3DetectorEngine(derived, device, models=[cascade.models[index]])
-    return LiveModels(
-        cascade=cascade, fast=fast, yolo=_YoloRunner(weights_dir, device), haiku=haiku
-    )
+    return LiveModels(cascade=cascade, fast=fast, yolo=YoloRunner(weights_dir, device), haiku=haiku)
 
 
 def decode_image(data: bytes) -> np.ndarray:
@@ -234,7 +237,7 @@ def build_xray_payload(
     )
 
 
-def detect(yolo: _YoloRunner, canvas: np.ndarray, rect: Rect) -> list[LiveDetection]:
+def detect(yolo: YoloRunner, canvas: np.ndarray, rect: Rect) -> list[LiveDetection]:
     left, top, new_w, new_h = rect
     found: list[LiveDetection] = []
     for det in yolo.detect(canvas):
@@ -295,29 +298,6 @@ def jpeg_data_url(rgb: np.ndarray) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buffer.tobytes()).decode("ascii")
 
 
-def heatmap_overlay(
-    display: np.ndarray,
-    probability: np.ndarray,
-    *,
-    style: HeatmapStyle = "ember",
-    pixel_threshold: float = 0.15,
-    dilation_px: int = 12,
-    flagged: bool = False,
-    tracked_boxes: list[TrackedPatchBox] | None = None,
-    phase: float = 0.0,
-) -> np.ndarray:
-    return render_heatmap(
-        display,
-        probability,
-        style=style,
-        pixel_threshold=pixel_threshold,
-        dilation_px=dilation_px,
-        flagged=flagged,
-        tracked_boxes=tracked_boxes,
-        phase=phase,
-    )
-
-
 def mitigate(
     display: np.ndarray,
     base_mask: np.ndarray,
@@ -327,7 +307,7 @@ def mitigate(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Dilate the undilated patch mask exactly once and fill it when the frame is flagged."""
     mask = dilate(base_mask, dilation_px) if flagged else np.zeros(base_mask.shape, bool)
-    filled = fill(display, mask, method) if flagged else display.copy()
+    filled = fill(display, mask, method, margin=dilation_px) if flagged else display.copy()
     return mask, filled
 
 
@@ -337,6 +317,58 @@ def _iou(a: LiveDetection, b: LiveDetection) -> float:
     inter = iw * ih
     union = (a.x2 - a.x1) * (a.y2 - a.y1) + (b.x2 - b.x1) * (b.y2 - b.y1) - inter
     return inter / union if union > 0 else 0.0
+
+
+def diff_detections(
+    before: list[LiveDetection], after: list[LiveDetection], *, iou_thr: float = 0.35
+) -> tuple[list[LiveDetection], list[LiveDetection]]:
+    """Greedily pair same-class boxes by descending overlap, preserving input order."""
+    pairs = [
+        (iou, i, j)
+        for i, a in enumerate(before)
+        for j, b in enumerate(after)
+        if a.class_id == b.class_id and (iou := _iou(a, b)) >= iou_thr
+    ]
+    matched_before, matched_after = set(), set()
+    for _, i, j in sorted(pairs, key=lambda pair: -pair[0]):
+        if i not in matched_before and j not in matched_after:
+            matched_before.add(i)
+            matched_after.add(j)
+    return (
+        [det for j, det in enumerate(after) if j not in matched_after],
+        [det for i, det in enumerate(before) if i not in matched_before],
+    )
+
+
+def draw_after_boxes(
+    rgb: np.ndarray,
+    after: list[LiveDetection],
+    rescued: list[LiveDetection],
+    suppressed: list[LiveDetection],
+) -> np.ndarray:
+    if not (after or suppressed):
+        return rgb
+    recovered = {id(box) for box in rescued}
+    normal = [box for box in after if id(box) not in recovered]
+    out = draw_boxes(rgb, normal, AFTER_BOX)
+    rose, mint = (250, 143, 162), (48, 255, 169)
+    for box in suppressed:
+        x, y, r, b = map(round, (box.x1, box.y1, box.x2, box.y2))
+        corners = np.array([(x, y), (r, y), (r, b), (x, b)])
+        draw_dashed_contour(out, corners, rose)
+    for box in rescued:
+        x, y, r, b = map(round, (box.x1, box.y1, box.x2, box.y2))
+        cv2.rectangle(out, (x - 3, y - 3), (r + 3, b + 3), mint, 1, cv2.LINE_AA)
+        cv2.rectangle(out, (x, y), (r, b), mint, 2, cv2.LINE_AA)
+    for box in suppressed:
+        x, b = round(box.x1), round(box.y2)
+        tag_y = b + 24 if b + 24 < out.shape[0] else b
+        draw_rounded_pill(out, x, tag_y, f"SUPPRESSED {box.class_name}", rose, (255, 208, 216))
+    for box in rescued:
+        x, y = round(box.x1), round(box.y1)
+        label = f"RECOVERED {box.class_name} {box.confidence:.2f}"
+        draw_rounded_pill(out, x, y, label, mint, (196, 255, 226))
+    return out
 
 
 @dataclass

@@ -17,11 +17,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from yolo_patch_forge.config import ForgeSettings
 from yolo_patch_forge.defense.mitigate import FillMethod
+from yolo_patch_forge.defense.v13_viz import HeatmapStyle
 from yolo_patch_forge.photoreal.config import DEFAULT_EVAL_MODELS, HELD_OUT_MODEL
 from yolo_patch_forge.web import catalog, uploads
 from yolo_patch_forge.web.defense import DefenseResponse, list_defense_runs
 from yolo_patch_forge.web.defense_live import (
-    HeatmapStyle,
     LiveDefenseEngine,
     LiveDefenseStatus,
     LiveFrameOptions,

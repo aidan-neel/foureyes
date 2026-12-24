@@ -2,6 +2,8 @@ import io
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -13,7 +15,7 @@ from yolo_patch_forge.config import ForgeSettings
 from yolo_patch_forge.models.yolo_adapter import Detection
 from yolo_patch_forge.web.app import WebSettings, create_app
 from yolo_patch_forge.web.defense_live import LiveDefenseEngine
-from yolo_patch_forge.web.defense_live_render import LiveModels
+from yolo_patch_forge.web.defense_live_render import LiveDetection, LiveModels, diff_detections
 from yolo_patch_forge.web.defense_live_rtsp import (
     RtspStreamManager,
     redact_rtsp_url,
@@ -30,12 +32,13 @@ def _jpeg() -> bytes:
 
 
 class FakeSegmenter:
-    def __init__(self, score: float) -> None:
+    def __init__(self, score: float, zone: tuple | None = None) -> None:
         self.score = score
-        self.calls = 0
+        self.config = SimpleNamespace(cascade_gray_zone=zone)
+        self.cascade_secondary_calls = 0
 
     def __call__(self, images: torch.Tensor):
-        self.calls += 1
+        self.cascade_secondary_calls += 1
         batch, _, height, width = images.shape
         probs = torch.full((batch, 1, height, width), 0.05)
         probs[:, :, 200:320, 200:360] = 0.9
@@ -49,6 +52,11 @@ class FakeYolo:
         return [Detection(**box)]
 
 
+def _fake_models() -> LiveModels:
+    cascade = FakeSegmenter(0.0, (None, 4.0))
+    return LiveModels(cascade=cascade, fast=FakeSegmenter(0.0), yolo=FakeYolo())
+
+
 class IdleBackend:
     loaded = False
 
@@ -56,41 +64,8 @@ class IdleBackend:
         return False
 
 
-def _write_frozen(runs: Path, weights: Path) -> None:
-    defense = runs / "defense_v3"
-    defense.mkdir(parents=True, exist_ok=True)
-    weights.mkdir(parents=True, exist_ok=True)
-    for name in ("ckpt_a.pt", "ckpt_b.pt"):
-        (defense / name).write_bytes(b"fake")
-    (weights / "yolo11n.pt").write_bytes(b"fake")
-    ckpts = ["runs/defense_v3/ckpt_a.pt", "runs/defense_v3/ckpt_b.pt"]
-    frozen = {
-        "frozen_utc": "2026-12-16T10:53:13+00:00",
-        "git_head": "f489f95",
-        "inference": {
-            "checkpoints": ckpts,
-            "weights": [0.5, 0.5],
-            "scales": [1.0],
-            "score_rule": {"kind": "pool12"},
-            "fusion_mode": "prob",
-            "cascade_gray_zone": [-6.0, 4.0],
-        },
-        "val": {"thr_at_1": 0.4, "thr_at_5": -2.0},
-    }
-    (defense / "frozen_operating_points.json").write_text(json.dumps(frozen))
-
-
-@pytest.fixture
-def setup(tmp_path: Path):
+def _settings(tmp_path: Path):
     runs, weights = tmp_path / "runs", tmp_path / "weights"
-    _write_frozen(runs, weights)
-    loads: list[str] = []
-
-    def loader(config, _weights_dir, device):
-        loads.append(device)
-        return LiveModels(cascade=FakeSegmenter(0.0), fast=FakeSegmenter(0.0), yolo=FakeYolo())
-
-    engine = LiveDefenseEngine(runs, weights, device="cpu", loader=loader)
     forge = ForgeSettings(
         runs_dir=runs, weights_dir=weights, coco_dir=tmp_path / "coco", device="cpu"
     )
@@ -99,6 +74,21 @@ def setup(tmp_path: Path):
         tester_cache_dir=tmp_path / "cache",
         patch_dataset_dir=tmp_path / "v1",
     )
+    return web, forge
+
+
+@pytest.fixture
+def setup(tmp_path: Path):
+    runs, weights = tmp_path / "runs", tmp_path / "weights"
+    _write_version_frozen(runs, weights, "v3")
+    loads: list[str] = []
+
+    def loader(config, _weights_dir, device):
+        loads.append(device)
+        return _fake_models()
+
+    engine = LiveDefenseEngine(runs, weights, device="cpu", loader=loader)
+    web, forge = _settings(tmp_path)
     with TestClient(create_app(web, forge, IdleBackend(), engine)) as client:
         yield client, loads
 
@@ -124,14 +114,7 @@ def test_live_status_ready_reports_frozen_thresholds_and_defaults(setup):
 
 def test_live_status_missing_frozen_is_not_ready_and_frame_is_503(tmp_path: Path):
     engine = LiveDefenseEngine(tmp_path / "runs", tmp_path / "weights", device="cpu")
-    forge = ForgeSettings(
-        runs_dir=tmp_path / "runs", weights_dir=tmp_path / "weights", device="cpu"
-    )
-    web = WebSettings(
-        web_dist_dir=tmp_path / "dist",
-        tester_cache_dir=tmp_path / "cache",
-        patch_dataset_dir=tmp_path / "v1",
-    )
+    web, forge = _settings(tmp_path)
     with TestClient(create_app(web, forge, IdleBackend(), engine)) as client:
         status = client.get("/api/defense/live/status").json()
         response = _frame(client)
@@ -168,6 +151,9 @@ def test_live_strict_gate_clears_mid_score_and_fast_mode_skips_yolo(setup):
 
     assert strict["flagged"] is False and strict["threshold"] == pytest.approx(0.4)
     assert strict["pixel_threshold"] == 0.15 and strict["mask_pixels"] == 0
+    for body in (strict, fast):
+        assert body["rescued_detections"] == body["suppressed_detections"] == []
+    assert strict["cascade_used_secondary"] is True and fast["cascade_used_secondary"] is None
     assert fast["mode"] == "fast" and fast["flagged"] is True
     assert fast["dilation_px"] == 0 and fast["pixel_threshold"] == pytest.approx(0.2)
     assert fast["before_detections"] == [] and fast["after_detections"] == []
@@ -215,7 +201,7 @@ def test_live_downloads_serve_allowlisted_checkpoints_and_reject_unknown(setup):
 
     cfg_resp = client.get(downloads["config"]["url"])
     assert cfg_resp.status_code == 200
-    assert json.loads(cfg_resp.content)["git_head"] == "f489f95"
+    assert json.loads(cfg_resp.content)["git_head"] == "head-v3"
 
     assert client.get("/api/defense/live/downloads/not_a_real_id").status_code == 404
     assert client.get("/api/defense/live/downloads/..").status_code == 404
@@ -291,18 +277,11 @@ def multi_setup(tmp_path: Path):
     def loader(config, _weights_dir, device):
         loads.append(Path(config.checkpoints[0]).name)
         observed_models.append(holder["engine"]._models)
-        return LiveModels(cascade=FakeSegmenter(0.0), fast=FakeSegmenter(0.0), yolo=FakeYolo())
+        return _fake_models()
 
     engine = LiveDefenseEngine(runs, weights, device="cpu", loader=loader)
     holder["engine"] = engine
-    forge = ForgeSettings(
-        runs_dir=runs, weights_dir=weights, coco_dir=tmp_path / "coco", device="cpu"
-    )
-    web = WebSettings(
-        web_dist_dir=tmp_path / "dist",
-        tester_cache_dir=tmp_path / "cache",
-        patch_dataset_dir=tmp_path / "v1",
-    )
+    web, forge = _settings(tmp_path)
     with TestClient(create_app(web, forge, IdleBackend(), engine)) as client:
         yield client, engine, loads, observed_models
 
@@ -400,7 +379,7 @@ class FakeRtspCapture:
 @pytest.fixture
 def rtsp_setup(tmp_path: Path):
     runs, weights = tmp_path / "runs", tmp_path / "weights"
-    _write_frozen(runs, weights)
+    _write_version_frozen(runs, weights, "v3")
     captures: list[FakeRtspCapture] = []
 
     def factory(url: str) -> FakeRtspCapture:
@@ -412,18 +391,9 @@ def rtsp_setup(tmp_path: Path):
         runs,
         weights,
         device="cpu",
-        loader=lambda config, _weights_dir, device: LiveModels(
-            cascade=FakeSegmenter(0.0), fast=FakeSegmenter(0.0), yolo=FakeYolo()
-        ),
+        loader=lambda config, _weights_dir, device: _fake_models(),
     )
-    forge = ForgeSettings(
-        runs_dir=runs, weights_dir=weights, coco_dir=tmp_path / "coco", device="cpu"
-    )
-    web = WebSettings(
-        web_dist_dir=tmp_path / "dist",
-        tester_cache_dir=tmp_path / "cache",
-        patch_dataset_dir=tmp_path / "v1",
-    )
+    web, forge = _settings(tmp_path)
     manager = RtspStreamManager(capture_factory=factory, idle_timeout_s=60.0)
     with TestClient(create_app(web, forge, IdleBackend(), engine, manager)) as client:
         yield client, captures, manager
@@ -453,10 +423,11 @@ def test_rtsp_start_frame_stop_flow_and_redaction(rtsp_setup):
     assert "secret" not in json.dumps(body)
     assert captures[0].url == url and body["frame_count"] >= 1
 
-    frame = client.post("/api/defense/live/rtsp/frame?version=v3&gate=recall")
+    frame = client.post("/api/defense/live/rtsp/frame?version=v3&fill=bleed&heatmap_style=phosphor")
     assert frame.status_code == 200
     payload = frame.json()
     assert payload["version"] == "v3" and payload["flagged"] is True
+    assert payload["heatmap_style"] == "phosphor" and payload["fill"] == "bleed"
     assert payload["before_jpeg_b64"].startswith("data:image/jpeg;base64,")
     assert payload["before_detections"][0]["class_name"] == "cat"
 
@@ -491,3 +462,35 @@ def test_rtsp_idle_reaper_stops_stream():
     assert captures[0].released is True
     with pytest.raises(UnavailableError):
         manager.latest_frame()
+
+
+def test_live_diff_prioritizes_iou_over_order_and_matches_once():
+    a = LiveDetection(**FakeYolo().detect(None)[0].model_dump())
+    b = a.model_copy(update={"x1": 150, "x2": 270})
+    c = a.model_copy(update={"class_id": 1})
+    assert diff_detections([b, a], [a, c]) == ([c], [b])
+    assert diff_detections([a], [b, a], iou_thr=1) == ([b], [])
+    assert diff_detections([a], [b, a]) == ([b], [])
+    assert diff_detections([a], [c]) == ([c], [a])
+
+
+def test_live_bleed_phosphor_and_changes(setup, monkeypatch):
+    client, _ = setup
+    a = FakeYolo().detect(None)[0]
+    b = a.model_copy(update={"class_id": 1, "class_name": "dog"})
+    monkeypatch.setattr(FakeYolo, "detect", Mock(side_effect=[[a], [b]]))
+    body = _frame(client, "?fill=bleed&heatmap_style=phosphor&temporal=true").json()
+    assert body["rescued_detections"] == body["after_detections"]
+    assert body["suppressed_detections"] == body["before_detections"]
+    assert body["rescued_detections"][0]["class_name"] == "dog"
+
+
+def test_live_callouts_ignore_boxes_the_smoother_hides(setup, monkeypatch):
+    client, _ = setup
+    a = FakeYolo().detect(None)[0]
+    blip = a.model_copy(update={"class_id": 1, "class_name": "dog", "confidence": 0.26})
+    weak = a.model_copy(update={"confidence": 0.35})
+    for session, frames in (("blip", [[a, blip], [a]]), ("weak", [[a], [weak]])):
+        monkeypatch.setattr(FakeYolo, "detect", Mock(side_effect=frames))
+        body = _frame(client, f"?temporal=true&session_id={session}").json()
+        assert body["rescued_detections"] == body["suppressed_detections"] == []

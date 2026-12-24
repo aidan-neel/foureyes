@@ -1,4 +1,4 @@
-"""Standalone local inference engine, pure-NumPy mitigation, and benchmarking for Foureyes."""
+"""Standalone local inference engine, shared mitigation, and benchmarking for Foureyes."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ from yolo_patch_forge.defense.local_catalog import (  # noqa: F401
     resolve_model_spec,
 )
 from yolo_patch_forge.defense.local_coreml import bench_coreml_haiku  # noqa: F401
+from yolo_patch_forge.defense.mitigate import FillMethod, dilate, fill
 from yolo_patch_forge.defense.v3_letterbox import MODEL_INPUT, PAD_GRAY, Rect, letterbox_rgb
 from yolo_patch_forge.defense.v6_temporal import TemporalPatchTracker, TrackedPatchBox
 from yolo_patch_forge.defense.v10_stabilizer import V10Stabilizer
@@ -52,7 +53,8 @@ from yolo_patch_forge.defense.v13_xray import (
     predict_xray,
 )
 
-LocalFill = Literal["gray", "svd80"]
+LocalFill = FillMethod
+dilate_mask = dilate
 LocalGate = Literal["recall", "strict"]
 
 
@@ -88,6 +90,8 @@ class FramePrediction:
     stabilizer_ms: float = 0.0
     xray_summary: XRaySummary | None = None
     xray_visuals: XRayVisuals | None = None
+    rescued_count: int | None = None
+    suppressed_count: int | None = None
 
 
 class _HaikuFastGraph:
@@ -359,32 +363,10 @@ class LocalPatchDetector:
         }
 
 
-def dilate_mask(mask: np.ndarray, radius: int) -> np.ndarray:
-    if radius <= 0 or not mask.any():
-        return mask.copy()
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
-    return cv2.dilate(mask.astype(np.uint8), kernel).astype(bool)
-
-
-def apply_fill(rgb: np.ndarray, mask: np.ndarray, method: LocalFill) -> np.ndarray:
-    if not mask.any():
-        return rgb.copy()
-    filled = rgb.copy()
-    if method == "gray":
-        filled[mask] = PAD_GRAY
-        return filled
-    rows, cols = np.nonzero(mask)
-    y1, y2 = int(rows.min()), int(rows.max()) + 1
-    x1, x2 = int(cols.min()), int(cols.max()) + 1
-    crop = rgb[y1:y2, x1:x2].astype(np.float32)
-    rank = max(1, int(round(min(crop.shape[0], crop.shape[1]) * 0.20)))
-    recon = np.empty_like(crop)
-    for ch in range(3):
-        u, s, vt = np.linalg.svd(crop[:, :, ch], full_matrices=False)
-        recon[:, :, ch] = (u[:, :rank] * s[:rank]) @ vt[:rank, :]
-    sub = mask[y1:y2, x1:x2]
-    filled[y1:y2, x1:x2][sub] = np.clip(np.rint(recon), 0, 255).astype(np.uint8)[sub]
-    return filled
+def apply_fill(
+    rgb: np.ndarray, mask: np.ndarray, method: LocalFill, *, margin: int = 4
+) -> np.ndarray:
+    return fill(rgb, mask, method, margin=margin)
 
 
 def run_frame_pipeline(
@@ -453,7 +435,9 @@ def run_frame_pipeline(
 
     eff_dil = dilation_px + extra_px
     mask = dilate_mask(base_mask, eff_dil) if flagged else np.zeros_like(base_mask)
-    mitigated = apply_fill(display, mask, fill_method) if flagged else display.copy()
+    mitigated = (
+        apply_fill(display, mask, fill_method, margin=eff_dil) if flagged else display.copy()
+    )
     vis_prob, heat_phase = (
         heat_decay.update(heat_prob) if heat_decay is not None else (heat_prob, 0.0)
     )
@@ -467,7 +451,7 @@ def run_frame_pipeline(
         tracked_boxes=tracked_boxes,
         phase=heat_phase,
     )
-    xr_vis: XRayVisuals | None = None
+    xr_vis = None
     if xr is not None:
         sl = (slice(top, top + new_h), slice(left, left + new_w))
         xr_vis = render_xray_maps(
