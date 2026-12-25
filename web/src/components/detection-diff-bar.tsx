@@ -9,8 +9,12 @@ function overlap(a: LiveDetection, b: LiveDetection) {
 }
 
 function changes(frame: LiveFrameResponse) {
-  const { rescued_detections: recovered, suppressed_detections: suppressed } = frame;
-  if (recovered.length || suppressed.length) return { recovered, suppressed };
+  if (frame.rescued_detections !== undefined || frame.suppressed_detections !== undefined) {
+    return {
+      recovered: frame.rescued_detections ?? [],
+      suppressed: frame.suppressed_detections ?? [],
+    };
+  }
 
   // Pair the strongest overlaps first, consuming each box only once in crowded frames.
   const before = new Set(frame.before_detections);
