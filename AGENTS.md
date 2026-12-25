@@ -24,6 +24,7 @@ When the user enables delegation for ML / defense hill-climbing or multi-slice w
 3. **Per-frame anti-regression gate (`v3 → v4 → v5 → ...`)**: Before shipping any new defense version, run the fair `@640` letterboxed side-by-side check across all **22 verified genuine front-facing patch frames** in `recorded` (plus the 24 non-visible/back-of-board frames and 14 clean frames) and report **every single regression** where an earlier version hit and the new version missed. See `.context/ANTI_REGRESSION_AND_EVAL.md`.
 4. **Recall-first & human-readable metrics**: User prefers false positives over false negatives and slightly larger masks over too small (`gray` and `svd80` fills are preferred). Always report plain-English metrics (`Recall`, `F1`, `AUROC`, `mIoU`, `FPR`, `FPS`) and verify detections visually via rendered PNG contact sheets.
 5. **Repo hygiene**: All Python files `<= 500` lines (`bash scripts/check-file-length.sh`), `ruff check` & `ruff format --check`, `pytest` CPU tests, and for web changes `tsc --noEmit`, `biome check`, `vite build`.
+6. **Keep `README.md` empty**: `README.md` must remain completely empty (0 bytes). Never write content into `README.md` or regenerate a README.
 
 ## Context Folder Index
 - [STACK_AND_WORKFLOW.md](.context/STACK_AND_WORKFLOW.md) — Exact delegate provider/model/option configs, research log rules, Forge deploy & GitHub Release commands.
