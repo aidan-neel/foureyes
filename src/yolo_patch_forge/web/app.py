@@ -57,6 +57,7 @@ from yolo_patch_forge.web.schemas import (
     TesterRenderResponse,
     UploadResponse,
 )
+from yolo_patch_forge.web.studio3d import Studio3DEngine, build_studio3d_router
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ERROR_STATUS: dict[type[Exception], int] = {
@@ -140,6 +141,8 @@ def _add_api_routes(
     live: LiveDefenseEngine,
     live_queue: GpuQueue,
     rtsp: RtspStreamManager,
+    studio: Studio3DEngine,
+    studio_queue: GpuQueue,
 ) -> None:
     runs_dir = forge.runs_dir
 
@@ -152,8 +155,8 @@ def _add_api_routes(
             gpu_name=gpu.name,
             vram_used_mb=gpu.used_mb,
             vram_total_mb=gpu.total_mb,
-            models_loaded=engine.loaded,
-            busy=queue.busy,
+            models_loaded=engine.loaded or studio.loaded or live.loaded,
+            busy=queue.busy or studio_queue.busy or live_queue.busy,
         )
 
     @app.get("/api/photoreal/catalog")
@@ -359,14 +362,17 @@ def create_app(
     )
     live = live_engine or LiveDefenseEngine(forge.runs_dir, forge.weights_dir, forge.device)
     rtsp = rtsp_manager or RtspStreamManager()
+    studio = Studio3DEngine(forge.weights_dir, forge.device)
     queue = GpuQueue(engine, web.idle_unload_seconds, web.render_timeout_seconds)
     live_queue = GpuQueue(live, web.idle_unload_seconds, web.render_timeout_seconds)
+    studio_queue = GpuQueue(studio, web.idle_unload_seconds, web.render_timeout_seconds)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         unloaders = [
             asyncio.create_task(queue.unload_when_idle_forever()),
             asyncio.create_task(live_queue.unload_when_idle_forever()),
+            asyncio.create_task(studio_queue.unload_when_idle_forever()),
         ]
         try:
             yield
@@ -383,10 +389,17 @@ def create_app(
     app.state.live_queue = live_queue
     app.state.live_engine = live
     app.state.rtsp_manager = rtsp
+    app.state.studio_engine = studio
+    app.state.studio_queue = studio_queue
     for error_type in _ERROR_STATUS:
         app.add_exception_handler(error_type, _handle_known_error)
 
-    _add_api_routes(app, forge, photoreal, gallery, engine, queue, live, live_queue, rtsp)
+    _add_api_routes(
+        app, forge, photoreal, gallery, engine, queue, live, live_queue, rtsp, studio, studio_queue
+    )
+    app.include_router(
+        build_studio3d_router(forge, gallery, studio, studio_queue, live, live_queue)
+    )
     _add_spa_routes(app, web.web_dist_dir)
 
     return app

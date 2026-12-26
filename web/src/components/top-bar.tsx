@@ -3,12 +3,13 @@ import { Pill, SegmentedControl, useTheme } from "@neel-ui/react";
 import type { Health } from "../api/schema";
 import { formatGb } from "../lib/format";
 
-export type View = "photoreal" | "defense" | "webcam";
+export type View = "photoreal" | "studio3d" | "defense" | "webcam";
 
 type ThemeChoice = "obsidian" | "daylight";
 
 const VIEW_OPTIONS = [
   { value: "photoreal", label: "Photoreal" },
+  { value: "studio3d", label: "3D Studio" },
   { value: "defense", label: "Defense" },
   { value: "webcam", label: "Live Webcam" },
 ] as const;

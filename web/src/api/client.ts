@@ -21,6 +21,13 @@ import {
   rtspStatusSchema,
   rtspStopSchema,
 } from "./schema";
+import {
+  type StudioPathTraceRequest,
+  studioCatalogSchema,
+  studioDetectFrameResponseSchema,
+  studioPathTraceRequestSchema,
+  studioPathTraceResponseSchema,
+} from "./studio3d-schema";
 
 async function errorDetail(response: Response): Promise<string> {
   const fallback = `${response.status} ${response.statusText}`.trim();
@@ -132,3 +139,28 @@ export const resetLiveTracker = (sessionId: string) =>
     liveResetResponseSchema,
     { method: "POST" },
   );
+
+export const getStudio3DCatalog = () => request("/api/studio3d/catalog", studioCatalogSchema);
+
+export const pathtraceStudio3D = (body: StudioPathTraceRequest) =>
+  request("/api/studio3d/pathtrace", studioPathTraceResponseSchema, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(studioPathTraceRequestSchema.parse(body)),
+  });
+
+export const detectStudio3DFrame = (
+  image: Blob,
+  models: readonly string[],
+  runFoureyes: boolean,
+) => {
+  const query = new URLSearchParams({
+    models: models.join(","),
+    run_foureyes: String(runFoureyes),
+  });
+  return request(`/api/studio3d/detect-frame?${query}`, studioDetectFrameResponseSchema, {
+    method: "POST",
+    headers: { "Content-Type": image.type || "image/jpeg" },
+    body: image,
+  });
+};
