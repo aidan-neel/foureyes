@@ -398,3 +398,64 @@ def test_detect_frame_errors(api):
     assert client.post(url, content=b"x").status_code == 415
     assert client.post(url, content=b"x", headers={"content-type": "image/png"}).status_code == 400
     studio.detect.assert_not_called()
+
+
+def test_dark_lighting_presets_render_darker_than_noon():
+    assert {"night_alley", "dark_room", "flashlight_dark"}.issubset(LIGHTING)
+    engine = tracer.Studio3DPathTracer(device="cpu")
+    patch_t = torch.full((1, 3, 64, 64), 0.5, dtype=torch.float32)
+
+    def _mean_luma(lighting_id: str) -> float:
+        preset = LIGHTING[lighting_id]
+        req = studio3d.StudioPathTraceRequest.model_validate(
+            {
+                **REQUEST,
+                "lighting_id": lighting_id,
+                "sun_azimuth_deg": preset.sun_azimuth_deg,
+                "sun_elevation_deg": preset.sun_elevation_deg,
+                "sun_intensity": preset.sun_intensity,
+                "kelvin": preset.kelvin,
+                "exposure": preset.exposure,
+                "width": 320,
+                "height": 240,
+                "spp": 8,
+                "include_gray_control": False,
+                "run_foureyes": False,
+                "eval_models": [],
+            }
+        )
+        rgb_u8, _, _ = engine.render(req, patch_t)
+        return float(rgb_u8.astype(np.float32).mean() / 255.0)
+
+    noon_luma = _mean_luma("high_noon")
+    for dark_id in ("night_alley", "dark_room", "flashlight_dark"):
+        dark_luma = _mean_luma(dark_id)
+        assert dark_luma < noon_luma * 0.72, (dark_id, dark_luma, noon_luma)
+
+
+def test_dark_schema_bounds_and_eot_differentiability():
+    from yolo_patch_forge.photoreal.fpi_v6_presets import PRESETS, apply_dark_space_eot
+
+    req = studio3d.StudioPathTraceRequest(
+        **{
+            **REQUEST,
+            "lighting_id": "flashlight_dark",
+            "exposure": 0.15,
+            "sun_intensity": 0.02,
+        }
+    )
+    assert req.lighting_id == "flashlight_dark"
+    assert req.exposure == pytest.approx(0.15)
+    assert "night_vision" in PRESETS and PRESETS["night_vision"].dark_prob > 0.5
+
+    frames = torch.full((2, 3, 64, 64), 0.7, dtype=torch.float32, requires_grad=True)
+    dark_det = apply_dark_space_eot(frames, deterministic=True)
+    dark_rnd = apply_dark_space_eot(frames, deterministic=False)
+    for out in (dark_det, dark_rnd):
+        assert out.shape == frames.shape
+        d = out.detach()
+        assert float(d.min()) >= 0.0 and float(d.max()) <= 1.0
+        assert float(d.mean()) < float(frames.detach().mean()) * 0.6
+    dark_rnd.mean().backward()
+    assert frames.grad is not None and torch.isfinite(frames.grad).all()
+    assert float(frames.grad.abs().sum()) > 0.0

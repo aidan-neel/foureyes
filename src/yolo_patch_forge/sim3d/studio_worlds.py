@@ -23,7 +23,16 @@ from yolo_patch_forge.sim3d.meshes import (
 
 WorldId = Dust2WorldSceneType | Literal["urban_plaza", "gallery_hallway", "tactical_warehouse"]
 MountId = Literal["easel_board", "wall_poster", "transit_lightbox", "hanging_banner"]
-LightingId = Literal["golden_hour", "high_noon", "overcast", "dusk_streetlamp", "gallery_spot"]
+LightingId = Literal[
+    "golden_hour",
+    "high_noon",
+    "overcast",
+    "dusk_streetlamp",
+    "gallery_spot",
+    "night_alley",
+    "dark_room",
+    "flashlight_dark",
+]
 Vec3 = tuple[float, float, float]
 
 
@@ -83,6 +92,9 @@ LIGHTING = {
         Lighting("overcast", "Overcast", 48, 20, 0.35, 2.4, 7300, 1),
         Lighting("dusk_streetlamp", "Dusk streetlamp", 12, -40, 1.8, 0.22, 2900, 0.8),
         Lighting("gallery_spot", "Gallery spot", 48, 18, 2.8, 0.6, 4200, 1),
+        Lighting("night_alley", "Night alley", 26, -32, 0.24, 0.055, 7600, 0.45),
+        Lighting("dark_room", "Dark room", 40, 22, 0.14, 0.028, 4200, 0.32),
+        Lighting("flashlight_dark", "Flashlight", 8, 12, 1.35, 0.015, 5800, 0.48),
     )
 }
 WORLDS: dict[WorldId, World] = {

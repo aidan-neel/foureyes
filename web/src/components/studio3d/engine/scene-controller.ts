@@ -51,15 +51,18 @@ function atmosphere(renderer: T.WebGLRenderer, scene: T.Scene, catalog: StudioCa
   const sky = new Sky();
   sky.scale.setScalar(400);
   const sun = new T.DirectionalLight();
+  const spot = new T.SpotLight(0xffffff, 0, 14, 0.42, 0.55, 1.5);
   const fill = new T.HemisphereLight(0xe3edff, 0xcbbda8);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  for (const l of [sun, spot]) {
+    l.castShadow = true;
+    l.shadow.mapSize.set(2048, 2048);
+    l.shadow.bias = -0.00012;
+    l.shadow.normalBias = 0.005;
+  }
   Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 0.25, far: 42 });
   sun.shadow.camera.updateProjectionMatrix();
-  sun.shadow.bias = -0.00012;
-  sun.shadow.normalBias = 0.005;
   sun.shadow.radius = 1.6;
-  scene.add(sky, sun, sun.target, fill);
+  scene.add(sky, sun, sun.target, spot, spot.target, fill);
   if (catalog?.assets.hdri_available !== false) {
     new EXRLoader().setDataType(T.FloatType).load(
       catalog?.assets.hdri_exr_url || "/api/studio3d/assets/goegap.exr",
@@ -90,29 +93,34 @@ function atmosphere(renderer: T.WebGLRenderer, scene: T.Scene, catalog: StudioCa
     sky,
     update(state: StudioSceneState, center: T.Vector3) {
       const overcast = state.lightingId === "overcast",
-        dusk = state.lightingId === "dusk_streetlamp";
+        dusk = state.lightingId === "dusk_streetlamp",
+        torch = state.lightingId === "flashlight_dark",
+        dark = torch || state.lightingId === "night_alley" || state.lightingId === "dark_room";
       const ambient =
         catalog?.lighting.find((p) => p.id === state.lightingId)?.ambient_intensity ??
-        {
-          golden_hour: 0.9,
-          high_noon: 1.7,
-          dusk_streetlamp: 0.22,
-          overcast: 2.4,
-          gallery_spot: 0.6,
-        }[state.lightingId];
+        (dark ? 0.04 : 0.9);
       const dir = new T.Vector3().setFromSphericalCoords(
         1,
         degToRad(90 - state.sunElevationDeg),
         degToRad(state.sunAzimuthDeg),
       );
+      const color = sunlight(state.kelvin);
       sun.position.copy(center).addScaledVector(dir, 18);
       sun.target.position.copy(center);
-      sun.color.copy(sunlight(state.kelvin));
-      sun.intensity = state.sunIntensity;
-      fill.intensity = ambient * 0.59;
-      scene.environmentIntensity = ambient * 0.85;
+      sun.color.copy(color);
+      sun.intensity = torch ? 0 : state.sunIntensity;
+      spot.position.copy(center).addScaledVector(dir, 2.8);
+      spot.target.position.copy(center);
+      spot.color.copy(color);
+      spot.intensity = torch ? state.sunIntensity * 14 : 0;
+      fill.intensity = ambient * (dark ? 0.35 : 0.59);
+      scene.environmentIntensity = ambient * (dark ? 0.45 : 0.85);
+      sky.visible = !dark;
+      scene.background = dark
+        ? new T.Color(state.lightingId === "night_alley" ? 0x060a14 : 0x040507)
+        : null;
       const u = sky.material.uniforms;
-      const values = {
+      for (const [key, value] of Object.entries({
         sunPosition: dir,
         mieColor: sun.color,
         rayleigh: dusk ? 2.7 : overcast ? 0.42 : 1.36,
@@ -120,10 +128,8 @@ function atmosphere(renderer: T.WebGLRenderer, scene: T.Scene, catalog: StudioCa
         cloudCoverage: overcast ? 0.94 : 0.32,
         cloudDensity: overcast ? 0.9 : 0.43,
         showSunDisc: overcast ? 0 : 1,
-      };
-      for (const [key, value] of Object.entries(values)) {
-        const uniform = u[key];
-        if (uniform) uniform.value = value;
+      })) {
+        if (u[key]) u[key].value = value;
       }
     },
     dispose() {
@@ -132,6 +138,7 @@ function atmosphere(renderer: T.WebGLRenderer, scene: T.Scene, catalog: StudioCa
       environment.dispose();
       pmrem.dispose();
       sun.dispose();
+      spot.dispose();
       fill.dispose();
       sky.dispose();
     },
@@ -413,9 +420,9 @@ export function createStudioEngine(
     if (composer) composer.render();
     else renderer.render(scene, camera);
   };
-  let last = performance.now(),
-    start = last,
-    frames = 0;
+  let last = performance.now();
+  let start = last;
+  let frames = 0;
   const delta = new T.Vector3();
   const frame = (now: number) => {
     if (disposed) return;
@@ -424,8 +431,7 @@ export function createStudioEngine(
     if (!state) return;
     nav.update(dt, state.turntable);
     render();
-    frames++;
-    if (now - start < 1000 / 6) return;
+    if (++frames && now - start < 1000 / 6) return;
     delta.subVectors(camera.position, center);
     callbacks.onTelemetry({
       distanceM: delta.length(),

@@ -41,6 +41,11 @@ if TYPE_CHECKING:
 
 DUST2_FILE = "dust2_a.webp.glb"
 HDRI_FILE = "goegap_2k.exr"
+DARK_TARGET_LUMA: dict[str, float] = {
+    "night_alley": 0.065,
+    "dark_room": 0.042,
+    "flashlight_dark": 0.055,
+}
 
 
 def studio_aces_srgb(radiance: torch.Tensor, *, exposure_gain: float) -> torch.Tensor:
@@ -56,31 +61,40 @@ def _rgb(values) -> dict:
 
 def _illumination(req: StudioPathTraceRequest, hdri: Path) -> dict:
     ambient = LIGHTING[req.lighting_id].ambient_intensity
+    dark = req.lighting_id in DARK_TARGET_LUMA
     direction = spherical_direction(req.sun_azimuth_deg, req.sun_elevation_deg)
     tint = np.array(kelvin_to_rgb_gains(req.kelvin)) ** 0.55
     power = tint * req.sun_intensity
-    lights = {
-        "sky": (
-            {
+    if req.lighting_id in ("dark_room", "flashlight_dark") or not hdri.is_file():
+        sky_rgb = np.array([0.32, 0.40, 0.62]) if dark else np.array([0.46, 0.56, 0.7])
+        lights: dict[str, Any] = {"sky": {"type": "constant", "radiance": _rgb(ambient * sky_rgb)}}
+    else:
+        lights = {
+            "sky": {
                 "type": "envmap",
                 "filename": str(hdri),
                 "scale": ambient,
                 "to_world": mi.ScalarTransform4f().rotate([0, 1, 0], 90.0),
             }
-            if hdri.is_file()
-            else {"type": "constant", "radiance": _rgb(ambient * np.array([0.46, 0.56, 0.7]))}
-        )
-    }
-    if req.lighting_id in ("gallery_spot", "dusk_streetlamp"):
+        }
+    if req.lighting_id in ("gallery_spot", "dusk_streetlamp", "flashlight_dark"):
         aim = np.array(WORLDS[req.world_id].poster_position)
-        distance = 2.2 if req.lighting_id == "gallery_spot" else 3.5
+        distance = (
+            2.8
+            if req.lighting_id == "flashlight_dark"
+            else (2.2 if req.lighting_id == "gallery_spot" else 3.5)
+        )
         origin = aim + direction * distance
         lights["key"] = {
             "type": "spot",
             "to_world": mi.ScalarTransform4f().look_at(origin=origin, target=aim, up=[0, 1, 0]),
             "intensity": _rgb(power * distance**2),
-            "cutoff_angle": 32 if req.lighting_id == "gallery_spot" else 55,
-            "beam_width": 14 if req.lighting_id == "gallery_spot" else 36,
+            "cutoff_angle": 24
+            if req.lighting_id == "flashlight_dark"
+            else (32 if req.lighting_id == "gallery_spot" else 55),
+            "beam_width": 10
+            if req.lighting_id == "flashlight_dark"
+            else (14 if req.lighting_id == "gallery_spot" else 36),
         }
     else:
         lights["key"] = {
@@ -89,7 +103,17 @@ def _illumination(req: StudioPathTraceRequest, hdri: Path) -> dict:
             "irradiance": _rgb(power),
         }
     if req.world_id == "urban_plaza":
-        warm = [5.2, 3.6, 1.75] if req.lighting_id == "dusk_streetlamp" else [1.3, 0.95, 0.45]
+        warm = (
+            [5.2, 3.6, 1.75]
+            if req.lighting_id == "dusk_streetlamp"
+            else (
+                [3.8, 2.5, 1.1]
+                if req.lighting_id == "night_alley"
+                else [0.4, 0.3, 0.15]
+                if dark
+                else [1.3, 0.95, 0.45]
+            )
+        )
         lights["streetlamp"] = {
             "type": "sphere",
             "center": [1.27, 2.864, -0.35],
@@ -99,12 +123,15 @@ def _illumination(req: StudioPathTraceRequest, hdri: Path) -> dict:
     if req.world_id in ("gallery_hallway", "tactical_warehouse"):
         gallery = req.world_id == "gallery_hallway"
         height = 3.66 if gallery else 5.55
+        fixture_power = (
+            0.22 if req.lighting_id == "flashlight_dark" else (0.45 if dark else (10 + 6 * ambient))
+        )
         for index, z in enumerate((1.5, 4.6, 7.7)):
             transform = mi.ScalarTransform4f().translate([0, height, z]).rotate([1, 0, 0], 90)
             lights[f"fixture{index}"] = {
                 "type": "rectangle",
                 "to_world": transform.scale([0.85 if gallery else 1.65, 0.17, 1]),
-                "emitter": {"type": "area", "radiance": _rgb(tint * (10 + 6 * ambient))},
+                "emitter": {"type": "area", "radiance": _rgb(tint * fixture_power)},
             }
     return lights
 
@@ -295,8 +322,9 @@ class Studio3DPathTracer:
                 else self._pass(scene, params, _sheet_texture(None, "gray_control"), req)
             )
         reference = frame if control is None else control
+        target_luma = DARK_TARGET_LUMA.get(req.lighting_id, 0.22)
         gain = req.exposure * float(
-            (0.22 / luminance(reference).mean().clamp_min(1e-4)).clamp(0.05, 8)
+            (target_luma / luminance(reference).mean().clamp_min(1e-4)).clamp(0.05, 8)
         )
 
         def develop(raw: torch.Tensor) -> np.ndarray:
