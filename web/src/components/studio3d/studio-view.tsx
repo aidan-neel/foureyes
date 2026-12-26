@@ -1,4 +1,15 @@
-import { Cloud, Lamp, Moon, Search, Sun, Sunset, X } from "@mynaui/icons-react";
+import {
+  Cloud,
+  EyeOff,
+  Lamp,
+  Moon,
+  MoonStar,
+  Search,
+  Sun,
+  Sunset,
+  X,
+  Zap,
+} from "@mynaui/icons-react";
 import { Button, cn, Input, Pill, SegmentedControl, StatusNotice } from "@neel-ui/react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Catalog, GalleryPatch } from "../../api/photoreal-schema";
@@ -55,11 +66,10 @@ function mount(p: StudioMountPreset) {
   return { mountId: p.id, bowCm: p.default_bow_cm, tiltDeg: p.default_tilt_deg };
 }
 function world(p: StudioWorldPreset, catalog: StudioCatalog) {
-  const chosenMount = catalog.mounts.find((m) => m.id === p.default_mount) ?? catalog.mounts[0];
-  const chosenLight =
-    catalog.lighting.find((l) => l.id === p.default_lighting) ?? catalog.lighting[0];
-  if (!chosenMount || !chosenLight) throw new Error("Scene presets unavailable");
-  return { worldId: p.id, ...mount(chosenMount), ...lighting(chosenLight) };
+  const m = catalog.mounts.find((x) => x.id === p.default_mount) ?? catalog.mounts[0];
+  const l = catalog.lighting.find((x) => x.id === p.default_lighting) ?? catalog.lighting[0];
+  if (!m || !l) throw new Error("Scene presets unavailable");
+  return { worldId: p.id, ...mount(m), ...lighting(l) };
 }
 function rank(p: GalleryPatch) {
   if (p.id.includes("fpi_v6_")) return 0;
@@ -214,6 +224,9 @@ const lights = {
   overcast: Cloud,
   dusk_streetlamp: Moon,
   gallery_spot: Lamp,
+  night_alley: MoonStar,
+  dark_room: EyeOff,
+  flashlight_dark: Zap,
 };
 function Properties({
   scene,
@@ -285,7 +298,7 @@ function Properties({
         {slider("sunElevationDeg", "Sun elevation", 2, 88, 1, "°")}
         {slider("sunAzimuthDeg", "Sun azimuth", -180, 180, 1, "°")}
         {slider("kelvin", "Color temperature", 2200, 10000, 100, " K")}
-        {slider("exposure", "Exposure", 0.4, 2.4, 0.05, "×")}
+        {slider("exposure", "Exposure", 0.15, 2.4, 0.05, "×")}
       </section>
       <section className={section}>
         <h2 className={heading}>Poster surface</h2>

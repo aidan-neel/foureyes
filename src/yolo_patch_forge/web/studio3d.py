@@ -108,9 +108,9 @@ class StudioPathTraceRequest(BaseModel):
     tilt_deg: float = Field(default=4, ge=-15, le=25)
     sun_elevation_deg: float = Field(ge=2, le=88)
     sun_azimuth_deg: float = Field(ge=-180, le=180)
-    sun_intensity: float = Field(default=2.6, ge=0.1, le=6)
+    sun_intensity: float = Field(default=2.6, ge=0.02, le=6)
     kelvin: float = Field(default=5400, ge=2200, le=10000)
-    exposure: float = Field(default=1, ge=0.4, le=2.4)
+    exposure: float = Field(default=1, ge=0.15, le=2.4)
     camera: StudioCameraPose
     width: int = Field(default=768, ge=320, le=1280)
     height: int = Field(default=512, ge=240, le=1024)

@@ -42,6 +42,7 @@ from yolo_patch_forge.photoreal.fpi_v6_presets import (
     PRESETS,
     TRAIN_MODELS,
     FpiV6Preset,
+    apply_dark_space_eot,
     compute_reg_loss,
     load_gbuffer_bank,
     validation_stress_score,
@@ -230,6 +231,9 @@ def _run_stage(
                     batch = resize_batch_for_yolo(batch, sz)
             frames, masks = batch.frames, batch.masks
             g_idx = None
+
+        if preset.dark_prob > 0.0 and float(np_rng.random()) < preset.dark_prob:
+            frames = apply_dark_space_eot(frames.float(), deterministic=False)
 
         grad, atk, peaks, img_fails = _step_ensemble(
             ensemble, frames, masks, preset, grid_now, step, model_ema, shake

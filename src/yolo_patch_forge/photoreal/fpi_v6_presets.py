@@ -31,7 +31,9 @@ from yolo_patch_forge.sim3d.epson_matte import compute_epson_gamut_loss
 from yolo_patch_forge.sim3d.isp import apply_printer_model
 from yolo_patch_forge.sim3d.physical_optics import defocus_motion_blur
 
-PresetName = Literal["apex_universal", "crowd_swarm", "micro_far", "editorial_stealth"]
+PresetName = Literal[
+    "apex_universal", "crowd_swarm", "micro_far", "editorial_stealth", "night_vision"
+]
 
 # Strictly excludes held-out yolo11m.pt and yolo11x.pt.
 TRAIN_MODELS: tuple[str, ...] = (
@@ -77,6 +79,7 @@ class FpiV6Preset:
     init_mode: Literal["white_noise", "spectral_noise"]
     param_style: Literal["ms_pixel", "pyramid"]
     seed: int
+    dark_prob: float = 0.0
 
 
 PRESETS: dict[PresetName, FpiV6Preset] = {
@@ -204,7 +207,79 @@ PRESETS: dict[PresetName, FpiV6Preset] = {
         param_style="ms_pixel",
         seed=202664,
     ),
+    "night_vision": FpiV6Preset(
+        name="night_vision",
+        run_name="fpi_v6_night_vision",
+        mode="standard",
+        grid_size=1,
+        physical_side_cm=61.0,
+        size_range_cm=(16.0, 70.0),
+        steps=750,
+        raw_refine_steps=180,
+        batch_size=8,
+        lr=0.024,
+        raw_refine_lr=0.007,
+        gbuffer_prob=0.35,
+        distance_zoom_min=0.40,
+        distance_zoom_prob=0.60,
+        blur_max_sigma=2.4,
+        blur_max_motion=13.0,
+        shadow_prob=0.65,
+        cutout_prob=0.30,
+        attack_size_power=1.8,
+        tv_weight=0.055,
+        tv_ceiling=0.045,
+        nps_weight=0.02,
+        gamut_weight=0.06,
+        editorial_smooth_weight=0.0,
+        ink_budget=None,
+        ink_budget_weight=0.0,
+        init_mode="spectral_noise",
+        param_style="ms_pixel",
+        seed=202665,
+        dark_prob=0.72,
+    ),
 }
+
+
+def apply_dark_space_eot(frames: torch.Tensor, *, deterministic: bool = False) -> torch.Tensor:
+    """Differentiable low-light, shadow-crush, high-ISO noise, and IR/moonlight EOT."""
+    bsz, _, h, w = frames.shape
+    dev = frames.device
+    if deterministic:
+        g = torch.Generator(device=dev).manual_seed(202665)
+        x = frames.clamp_min(1e-5).pow(1.28) * 0.14
+        return (x + torch.randn(x.shape, generator=g, device=dev) * 0.026).clamp(0.0, 1.0)
+
+    log_gain = torch.empty((bsz, 1, 1, 1), device=dev).uniform_(math.log(0.075), math.log(0.45))
+    gain = log_gain.exp()
+    gamma = torch.empty((bsz, 1, 1, 1), device=dev).uniform_(1.05, 1.50)
+    x = frames.clamp_min(1e-5).pow(gamma) * gain
+
+    mode_u = torch.rand((bsz,), device=dev)
+    luma = (0.2126 * x[:, 0:1] + 0.7152 * x[:, 1:2] + 0.0722 * x[:, 2:3]).repeat(1, 3, 1, 1)
+    ir_mask = (mode_u < 0.30).view(bsz, 1, 1, 1)
+    x = torch.where(ir_mask, luma, x)
+
+    moon_mask = ((mode_u >= 0.30) & (mode_u < 0.60)).view(bsz, 1, 1, 1)
+    sodium_mask = ((mode_u >= 0.60) & (mode_u < 0.80)).view(bsz, 1, 1, 1)
+    moon = torch.tensor([0.68, 0.85, 1.24], device=dev).view(1, 3, 1, 1)
+    sodium = torch.tensor([1.28, 0.94, 0.60], device=dev).view(1, 3, 1, 1)
+    x = torch.where(moon_mask, x * moon, torch.where(sodium_mask, x * sodium, x))
+
+    if float(torch.rand(1, device=dev).item()) < 0.30:
+        yy = torch.linspace(-1.0, 1.0, h, device=dev).view(1, 1, h, 1)
+        xx = torch.linspace(-1.0, 1.0, w, device=dev).view(1, 1, 1, w)
+        cx = torch.empty((bsz, 1, 1, 1), device=dev).uniform_(-0.45, 0.45)
+        cy = torch.empty((bsz, 1, 1, 1), device=dev).uniform_(-0.45, 0.45)
+        r2 = (xx - cx).pow(2) + (yy - cy).pow(2)
+        beam = 0.20 + 1.45 * torch.exp(-r2 / 0.38)
+        x = x * beam
+
+    shot = torch.empty((bsz, 1, 1, 1), device=dev).uniform_(0.008, 0.025)
+    read = torch.empty((bsz, 1, 1, 1), device=dev).uniform_(0.008, 0.032)
+    noise = torch.randn_like(x) * (read + shot * x.clamp_min(1e-4).sqrt())
+    return (x + noise).clamp(0.0, 1.0)
 
 
 def load_gbuffer_bank(bank_dir: Path, *, min_mask_px: int = 450) -> list[Dust2GBufferView]:
@@ -296,7 +371,21 @@ def validation_stress_score(
                 mlen = torch.full((bsz,), 10.0, device=dev)
                 ang = torch.full((bsz,), math.radians(30.0), device=dev)
                 blurred = defocus_motion_blur(batch.frames.float(), sig, mlen, ang).clamp(0.0, 1.0)
-                for frames in (batch.frames, blurred):
+                eval_sets = [batch.frames, blurred]
+                if preset.dark_prob > 0.0:
+                    dark_iso = apply_dark_space_eot(batch.frames.float(), deterministic=True)
+                    luma = (
+                        0.2126 * batch.frames[:, 0:1]
+                        + 0.7152 * batch.frames[:, 1:2]
+                        + 0.0722 * batch.frames[:, 2:3]
+                    ).clamp_min(1e-5)
+                    g_ir = torch.Generator(device=dev).manual_seed(202666)
+                    ir_dark = (
+                        luma.pow(1.25).repeat(1, 3, 1, 1) * 0.16
+                        + torch.randn(batch.frames.shape, generator=g_ir, device=dev) * 0.024
+                    ).clamp(0.0, 1.0)
+                    eval_sets.extend((dark_iso, ir_dark))
+                for frames in eval_sets:
                     for model in val_models:
                         with torch.autocast("cuda", dtype=torch.bfloat16):
                             boxes, probs = model.forward_raw(frames)
@@ -319,17 +408,21 @@ def validation_stress_score(
             det_eot = Dust2GBufferEoT(deterministic=True)
             frames, masks = composite_gbuffer_batch_masked(patch, lb, ei, ug, mk, printer, det_eot)
             assert masks is not None
-            for model in val_models:
-                with torch.autocast("cuda", dtype=torch.bfloat16):
-                    boxes, probs = model.forward_raw(frames)
-                _, fail = compute_fpi_v6_loss(
-                    probs.float(),
-                    boxes.float(),
-                    masks,
-                    0,
-                    mode=preset.mode,
-                    grid_size=preset.grid_size,
-                )
-                total += float(fail.sum().item()) * 1.5
-                count += int(fail.numel())
+            gb_sets = [frames]
+            if preset.dark_prob > 0.0:
+                gb_sets.append(apply_dark_space_eot(frames.float(), deterministic=True))
+            for g_frames in gb_sets:
+                for model in val_models:
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        boxes, probs = model.forward_raw(g_frames)
+                    _, fail = compute_fpi_v6_loss(
+                        probs.float(),
+                        boxes.float(),
+                        masks,
+                        0,
+                        mode=preset.mode,
+                        grid_size=preset.grid_size,
+                    )
+                    total += float(fail.sum().item()) * 1.5
+                    count += int(fail.numel())
     return total / max(count, 1)

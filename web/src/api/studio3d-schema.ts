@@ -46,6 +46,9 @@ export const STUDIO_LIGHTING_IDS = [
   "overcast",
   "dusk_streetlamp",
   "gallery_spot",
+  "night_alley",
+  "dark_room",
+  "flashlight_dark",
 ] as const;
 export type StudioLightingId = (typeof STUDIO_LIGHTING_IDS)[number];
 
@@ -125,9 +128,9 @@ export const studioPathTraceRequestSchema = z.object({
   tilt_deg: z.number().min(-15).max(25).default(4),
   sun_elevation_deg: z.number().min(2).max(88),
   sun_azimuth_deg: z.number().min(-180).max(180),
-  sun_intensity: z.number().min(0.1).max(6).default(2.6),
+  sun_intensity: z.number().min(0.02).max(6).default(2.6),
   kelvin: z.number().min(2200).max(10000).default(5400),
-  exposure: z.number().min(0.4).max(2.4).default(1.0),
+  exposure: z.number().min(0.15).max(2.4).default(1.0),
   camera: studioCameraPoseSchema,
   width: z.number().int().min(320).max(1280).default(768),
   height: z.number().int().min(240).max(1024).default(512),
