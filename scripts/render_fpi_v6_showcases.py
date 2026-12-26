@@ -24,7 +24,7 @@ SHOWCASE_SHOTS: tuple[tuple[str, WorldId, MountId, LightingId, float, float, flo
     ("02_urban_plaza_lightbox", "urban_plaza", "transit_lightbox", "golden_hour", 3.1, 16.0, 4.0),
     ("03_gallery_hallway_spot", "gallery_hallway", "wall_poster", "gallery_spot", 2.9, -14.0, 3.0),
     ("04_warehouse_banner", "tactical_warehouse", "hanging_banner", "overcast", 3.6, 20.0, 4.0),
-    ("05_dust2_long_a_oblique", "dust2_long_a", "easel_board", "high_noon", 4.1, -46.0, 7.0),
+    ("05_dust2_a_long_oblique", "dust2_a_long", "easel_board", "high_noon", 4.1, -46.0, 7.0),
     ("06_urban_plaza_dusk", "urban_plaza", "transit_lightbox", "dusk_streetlamp", 3.2, -24.0, 5.0),
 )
 

@@ -371,25 +371,15 @@ export function ViewportDock({
         e.target.closest("button,a,[role=button]")
       )
         return;
-      switch (e.code) {
-        case "KeyR":
-          reset();
-          break;
-        case "KeyT":
-          turn();
-          break;
-        case "Space":
-          snap();
-          break;
-        case "BracketLeft":
-          toggleLeft();
-          break;
-        case "BracketRight":
-          toggleRight();
-          break;
-        default:
-          return;
-      }
+      const action = {
+        KeyR: reset,
+        KeyT: turn,
+        Space: snap,
+        BracketLeft: toggleLeft,
+        BracketRight: toggleRight,
+      }[e.code];
+      if (!action) return;
+      action();
       e.preventDefault();
     }
     window.addEventListener("keydown", key);

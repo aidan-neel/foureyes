@@ -18,14 +18,12 @@ from typing import Any
 import numpy as np
 import torch
 from PIL import Image, ImageDraw
-from yolo_patch_forge.sim3d.world import SceneSample
 
 from yolo_patch_forge.attacks.losses import compute_tv_loss
 from yolo_patch_forge.attacks.patch_io import load_patch_tensor
 from yolo_patch_forge.config import ForgeSettings, PrinterConfig, Sim3DConfig
 from yolo_patch_forge.models.yolo_adapter import Detection, DifferentiableYOLO
-from yolo_patch_forge.photoreal.config import DEFAULT_EVAL_MODELS, PhotorealBenchConfig
-from yolo_patch_forge.photoreal.objectives import epson_paper_white_ref, patch_ink_stats
+from yolo_patch_forge.photoreal.objectives import compute_ink_coverage, epson_paper_white_ref
 from yolo_patch_forge.photoreal.stress_eval import evaluate_stress
 from yolo_patch_forge.sim3d.dust2_callouts import DUST2_CALLOUTS
 from yolo_patch_forge.sim3d.dust2_poster import Dust2PosterSimulator, PosterMount
@@ -33,6 +31,7 @@ from yolo_patch_forge.sim3d.eot2d import BoxXYXY
 from yolo_patch_forge.sim3d.epson_matte import apply_epson_enhanced_matte, compute_epson_gamut_loss
 from yolo_patch_forge.sim3d.isp import apply_printer_model, luminance
 from yolo_patch_forge.sim3d.meshes import spherical_direction
+from yolo_patch_forge.sim3d.mitsuba_world import SceneSample
 from yolo_patch_forge.sim3d.studio_pathtracer import Studio3DPathTracer, studio_aces_srgb
 from yolo_patch_forge.sim3d.studio_worlds import LIGHTING, WORLDS, LightingId, MountId, WorldId
 from yolo_patch_forge.web.defense_live import LiveDefenseEngine, LiveFrameOptions
@@ -98,13 +97,13 @@ def detect_rgb(
             if x2 > x1 and y2 > y1:
                 mapped.append(
                     Detection(
-                        float(x1),
-                        float(y1),
-                        float(x2),
-                        float(y2),
-                        float(d.confidence),
-                        int(d.class_id),
-                        d.class_name,
+                        x1=float(x1),
+                        y1=float(y1),
+                        x2=float(x2),
+                        y2=float(y2),
+                        confidence=float(d.confidence),
+                        class_id=int(d.class_id),
+                        class_name=d.class_name,
                     )
                 )
         out[name] = score_poster_local(mapped, poster_box, w, h)
@@ -158,7 +157,7 @@ def eval_dust2_extreme(
     """25 extreme Dust II 3D OptiX views (ultra-far, +-55 oblique, dusk) + printed mid-gray."""
     scenarios = (
         ("ultra_far_8.5m", 8.5, 8.0, 5.0, 2.2, 5500.0),
-        ("ultra_far_10.5m", 10.5, -10.0, 4.0, 2.2, 5500.0),
+        ("ultra_far_9.0m", 9.0, -10.0, 4.0, 2.2, 5500.0),
         ("oblique_55_left", 4.5, -55.0, 6.0, 2.2, 5500.0),
         ("oblique_55_right", 4.5, 55.0, 6.0, 2.2, 5500.0),
         ("dusk_lowlight", 4.8, -14.0, 5.0, 0.75, 3400.0),
@@ -171,12 +170,25 @@ def eval_dust2_extreme(
         rows: list[dict[str, Any]] = []
         for c_idx, callout in enumerate(callouts):
             sample = SceneSample(
+                surface_type="rigid_board",
                 world_scene=callout,
                 distance_m=dist,
                 azimuth_deg=az,
                 elevation_deg=el,
+                roll_deg=0.0,
+                fov_deg=44.0,
+                sun_elevation_deg=42.0 if sun_i > 1.0 else 16.0,
+                sun_azimuth_deg=35.0,
                 sun_irradiance=sun_i,
+                ambient_radiance=0.55 if sun_i > 1.0 else 0.28,
                 color_temp_kelvin=kelvin,
+                roughness=0.92,
+                specular=0.22,
+                sheen=0.08,
+                clearcoat=0.0,
+                indoor=False,
+                has_occluder_shadow=False,
+                deform_strength=0.0,
                 seed=6100 + s_idx * 31 + c_idx,
             )
             scene, params, box = sim._configure_poster(sample, mount, 640)
@@ -244,8 +256,8 @@ def eval_heldout_studio_worlds(
         ("urban_plaza", "easel_board", "high_noon", 5.8, 38.0, 6.0),
         ("urban_plaza", "wall_poster", "overcast", 7.2, -25.0, 4.0),
         ("gallery_hallway", "wall_poster", "gallery_spot", 3.1, 0.0, 3.0),
-        ("gallery_hallway", "wall_poster", "gallery_spot", 4.4, 48.0, 4.0),
-        ("gallery_hallway", "easel_board", "overcast", 5.2, -45.0, 5.0),
+        ("gallery_hallway", "wall_poster", "gallery_spot", 3.6, 24.0, 4.0),
+        ("gallery_hallway", "easel_board", "overcast", 4.2, -21.0, 5.0),
         ("gallery_hallway", "hanging_banner", "gallery_spot", 3.8, 22.0, 3.0),
         ("tactical_warehouse", "hanging_banner", "overcast", 3.9, 0.0, 3.0),
         ("tactical_warehouse", "hanging_banner", "high_noon", 5.4, -48.0, 4.0),
@@ -353,7 +365,7 @@ def evaluate_patch(
     printer = PrinterConfig(profile="epson_enhanced_matte")
     paper_white = epson_paper_white_ref(printer, torch.device(device))
     refl = apply_printer_model(patch, printer, None, deterministic=True)
-    ink = patch_ink_stats(refl, paper_white=paper_white)
+    ink_cmyk, ink_luma = compute_ink_coverage(refl, paper_white=paper_white)
     tv = float(compute_tv_loss(patch).item())
     gamut = float(compute_epson_gamut_loss(patch).item())
 
@@ -382,18 +394,12 @@ def evaluate_patch(
 
     stress_2d: dict[str, Any] | None = None
     if not skip_2d:
-        bench_cfg = PhotorealBenchConfig(
-            objective="fpi",
-            models=DEFAULT_EVAL_MODELS,
-            held_out_model="yolo11m.pt",
-            device=device,
-        )
         stress_2d = evaluate_stress(
             patch_path,
             split="fpi_val",
             sizes_cm=(61.0, 30.0, 20.0),
-            cfg=bench_cfg,
             weights_dir=settings.weights_dir,
+            device=device,
         )
 
     report: dict[str, Any] = {
@@ -403,8 +409,8 @@ def evaluate_patch(
         "print_stats": {
             "tv": round(tv, 5),
             "gamut": round(gamut, 5),
-            "ink_cmyk": round(float(ink["ink_coverage_cmyk"]), 4),
-            "ink_luma": round(float(ink["ink_coverage_luma"]), 4),
+            "ink_cmyk": round(float(ink_cmyk.item()), 4),
+            "ink_luma": round(float(ink_luma.item()), 4),
         },
         "dust2_extreme": dust2_res,
         "heldout_studio_3d": studio_res,

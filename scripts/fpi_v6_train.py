@@ -310,7 +310,10 @@ def run_preset(preset: FpiV6Preset, bank_dir: Path, split_path: Path, out_root: 
     shake = SurrogateShakeHooks(ensemble, 0.06)
     np_rng = np.random.default_rng(preset.seed)
     torch_rng = torch.Generator(device="cpu").manual_seed(preset.seed)
-    init = init_patch(256, preset.init_mode, preset.seed, device)
+    if preset.init_mode == "white_noise":
+        init = 0.72 + 0.23 * init_patch(256, "spectral_noise", preset.seed, device)
+    else:
+        init = init_patch(256, preset.init_mode, preset.seed, device)
     history: list[dict[str, object]] = []
 
     stage_kw = {
