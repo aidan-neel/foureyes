@@ -1,10 +1,40 @@
 import { Button, Spinner, StatusNotice } from "@neel-ui/react";
 import { lazy, type ReactNode, Suspense, useState } from "react";
-import { getDefense, getPhotorealCatalog } from "./api/client";
+import {
+  detectStudio3DFrame,
+  getDefense,
+  getPhotorealCatalog,
+  getStudio3DCatalog,
+  pathtraceStudio3D,
+} from "./api/client";
 import { TesterView } from "./components/tester/tester-view";
 import { TopBar, type View } from "./components/top-bar";
 import { useHealth } from "./hooks/use-health";
 import { type Resource, useResource } from "./hooks/use-resource";
+
+const StudioBundle = lazy(async () => {
+  const [{ StudioView }, { createStudioEngine }] = await Promise.all([
+    import("./components/studio3d/studio-view"),
+    import("./components/studio3d/engine/scene-controller"),
+  ]);
+  return {
+    default: function ConnectedStudioView(
+      props: Omit<
+        Parameters<typeof StudioView>[0],
+        "onDetectFrame" | "onPathTrace" | "createEngine"
+      >,
+    ) {
+      return (
+        <StudioView
+          {...props}
+          onDetectFrame={detectStudio3DFrame}
+          onPathTrace={pathtraceStudio3D}
+          createEngine={createStudioEngine}
+        />
+      );
+    },
+  };
+});
 
 const DefensePanel = lazy(async () => ({
   default: (await import("./components/defense-panel")).DefensePanel,
@@ -54,6 +84,31 @@ function PhotorealTab() {
   );
 }
 
+async function getStudioBundle() {
+  const [catalog, studioCatalog] = await Promise.all([getPhotorealCatalog(), getStudio3DCatalog()]);
+  return { catalog, studioCatalog };
+}
+
+function Studio3DTab() {
+  const { state, reload } = useResource(getStudioBundle);
+
+  return (
+    <Loaded state={state} label="3D Studio" onRetry={() => void reload()}>
+      {({ catalog, studioCatalog }) => (
+        <Suspense
+          fallback={
+            <div className="grid h-full min-h-64 place-items-center">
+              <Spinner size="md" label="Loading 3D Studio" />
+            </div>
+          }
+        >
+          <StudioBundle catalog={catalog} studioCatalog={studioCatalog} />
+        </Suspense>
+      )}
+    </Loaded>
+  );
+}
+
 function DefenseTab() {
   const { state, reload } = useResource(getDefense);
 
@@ -79,9 +134,23 @@ export function App() {
   };
 
   return (
-    <div className="flex min-h-dvh flex-col bg-canvas text-fg">
+    <div
+      className={
+        view === "studio3d"
+          ? "flex h-dvh flex-col overflow-hidden bg-canvas text-fg"
+          : "flex min-h-dvh flex-col bg-canvas text-fg"
+      }
+    >
       <TopBar view={view} onViewChange={show} health={health} offline={offline} />
-      <main className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 px-4 py-6 sm:px-8">
+      {visited.has("studio3d") ? (
+        <div hidden={view !== "studio3d"} className="min-h-0 w-full flex-1 overflow-hidden">
+          <Studio3DTab />
+        </div>
+      ) : null}
+      <main
+        hidden={view === "studio3d"}
+        className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 px-4 py-6 sm:px-8"
+      >
         <div hidden={view !== "photoreal"}>
           <PhotorealTab />
         </div>
