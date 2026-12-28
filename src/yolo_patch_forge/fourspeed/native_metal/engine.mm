@@ -1,5 +1,7 @@
 #include "coreml_post.hpp"
 #include <chrono>
+#include <dlfcn.h>
+#include <filesystem>
 
 static thread_local std::string error;
 template <typename F> static int checked(F fn) {
@@ -23,6 +25,14 @@ Buffer Engine::allocate(size_t bytes) {
   return b;
 }
 Engine::Engine(const char *path) {
+  std::filesystem::path kernels;
+  if (!path) {
+    Dl_info info{};
+    fs::require(dladdr(reinterpret_cast<void *>(fs_metal_create), &info),
+                "cannot locate FourSpeed library");
+    kernels = std::filesystem::path(info.dli_fname).parent_path() / "kernels.metallib";
+    path = kernels.c_str();
+  }
   fs::require(path && queue, "missing Metal device or library");
   NSError *err = nil;
   auto lib = [device newLibraryWithURL:[NSURL fileURLWithPath:@(path)]
