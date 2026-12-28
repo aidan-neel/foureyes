@@ -1,6 +1,7 @@
 """Synchronous Apple Silicon FourSpeed ABI. Build with native_metal/build.sh."""
 
 import ctypes as ct
+import json
 import os
 import weakref
 from pathlib import Path
@@ -19,7 +20,9 @@ def _library():
         ("create", ptr, [string]),
         ("destroy", None, [ptr]),
         ("last_error", string, []),
-        ("prepare", integer, [ptr, string, integer, integer, integer]),
+        ("prepare_ex", integer, [ptr, string, integer, integer, integer, integer, ptr, integer]),
+        ("stage", integer, [ptr, integer, integer, integer]),
+        ("profile", integer, [ptr, ptr, ptr]),
         ("buffer", ptr, [ptr, integer]),
         ("run_fp16", integer, [ptr, ptr]),
         ("run_static", integer, [ptr]),
@@ -42,7 +45,17 @@ def _data(x, dtype, shape):
 class MetalEngine:
     """Single-threaded. Copy borrowed arrays before reuse or closing the engine."""
 
-    def __init__(self, manifest=IR, batch=1, nhwc=False, optimization=-1):
+    def __init__(
+        self,
+        manifest=IR,
+        batch=1,
+        nhwc=False,
+        optimization=-1,
+        *,
+        raw_heads=False,
+        promote=(),
+        tap=0,
+    ):
         self.lib = _library()
         self.ctx = self.lib.fs_metal_create(os.fsencode(BUILD / "fourspeed.metallib"))
         if not self.ctx:
@@ -50,11 +63,25 @@ class MetalEngine:
         self._release = weakref.finalize(self, self.lib.fs_metal_destroy, self.ctx)
         try:
             path = os.fsencode(manifest) if manifest is not None else None
-            self._check(self.lib.fs_metal_prepare(self.ctx, path, batch, nhwc, optimization))
+            mask = np.zeros(121, np.uint8)
+            for index in promote:
+                if not 0 < index < 120:
+                    raise ValueError("Invalid convolution tensor")
+                mask[index] = 1
+            self._check(
+                self.lib.fs_metal_prepare_ex(
+                    self.ctx, path, batch, nhwc, optimization, raw_heads, mask.ctypes.data, tap
+                )
+            )
+            self.raw_heads = raw_heads
+            self.tap = tap
             self.batch = batch
             shape = (batch, 640, 640, 3) if nhwc else (batch, 3, 640, 640)
             self.input = self._view(0, shape, np.float16)
             self.output = self._view(1, (batch, 84, 8400), np.float32)
+            if tap:
+                t = json.loads(Path(manifest).read_text())["tensors"][tap]
+                self.output = self._view(2, (batch, t["c"], t["h"], t["w"]), np.float16)
             self.dets = np.empty((300, 6), np.float32)
             self.ms = np.empty(3, np.float64)
             self.gpu = False
@@ -64,6 +91,8 @@ class MetalEngine:
 
     def _view(self, index, shape, dtype):
         addr = self.lib.fs_metal_buffer(self.ctx, index)
+        if not addr:
+            raise RuntimeError("Metal buffer unavailable")
         size = int(np.prod(shape)) * np.dtype(dtype).itemsize
         return np.frombuffer((ct.c_byte * size).from_address(addr), dtype).reshape(shape)
 
@@ -112,6 +141,7 @@ class MetalEngine:
         return self.dets[: self._check(n)]
 
     def run_e2e_rgb(self, rgb, conf=0.25, iou=0.45):
+        """In raw-head mode call run_static separately to populate dense output."""
         h, w = rgb.shape[:2]
         n = self.lib.fs_metal_run_e2e_rgb(
             self.ctx,
@@ -126,6 +156,16 @@ class MetalEngine:
             self.ms.ctypes.data,
         )
         return self.dets[: self._check(n)]
+
+    def stage(self, sparse, hw):
+        """Profile raw heads or sparse decode separately on the current buffers."""
+        h, w = hw
+        self._check(self.lib.fs_metal_stage(self.ctx, sparse, w, h))
+
+    def profile(self):
+        ms, split = ct.c_double(), ct.c_int()
+        self._check(self.lib.fs_metal_profile(self.ctx, ct.byref(ms), ct.byref(split)))
+        return ms.value, bool(split.value)
 
     def memory(self):
         sizes = (ct.c_uint64 * 5)()

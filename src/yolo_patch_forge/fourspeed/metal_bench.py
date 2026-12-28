@@ -132,11 +132,13 @@ def end_to_end(payload, e, predict, frames):
         stages.append(e.ms.copy())
 
     result = measure(e, run)
+    labels = (
+        ("copy_and_encode_letterbox", "graph_encode_and_wait", "post")
+        if payload["round"] == "R3"
+        else ("letterbox", "model_including_decode", "post")
+    )
     result["stages"] = {
-        key: stats(values)
-        for key, values in zip(
-            ("letterbox", "model_including_decode", "post"), np.array(stages[-100:]).T, strict=True
-        )
+        key: stats(values) for key, values in zip(labels, np.array(stages[-100:]).T, strict=True)
     }
     payload["e2e_b1"] = result
 

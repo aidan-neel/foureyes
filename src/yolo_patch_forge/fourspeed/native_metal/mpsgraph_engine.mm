@@ -10,6 +10,7 @@ struct Builder {
   const MetalIR &ir;
   int b;
   bool last;
+  const std::array<uint8_t, 121> &mask;
   MPSGraph *g = [MPSGraph new];
   MPSGraphTensorNamedDataLayout layout =
       last ? MPSGraphTensorNamedDataLayoutNHWC
@@ -71,10 +72,17 @@ struct Builder {
                    @[ @(co), @(k), @(k), @(depth) ], halfType);
     w = [g transposeTensor:w permutation:@[ @1, @2, @3, @0 ] name:nil];
     T bias = constant(ir.blob.data() + o.bias, 4 * co, shape(1, co, 1, 1));
+    bool promote = mask[o.y];
+    if (promote) {
+      x = fp32(x);
+      w = fp32(w);
+    }
     T y = [g convolution2DWithSourceTensor:x
                              weightsTensor:w
                                 descriptor:d
                                       name:nil];
+    if (promote)
+      return [g castTensor:add(y, bias) toType:halfType name:nil];
     return add(y, [g castTensor:bias toType:halfType name:nil]);
   }
   T attention(T x, const fs::Op &o) {
@@ -199,14 +207,32 @@ struct Builder {
 void Engine::compile(const char *path, int optimization) {
   MetalIR ir(path);
   weights = ir.blob.size();
-  Builder graph{ir, batch, bool(nhwc)};
+  Builder graph{ir, batch, bool(nhwc), promote};
   auto g = graph.g;
   auto s = graph.shape(batch, 3, 640, 640);
   auto x = [g placeholderWithShape:s dataType:halfType name:@"rgb"];
   graph.t[0] = x;
-  for (auto &o : ir.ops)
+  NSMutableArray *targets = [NSMutableArray array];
+  NSMutableArray *data = [NSMutableArray array];
+  for (auto &o : ir.ops) {
+    if (rawHeads && o.kind == "detect_decode") {
+      for (int i = 0; i < 6; ++i) {
+        int id = o.ins[i];
+        auto tensor = graph.nchw(graph.t[id]);
+        heads[i] = allocate(ir.tensors[id].bytes(batch));
+        [targets addObject:tensor];
+        [data
+            addObject:[[MPSGraphTensorData alloc] initWithMTLBuffer:heads[i]
+                                                              shape:tensor.shape
+                                                           dataType:halfType]];
+      }
+      break;
+    }
     graph.t[o.y] = graph.build(o);
+  }
   auto target = graph.t[ir.output_tensor];
+  if (tap)
+    target = graph.nchw(graph.t.at(tap));
   auto type = [[MPSGraphShapedType alloc] initWithShape:s dataType:halfType];
   auto descriptor = [MPSGraphCompilationDescriptor new];
   if (optimization == 1)
@@ -215,13 +241,26 @@ void Engine::compile(const char *path, int optimization) {
     descriptor.optimizationLevel = MPSGraphOptimizationLevel0;
   program = [g compileWithDevice:[MPSGraphDevice deviceWithMTLDevice:device]
                            feeds:@{x : type}
-                   targetTensors:@[ target ]
+                   targetTensors:rawHeads ? targets : @[ target ]
                 targetOperations:nil
            compilationDescriptor:descriptor];
   fs::require(program, "graph compilation failed");
+  program.options = MPSGraphOptionsNone;
   feeds = @[ [[MPSGraphTensorData alloc] initWithMTLBuffer:input
                                                      shape:s
                                                   dataType:halfType] ];
+  if (rawHeads) {
+    results = data;
+    candidates = allocate(4 + 512 * sizeof(Box));
+    return;
+  }
+  if (tap) {
+    probe = allocate(ir.tensors.at(tap).bytes(batch));
+    results = @[ [[MPSGraphTensorData alloc] initWithMTLBuffer:probe
+                                                         shape:target.shape
+                                                      dataType:halfType] ];
+    return;
+  }
   results =
       @[ [[MPSGraphTensorData alloc] initWithMTLBuffer:output
                                                  shape:@[ @(batch), @84, @8400 ]

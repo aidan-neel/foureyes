@@ -48,3 +48,32 @@ def test_native_replay():
         assert np.isfinite(expected).all() and expected.max() > 0
         np.testing.assert_array_equal(engine.run_static(), expected)
         np.testing.assert_array_equal(engine.run_fp16(engine.input.copy()), expected)
+
+
+@pytest.mark.skipif(not IR.exists(), reason="Requires YOLO11s IR v2")
+def test_sparse_matches_dense_with_overflow():
+    from yolo_patch_forge.fourspeed.metal_rounds import PROMOTE
+
+    rgb = np.random.default_rng(10).integers(256, size=(321, 487, 3), dtype=np.uint8)
+    with MetalEngine(raw_heads=True, optimization=1, promote=PROMOTE) as e:
+        for threshold in (1, 0, 0.001, 0.25):
+            sparse = e.run_e2e_rgb(rgb, threshold).copy()
+            dense = e.run_static()
+            assert np.isfinite(dense).all()
+            if threshold == 0:
+                assert (dense[0, 4:].max(axis=0) > 0).sum() > 512
+            expected = e.post(dense, rgb.shape[:2], threshold)
+            np.testing.assert_allclose(sparse, expected, atol=2e-4, rtol=1e-5)
+        with pytest.raises(RuntimeError):
+            e.run_e2e_rgb(rgb, -0.1)
+
+
+@pytest.mark.skipif(not IR.exists(), reason="Requires YOLO11s IR v2")
+def test_prefix_graph():
+    with MetalEngine(tap=43) as e:
+        e.input.fill(0.5)
+        result = e.run_static()
+        assert result.shape == (1, 512, 20, 20)
+        assert np.isfinite(result).all()
+        with pytest.raises(RuntimeError):
+            e.run_e2e_rgb(np.zeros((640, 640, 3), np.uint8))
