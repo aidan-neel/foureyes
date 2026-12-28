@@ -1,0 +1,1887 @@
+{
+  "protocol": {
+    "device": "Apple M2, macOS 15.0.1, Core ML ALL, torch 2.11.0, ultralytics 8.4.230, coremltools 9.0, numpy 2.3.5",
+    "benchmark": "B1 640 square. 20 warmups then 100 synchronous calls. FPS = 1000 / p50_ms. E2E includes output copy. Conf 0.25, IoU 0.45, max_det 300. Model-only uses the first preprocessed frame. MPS synchronizes each call. Core ML model-only runs raw heads on a populated input surface.",
+    "frame_ids": [
+      139,
+      285,
+      632,
+      724,
+      776,
+      785,
+      802,
+      872,
+      885,
+      1000,
+      1268,
+      1296,
+      1353,
+      1425,
+      1490,
+      1503
+    ],
+    "stages": "Letterbox, Core ML forward, postprocess. Separate medians. RSS is a ps resident snapshot in MiB after each window. ANE uses a fresh NumPy-only process per input case. Stock uses a fresh process per checkpoint. 640 and 1920 are the R9 640x480 RGB and 1920x1080 BGR inputs.",
+    "evaluation": "round8_eval.score and coco_eval.evaluate_coco_predictions, sorted val2017 IDs 0:500, 500:1000 and pooled 0:1000. conf 0.001, IoU 0.70 for NMS, max_det 300, COCO limit 100 per category. Selection on this same set. No independent generalization estimate.",
+    "selection": "Fastest measured E2E with absolute val1000 mAP50:95 difference <= 0.0005 vs branch-matched fused eager MPS FP32. R9 auto retained for 11s.",
+    "yolo26": "Legacy weights load with end2end=False under this Ultralytics. Set end2end=True before stock fuse(), same as nms=False. Fusing already drops one2many. Default NMS branch reported separately. Internal top-k and final limit both 300.",
+    "plan": "MLComputePlan preferred device. Unassigned ops equal the count of MIL constants. No CPU/GPU assignment. Peak probe uses seeded random input, module output extrema and compiled FP16 heads. head_peak covers raw outputs over val1000.",
+    "parity": "Same-class greedy matching, IoU > 0.5. YOLO26 raw-head cross-check compares stock MPS Detect.postprocess on the same FP16 logits and boxes at conf 0/0.001/0.25/1 on 16 frames and bus. For agnostic top-k, MPS max and topk with CPU indexing avoid a stock MPS gather assertion. Equal scores use stable MPS ordering, which can differ from torch CPU topk.",
+    "checksum": "Directory SHA-256 over UTF-8 lines sorted by relative path, each lowercase file SHA-256, two spaces, POSIX relative path, LF. Sizes in bytes."
+  },
+  "models": {
+    "yolo11s": {
+      "stock": {
+        "weights_sha256": "85a76fe86dd8afe384648546b56a7a78580c7cb7b404fc595f97969322d502d5",
+        "model": {
+          "fps": 40.334304429,
+          "p50_ms": 24.7927915,
+          "p95_ms": 27.11670835,
+          "rss_MiB": 398.515625
+        },
+        "e2e": {
+          "fps": 34.971530377,
+          "p50_ms": 28.594688,
+          "p95_ms": 32.20181315,
+          "rss_MiB": 463.578125
+        },
+        "640": {
+          "fps": 31.281607621,
+          "p50_ms": 31.9676665,
+          "p95_ms": 35.10707325,
+          "rss_MiB": 466.359375
+        },
+        "1920": {
+          "fps": 28.92676286,
+          "p50_ms": 34.5700625,
+          "p95_ms": 38.9613878,
+          "rss_MiB": 513.375
+        },
+        "coco_val500": {
+          "num_images": 500,
+          "map50_95": 0.498560021,
+          "map50": 0.663498227,
+          "map75": 0.544438798,
+          "num_preds": 52308,
+          "eval_time_s": 22.788175708
+        },
+        "coco_holdout500": {
+          "num_images": 500,
+          "map50_95": 0.499212625,
+          "map50": 0.661738753,
+          "map75": 0.528036337,
+          "num_preds": 52262,
+          "eval_time_s": 19.6203835
+        },
+        "coco_val1000": {
+          "num_images": 1000,
+          "map50_95": 0.490923132,
+          "map50": 0.658224339,
+          "map75": 0.527185237,
+          "num_preds": 104570,
+          "eval_time_s": 42.408559208
+        }
+      },
+      "selected": "auto",
+      "artifact": {
+        "path": "runs/fourspeed/models/yolo11s_ane.mlmodelc",
+        "bytes": 19086920,
+        "sha256": "85040f67b49f1e7fc4bb9346f9a67773806665be7ed96ba7fe4eab2841ec91c3",
+        "weight_bin_sha256": "f9a80afc066097bf74db7487545153f957d0b9dcd7d6b6a7480792b50343edfc"
+      },
+      "parity": {
+        "frames": {
+          "matched": 87,
+          "reference": 87,
+          "candidate": 87,
+          "mean_iou": 0.996966869,
+          "max_score_delta": 0.025660008
+        },
+        "bus": {
+          "matched": 5,
+          "reference": 5,
+          "candidate": 5,
+          "mean_iou": 0.995284482,
+          "max_score_delta": 0.004181743
+        },
+        "frame_count_differences": []
+      },
+      "variants": {
+        "auto": {
+          "tanh_modules": [
+            0,
+            10,
+            13,
+            16
+          ],
+          "plan": {
+            "ane_ops": 310,
+            "assigned_ops": 310,
+            "constants": 782,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              131.113,
+              131.113
+            ],
+            "probe_fp16_heads": 17.4531
+          },
+          "e2e": {
+            "fps": 255.48357164,
+            "p50_ms": 3.914146,
+            "p95_ms": 7.99399405,
+            "rss_MiB": 88.21875,
+            "stage_p50_ms": [
+              0.3304795,
+              3.3086045,
+              0.263604
+            ],
+            "stage_p95_ms": [
+              4.2249069,
+              3.4300316,
+              0.44009935
+            ]
+          },
+          "model": {
+            "fps": 306.930883002,
+            "p50_ms": 3.2580625,
+            "p95_ms": 3.3774253,
+            "rss_MiB": 92.390625
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.498823413,
+            "map50": 0.663605646,
+            "map75": 0.544195352,
+            "num_preds": 52594,
+            "eval_time_s": 6.031981708
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.498740988,
+            "map50": 0.661532844,
+            "map75": 0.526946175,
+            "num_preds": 52620,
+            "eval_time_s": 6.171357916
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.490950459,
+            "map50": 0.657962377,
+            "map75": 0.52722194,
+            "num_preds": 105214,
+            "eval_time_s": 12.203339624
+          },
+          "head_peak": 77.0625,
+          "delta_map50_95": 2.7327e-05
+        }
+      },
+      "historical_r0": {
+        "fps": 34.194025449,
+        "val1000": {
+          "num_images": 1000,
+          "map50_95": 0.490923132,
+          "map50": 0.658224339,
+          "map75": 0.527185237,
+          "num_preds": 104570,
+          "eval_time_s": 37.457651083
+        }
+      },
+      "speedup": 7.30547302,
+      "selected_cases": {
+        "640": {
+          "fps": 235.990539611,
+          "p50_ms": 4.237458,
+          "p95_ms": 4.9229375,
+          "rss_MiB": 52.515625,
+          "stage_p50_ms": [
+            0.3035,
+            3.600729,
+            0.3282705
+          ],
+          "stage_p95_ms": [
+            0.3759,
+            4.09705895,
+            0.4199774
+          ]
+        },
+        "1920": {
+          "fps": 235.830507199,
+          "p50_ms": 4.2403335,
+          "p95_ms": 5.08572645,
+          "rss_MiB": 64.609375,
+          "stage_p50_ms": [
+            0.6390625,
+            3.2970205,
+            0.3337705
+          ],
+          "stage_p95_ms": [
+            0.78771875,
+            3.8430399,
+            0.4031181
+          ]
+        }
+      }
+    },
+    "yolo11x": {
+      "stock": {
+        "weights_sha256": "7bc158aa95c0ebfdd87f70f01653c1131b93e92522dbe15c228bcd742e773a24",
+        "model": {
+          "fps": 7.388659832,
+          "p50_ms": 135.3425415,
+          "p95_ms": 137.00512645,
+          "rss_MiB": 756.953125
+        },
+        "e2e": {
+          "fps": 7.227525696,
+          "p50_ms": 138.359937,
+          "p95_ms": 139.91780865,
+          "rss_MiB": 780.625
+        },
+        "640": {
+          "fps": 7.136593508,
+          "p50_ms": 140.122875,
+          "p95_ms": 144.5524878,
+          "rss_MiB": 797.296875
+        },
+        "1920": {
+          "fps": 7.072452545,
+          "p50_ms": 141.393667,
+          "p95_ms": 145.92138365,
+          "rss_MiB": 820.640625
+        },
+        "coco_val500": {
+          "num_images": 500,
+          "map50_95": 0.588369172,
+          "map50": 0.748304468,
+          "map75": 0.644853697,
+          "num_preds": 33581,
+          "eval_time_s": 77.148992459
+        },
+        "coco_holdout500": {
+          "num_images": 500,
+          "map50_95": 0.583398009,
+          "map50": 0.747059736,
+          "map75": 0.62370974,
+          "num_preds": 33507,
+          "eval_time_s": 77.908022375
+        },
+        "coco_val1000": {
+          "num_images": 1000,
+          "map50_95": 0.567405862,
+          "map50": 0.734874992,
+          "map75": 0.613818111,
+          "num_preds": 67088,
+          "eval_time_s": 155.057014834
+        }
+      },
+      "selected": "native",
+      "artifact": {
+        "path": "runs/fourspeed/models/yolo11x_ane.mlmodelc",
+        "bytes": 114207412,
+        "sha256": "51fe205a9537135a631126c65879fcb59244f21beeb10f5b40bc06a9d79174e3",
+        "weight_bin_sha256": "8a79873cffdd1a5eb49eb9097c919e721fc387819dcea8a8ebae8e78964c36e4"
+      },
+      "parity": {
+        "frames": {
+          "matched": 97,
+          "reference": 97,
+          "candidate": 99,
+          "mean_iou": 0.99617182,
+          "max_score_delta": 0.032221675
+        },
+        "bus": {
+          "matched": 5,
+          "reference": 5,
+          "candidate": 5,
+          "mean_iou": 0.999340723,
+          "max_score_delta": 0.005569994
+        },
+        "frame_count_differences": [
+          {
+            "image_id": 724,
+            "reference": 2,
+            "ane": 3
+          },
+          {
+            "image_id": 785,
+            "reference": 2,
+            "ane": 3
+          }
+        ]
+      },
+      "variants": {
+        "0": {
+          "tanh_modules": [
+            0
+          ],
+          "plan": {
+            "ane_ops": 570,
+            "assigned_ops": 570,
+            "constants": 1423,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              293.248,
+              293.248
+            ],
+            "probe_fp16_heads": 18.1406
+          },
+          "e2e": {
+            "fps": 37.196413336,
+            "p50_ms": 26.8843125,
+            "p95_ms": 30.8273021,
+            "rss_MiB": 84.140625,
+            "stage_p50_ms": [
+              0.3575835,
+              26.098333,
+              0.328833
+            ],
+            "stage_p95_ms": [
+              4.28075385,
+              27.32624405,
+              0.5881795
+            ]
+          },
+          "model": {
+            "fps": 38.423483696,
+            "p50_ms": 26.0257505,
+            "p95_ms": 27.73205175,
+            "rss_MiB": 97.609375
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.588006681,
+            "map50": 0.748272019,
+            "map75": 0.645831461,
+            "num_preds": 34159,
+            "eval_time_s": 19.595054041
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.583132586,
+            "map50": 0.746395389,
+            "map75": 0.623119388,
+            "num_preds": 34084,
+            "eval_time_s": 21.699617875
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.567391905,
+            "map50": 0.734673886,
+            "map75": 0.614725349,
+            "num_preds": 68243,
+            "eval_time_s": 41.294671916
+          },
+          "head_peak": 32.125,
+          "delta_map50_95": -1.3958e-05
+        },
+        "auto": {
+          "tanh_modules": [
+            0,
+            10,
+            13,
+            16
+          ],
+          "plan": {
+            "ane_ops": 698,
+            "assigned_ops": 698,
+            "constants": 1519,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              293.248,
+              293.248
+            ],
+            "probe_fp16_heads": 18.0938
+          },
+          "e2e": {
+            "fps": 32.498285553,
+            "p50_ms": 30.770854,
+            "p95_ms": 36.40774405,
+            "rss_MiB": 102.453125,
+            "stage_p50_ms": [
+              0.37575,
+              29.1068755,
+              0.3896455
+            ],
+            "stage_p95_ms": [
+              4.4655795,
+              32.0229277,
+              0.7025479
+            ]
+          },
+          "model": {
+            "fps": 36.084636515,
+            "p50_ms": 27.712625,
+            "p95_ms": 29.19398925,
+            "rss_MiB": 108.859375
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.58780754,
+            "map50": 0.748250954,
+            "map75": 0.646564085,
+            "num_preds": 34393,
+            "eval_time_s": 20.43257125
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.581771793,
+            "map50": 0.74514748,
+            "map75": 0.622994121,
+            "num_preds": 34287,
+            "eval_time_s": 21.141480375
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.567041235,
+            "map50": 0.734623265,
+            "map75": 0.615190418,
+            "num_preds": 68680,
+            "eval_time_s": 41.574051625
+          },
+          "head_peak": 32.09375,
+          "delta_map50_95": -0.000364627
+        },
+        "native": {
+          "tanh_modules": [],
+          "plan": {
+            "ane_ops": 566,
+            "assigned_ops": 566,
+            "constants": 1420,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              293.248,
+              293.248
+            ],
+            "probe_fp16_heads": 18.1406
+          },
+          "e2e": {
+            "fps": 37.8534268,
+            "p50_ms": 26.4176875,
+            "p95_ms": 30.567325,
+            "rss_MiB": 95.40625,
+            "stage_p50_ms": [
+              0.3340005,
+              25.724417,
+              0.3202705
+            ],
+            "stage_p95_ms": [
+              4.23778365,
+              26.92289615,
+              0.5428354
+            ]
+          },
+          "model": {
+            "fps": 38.990693155,
+            "p50_ms": 25.647146,
+            "p95_ms": 25.98166075,
+            "rss_MiB": 96.046875
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.588137211,
+            "map50": 0.748373972,
+            "map75": 0.646216724,
+            "num_preds": 34166,
+            "eval_time_s": 22.514451583
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.582762347,
+            "map50": 0.746021119,
+            "map75": 0.623477963,
+            "num_preds": 34067,
+            "eval_time_s": 21.675605083
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.56745009,
+            "map50": 0.734687334,
+            "map75": 0.615383537,
+            "num_preds": 68233,
+            "eval_time_s": 44.190056666
+          },
+          "head_peak": 32.125,
+          "delta_map50_95": 4.4228e-05
+        }
+      },
+      "speedup": 5.237397747,
+      "selected_cases": {
+        "640": {
+          "fps": 38.004419838,
+          "p50_ms": 26.312729,
+          "p95_ms": 27.9559753,
+          "rss_MiB": 56.390625,
+          "stage_p50_ms": [
+            0.286062,
+            25.735417,
+            0.285896
+          ],
+          "stage_p95_ms": [
+            0.35833545,
+            27.29655355,
+            0.40923125
+          ]
+        },
+        "1920": {
+          "fps": 37.473476039,
+          "p50_ms": 26.6855415,
+          "p95_ms": 27.6569027,
+          "rss_MiB": 68.109375,
+          "stage_p50_ms": [
+            0.6320205,
+            25.7089795,
+            0.304979
+          ],
+          "stage_p95_ms": [
+            0.74262325,
+            26.6141274,
+            0.3799503
+          ]
+        },
+        "slow": {
+          "e2e": {
+            "fps": 35.184760101,
+            "p50_ms": 28.421396,
+            "p95_ms": 37.0741375,
+            "rss_MiB": 198.390625,
+            "stage_p50_ms": [
+              0.3762505,
+              26.389375,
+              0.4085415
+            ],
+            "stage_p95_ms": [
+              5.0916441,
+              32.6848979,
+              1.1396577
+            ]
+          }
+        },
+        "nobuf": {
+          "e2e": {
+            "fps": 29.404503523,
+            "p50_ms": 34.008396,
+            "p95_ms": 39.67618575,
+            "rss_MiB": 121.171875,
+            "stage_p50_ms": [
+              0.433979,
+              32.684021,
+              0.7170835
+            ],
+            "stage_p95_ms": [
+              6.2593018,
+              33.09145835,
+              1.2732104
+            ]
+          }
+        }
+      }
+    },
+    "yolo26s": {
+      "stock": {
+        "weights_sha256": "646f8bc3fe0a656803d95c294f7852321748cb29d13466a1af8862e2db384a1b",
+        "model": {
+          "fps": 37.795394631,
+          "p50_ms": 26.45825,
+          "p95_ms": 29.1529098,
+          "rss_MiB": 407.9375
+        },
+        "e2e": {
+          "fps": 33.101918922,
+          "p50_ms": 30.209729,
+          "p95_ms": 33.9611226,
+          "rss_MiB": 443.796875
+        },
+        "640": {
+          "fps": 33.412804575,
+          "p50_ms": 29.928646,
+          "p95_ms": 36.23774135,
+          "rss_MiB": 455.53125
+        },
+        "1920": {
+          "fps": 31.387298834,
+          "p50_ms": 31.860021,
+          "p95_ms": 34.45796875,
+          "rss_MiB": 488.84375
+        },
+        "coco_val500": {
+          "num_images": 500,
+          "map50_95": 0.505611186,
+          "map50": 0.675992327,
+          "map75": 0.559430426,
+          "num_preds": 62358,
+          "eval_time_s": 15.921060542
+        },
+        "coco_holdout500": {
+          "num_images": 500,
+          "map50_95": 0.51198225,
+          "map50": 0.676247081,
+          "map75": 0.541696352,
+          "num_preds": 61445,
+          "eval_time_s": 15.865466042
+        },
+        "coco_val1000": {
+          "num_images": 1000,
+          "map50_95": 0.49791854,
+          "map50": 0.666908858,
+          "map75": 0.541050166,
+          "num_preds": 123803,
+          "eval_time_s": 31.786526584
+        }
+      },
+      "selected": "auto",
+      "artifact": {
+        "path": "runs/fourspeed/models/yolo26s_ane.mlmodelc",
+        "bytes": 19240758,
+        "sha256": "86e4f4ebcf0a2e105d5e3060441e2e589015fdafac76532d6ae5c6cd527777f0",
+        "weight_bin_sha256": "a6c18fcf8a9026ae7ec621ca64d86d0e242c88723797a977646c9b3bbcd8c7c7"
+      },
+      "parity": {
+        "frames": {
+          "matched": 83,
+          "reference": 85,
+          "candidate": 88,
+          "mean_iou": 0.993818351,
+          "max_score_delta": 0.197908252
+        },
+        "bus": {
+          "matched": 5,
+          "reference": 5,
+          "candidate": 5,
+          "mean_iou": 0.995988166,
+          "max_score_delta": 0.054040015
+        },
+        "frame_count_differences": [
+          {
+            "image_id": 139,
+            "reference": 14,
+            "ane": 13
+          },
+          {
+            "image_id": 776,
+            "reference": 2,
+            "ane": 3
+          },
+          {
+            "image_id": 885,
+            "reference": 9,
+            "ane": 8
+          },
+          {
+            "image_id": 1000,
+            "reference": 15,
+            "ane": 16
+          },
+          {
+            "image_id": 1268,
+            "reference": 8,
+            "ane": 9
+          },
+          {
+            "image_id": 1296,
+            "reference": 5,
+            "ane": 6
+          },
+          {
+            "image_id": 1425,
+            "reference": 2,
+            "ane": 3
+          }
+        ]
+      },
+      "variants": {
+        "0-10": {
+          "tanh_modules": [
+            0,
+            10
+          ],
+          "plan": {
+            "ane_ops": 367,
+            "assigned_ops": 367,
+            "constants": 920,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              355.328,
+              355.328
+            ],
+            "probe_fp16_heads": 55.7188
+          },
+          "e2e": {
+            "fps": 239.720715777,
+            "p50_ms": 4.171521,
+            "p95_ms": 8.61851185,
+            "rss_MiB": 98.21875,
+            "stage_p50_ms": [
+              0.3582705,
+              3.5883125,
+              0.1652915
+            ],
+            "stage_p95_ms": [
+              4.6235726,
+              3.7778381,
+              0.299592
+            ]
+          },
+          "model": {
+            "fps": 313.875264087,
+            "p50_ms": 3.185979,
+            "p95_ms": 3.98721075,
+            "rss_MiB": 99.78125
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.505984724,
+            "map50": 0.674039936,
+            "map75": 0.558831101,
+            "num_preds": 61591,
+            "eval_time_s": 7.841445584
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.511336588,
+            "map50": 0.676123769,
+            "map75": 0.537915751,
+            "num_preds": 60709,
+            "eval_time_s": 4.060285875
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.497276473,
+            "map50": 0.665649689,
+            "map75": 0.53794568,
+            "num_preds": 122300,
+            "eval_time_s": 11.901731459
+          },
+          "head_peak": 97.8125,
+          "delta_map50_95": -0.000642067
+        },
+        "0": {
+          "tanh_modules": [
+            0
+          ],
+          "plan": {
+            "ane_ops": 355,
+            "assigned_ops": 355,
+            "constants": 911,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              355.328,
+              355.328
+            ],
+            "probe_fp16_heads": 56.1562
+          },
+          "e2e": {
+            "fps": 266.567468026,
+            "p50_ms": 3.7513955,
+            "p95_ms": 7.8694604,
+            "rss_MiB": 94.3125,
+            "stage_p50_ms": [
+              0.3516045,
+              3.206625,
+              0.1493335
+            ],
+            "stage_p95_ms": [
+              4.31254585,
+              3.50145625,
+              0.2754104
+            ]
+          },
+          "model": {
+            "fps": 319.693145731,
+            "p50_ms": 3.1279995,
+            "p95_ms": 3.2014652,
+            "rss_MiB": 98.53125
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.505696378,
+            "map50": 0.673295136,
+            "map75": 0.558976773,
+            "num_preds": 61555,
+            "eval_time_s": 4.007175792
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.511469374,
+            "map50": 0.675825398,
+            "map75": 0.538748486,
+            "num_preds": 60725,
+            "eval_time_s": 4.717472959
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.497041042,
+            "map50": 0.665044152,
+            "map75": 0.538268984,
+            "num_preds": 122280,
+            "eval_time_s": 8.724648751
+          },
+          "head_peak": 97.8125,
+          "delta_map50_95": -0.000877498
+        },
+        "auto": {
+          "tanh_modules": [
+            0,
+            10,
+            13,
+            16
+          ],
+          "plan": {
+            "ane_ops": 431,
+            "assigned_ops": 431,
+            "constants": 968,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              355.328,
+              355.328
+            ],
+            "probe_fp16_heads": 57.0938
+          },
+          "e2e": {
+            "fps": 257.713991847,
+            "p50_ms": 3.8802705,
+            "p95_ms": 7.94665415,
+            "rss_MiB": 74.828125,
+            "stage_p50_ms": [
+              0.3302085,
+              3.411854,
+              0.1363545
+            ],
+            "stage_p95_ms": [
+              4.1882869,
+              3.5294566,
+              0.24013395
+            ]
+          },
+          "model": {
+            "fps": 293.558202831,
+            "p50_ms": 3.4064795,
+            "p95_ms": 3.53739615,
+            "rss_MiB": 79.09375
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.506232717,
+            "map50": 0.67458026,
+            "map75": 0.559792262,
+            "num_preds": 61922,
+            "eval_time_s": 4.959854208
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.51221983,
+            "map50": 0.676744027,
+            "map75": 0.539155683,
+            "num_preds": 61084,
+            "eval_time_s": 4.583236209
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.497727434,
+            "map50": 0.666576865,
+            "map75": 0.538763781,
+            "num_preds": 123006,
+            "eval_time_s": 9.543090417
+          },
+          "head_peak": 97.5,
+          "delta_map50_95": -0.000191106
+        },
+        "native": {
+          "tanh_modules": [],
+          "plan": {
+            "ane_ops": 351,
+            "assigned_ops": 351,
+            "constants": 908,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              355.328,
+              355.328
+            ],
+            "probe_fp16_heads": 56.25
+          },
+          "e2e": {
+            "fps": 285.823184348,
+            "p50_ms": 3.4986665,
+            "p95_ms": 7.6531524,
+            "rss_MiB": 81.5625,
+            "stage_p50_ms": [
+              0.3336665,
+              3.0227705,
+              0.1389375
+            ],
+            "stage_p95_ms": [
+              4.25540145,
+              3.14676665,
+              0.2519417
+            ]
+          },
+          "model": {
+            "fps": 321.330307473,
+            "p50_ms": 3.1120625,
+            "p95_ms": 3.29759375,
+            "rss_MiB": 82.28125
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.50582172,
+            "map50": 0.673431638,
+            "map75": 0.559033553,
+            "num_preds": 61562,
+            "eval_time_s": 4.489764
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.511752748,
+            "map50": 0.675785247,
+            "map75": 0.539322803,
+            "num_preds": 60732,
+            "eval_time_s": 4.552465417
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.497213917,
+            "map50": 0.665035997,
+            "map75": 0.538592267,
+            "num_preds": 122294,
+            "eval_time_s": 9.042229417
+          },
+          "head_peak": 97.875,
+          "delta_map50_95": -0.000704623
+        }
+      },
+      "stock_default_nms": {
+        "weights_sha256": "646f8bc3fe0a656803d95c294f7852321748cb29d13466a1af8862e2db384a1b",
+        "model": {
+          "fps": 40.149623998,
+          "p50_ms": 24.9068335,
+          "p95_ms": 26.24140835,
+          "rss_MiB": 415.78125
+        },
+        "e2e": {
+          "fps": 35.962571953,
+          "p50_ms": 27.8066875,
+          "p95_ms": 30.2385753,
+          "rss_MiB": 461.34375
+        },
+        "640": {
+          "fps": 34.762758254,
+          "p50_ms": 28.766417,
+          "p95_ms": 30.92924375,
+          "rss_MiB": 471.703125
+        },
+        "1920": {
+          "fps": 34.23035871,
+          "p50_ms": 29.2138335,
+          "p95_ms": 30.77942295,
+          "rss_MiB": 506.53125
+        },
+        "coco_val500": {
+          "num_images": 500,
+          "map50_95": 0.510437093,
+          "map50": 0.676816769,
+          "map75": 0.564450266,
+          "num_preds": 50185,
+          "eval_time_s": 18.048211292
+        },
+        "coco_holdout500": {
+          "num_images": 500,
+          "map50_95": 0.522591341,
+          "map50": 0.688094397,
+          "map75": 0.540738748,
+          "num_preds": 50654,
+          "eval_time_s": 17.624681833
+        },
+        "coco_val1000": {
+          "num_images": 1000,
+          "map50_95": 0.505964634,
+          "map50": 0.674462683,
+          "map75": 0.540143883,
+          "num_preds": 100839,
+          "eval_time_s": 35.672893125
+        }
+      },
+      "stock_top1000_then_limit300": {
+        "weights_sha256": "646f8bc3fe0a656803d95c294f7852321748cb29d13466a1af8862e2db384a1b",
+        "model": {
+          "fps": 36.339244802,
+          "p50_ms": 27.5184585,
+          "p95_ms": 28.66982645,
+          "rss_MiB": 436.125
+        },
+        "e2e": {
+          "fps": 33.397275757,
+          "p50_ms": 29.942562,
+          "p95_ms": 31.6494479,
+          "rss_MiB": 476.625
+        },
+        "640": {
+          "fps": 33.497891726,
+          "p50_ms": 29.852625,
+          "p95_ms": 31.20698155,
+          "rss_MiB": 483.75
+        },
+        "1920": {
+          "fps": 32.725859565,
+          "p50_ms": 30.556875,
+          "p95_ms": 32.76049135,
+          "rss_MiB": 533.765625
+        },
+        "coco_val500": {
+          "num_images": 500,
+          "map50_95": 0.505611186,
+          "map50": 0.675992327,
+          "map75": 0.559430426,
+          "num_preds": 62358,
+          "eval_time_s": 15.974573917
+        },
+        "coco_holdout500": {
+          "num_images": 500,
+          "map50_95": 0.51198225,
+          "map50": 0.676247081,
+          "map75": 0.541696352,
+          "num_preds": 61445,
+          "eval_time_s": 16.692967
+        },
+        "coco_val1000": {
+          "num_images": 1000,
+          "map50_95": 0.49791854,
+          "map50": 0.666908858,
+          "map75": 0.541050166,
+          "num_preds": 123803,
+          "eval_time_s": 32.667540917
+        }
+      },
+      "same_head_topk": {
+        "calls": 68,
+        "rows": 7236,
+        "unequal_labels": 0,
+        "max_xy_delta": 0,
+        "max_conf_delta": 1.19e-07
+      },
+      "agnostic_topk": {
+        "calls": 68,
+        "rows": 7016,
+        "unequal_labels": 0,
+        "max_xy_delta": 0,
+        "max_conf_delta": 1.19e-07
+      },
+      "speedup": 7.785469853,
+      "selected_cases": {
+        "640": {
+          "fps": 190.629747276,
+          "p50_ms": 5.245771,
+          "p95_ms": 5.60968955,
+          "rss_MiB": 76.265625,
+          "stage_p50_ms": [
+            0.34525,
+            4.553854,
+            0.3344995
+          ],
+          "stage_p95_ms": [
+            0.4835476,
+            4.7411101,
+            0.5095
+          ]
+        },
+        "1920": {
+          "fps": 165.906827224,
+          "p50_ms": 6.0274795,
+          "p95_ms": 6.34132645,
+          "rss_MiB": 69.375,
+          "stage_p50_ms": [
+            0.9813335,
+            4.6260205,
+            0.4009165
+          ],
+          "stage_p95_ms": [
+            1.1905857,
+            4.7876723,
+            0.56099105
+          ]
+        }
+      }
+    },
+    "yolo26m": {
+      "stock": {
+        "weights_sha256": "401cea9ab23ad19246ff7744859816bc599f350e93c9dd30367b6f0a0745d0b7",
+        "model": {
+          "fps": 17.28826374,
+          "p50_ms": 57.8427085,
+          "p95_ms": 58.9272774,
+          "rss_MiB": 526.859375
+        },
+        "e2e": {
+          "fps": 16.646240343,
+          "p50_ms": 60.073625,
+          "p95_ms": 61.4284854,
+          "rss_MiB": 549.734375
+        },
+        "640": {
+          "fps": 16.601121014,
+          "p50_ms": 60.236896,
+          "p95_ms": 61.4522018,
+          "rss_MiB": 559.484375
+        },
+        "1920": {
+          "fps": 16.339018291,
+          "p50_ms": 61.2031875,
+          "p95_ms": 65.4490753,
+          "rss_MiB": 350.9375
+        },
+        "coco_val500": {
+          "num_images": 500,
+          "map50_95": 0.561378988,
+          "map50": 0.722930948,
+          "map75": 0.618300576,
+          "num_preds": 55021,
+          "eval_time_s": 31.75904625
+        },
+        "coco_holdout500": {
+          "num_images": 500,
+          "map50_95": 0.566104882,
+          "map50": 0.729684691,
+          "map75": 0.607089834,
+          "num_preds": 54140,
+          "eval_time_s": 31.541194708
+        },
+        "coco_val1000": {
+          "num_images": 1000,
+          "map50_95": 0.550373059,
+          "map50": 0.716280393,
+          "map75": 0.600428132,
+          "num_preds": 109161,
+          "eval_time_s": 63.300240958
+        }
+      },
+      "selected": "0-10",
+      "artifact": {
+        "path": "runs/fourspeed/models/yolo26m_ane.mlmodelc",
+        "bytes": 41074655,
+        "sha256": "8f65e0d99bb8380ed5a25df10df0ec1a1eff9fb255eee3d7991adcf914a59828",
+        "weight_bin_sha256": "99092545c3d84c68a6f009043e6ca28adf657308748fad8ae55316e9f049ddac"
+      },
+      "parity": {
+        "frames": {
+          "matched": 93,
+          "reference": 93,
+          "candidate": 96,
+          "mean_iou": 0.993784572,
+          "max_score_delta": 0.301623493
+        },
+        "bus": {
+          "matched": 5,
+          "reference": 5,
+          "candidate": 5,
+          "mean_iou": 0.996195821,
+          "max_score_delta": 0.001694143
+        },
+        "frame_count_differences": [
+          {
+            "image_id": 139,
+            "reference": 16,
+            "ane": 17
+          },
+          {
+            "image_id": 1296,
+            "reference": 5,
+            "ane": 6
+          },
+          {
+            "image_id": 1353,
+            "reference": 6,
+            "ane": 7
+          }
+        ]
+      },
+      "variants": {
+        "0-10": {
+          "tanh_modules": [
+            0,
+            10
+          ],
+          "plan": {
+            "ane_ops": 391,
+            "assigned_ops": 391,
+            "constants": 982,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              583.944,
+              583.944
+            ],
+            "probe_fp16_heads": 34.6562
+          },
+          "e2e": {
+            "fps": 94.794214557,
+            "p50_ms": 10.549167,
+            "p95_ms": 14.70782435,
+            "rss_MiB": 87.203125,
+            "stage_p50_ms": [
+              0.3550205,
+              9.9879585,
+              0.1640625
+            ],
+            "stage_p95_ms": [
+              4.30677325,
+              10.7848048,
+              0.30296075
+            ]
+          },
+          "model": {
+            "fps": 100.967393842,
+            "p50_ms": 9.9041875,
+            "p95_ms": 10.08686635,
+            "rss_MiB": 93.703125
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.561776885,
+            "map50": 0.723189943,
+            "map75": 0.618678641,
+            "num_preds": 55346,
+            "eval_time_s": 7.822228666
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.565876884,
+            "map50": 0.730252514,
+            "map75": 0.601749207,
+            "num_preds": 54341,
+            "eval_time_s": 7.857546125
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.549967067,
+            "map50": 0.715742713,
+            "map75": 0.598255971,
+            "num_preds": 109687,
+            "eval_time_s": 15.679774791
+          },
+          "head_peak": 85.875,
+          "delta_map50_95": -0.000405992
+        },
+        "0-13-16": {
+          "tanh_modules": [
+            0,
+            13,
+            16
+          ],
+          "plan": {
+            "ane_ops": 443,
+            "assigned_ops": 443,
+            "constants": 1021,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              583.944,
+              583.944
+            ],
+            "probe_fp16_heads": 34.4375
+          },
+          "e2e": {
+            "fps": 90.292096286,
+            "p50_ms": 11.0751665,
+            "p95_ms": 15.2229455,
+            "rss_MiB": 90.4375,
+            "stage_p50_ms": [
+              0.3373125,
+              10.5678335,
+              0.154083
+            ],
+            "stage_p95_ms": [
+              4.3976604,
+              10.68009405,
+              0.3062982
+            ]
+          },
+          "model": {
+            "fps": 95.048749078,
+            "p50_ms": 10.520917,
+            "p95_ms": 11.7770673,
+            "rss_MiB": 97.03125
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.560470654,
+            "map50": 0.722366528,
+            "map75": 0.616682459,
+            "num_preds": 54966,
+            "eval_time_s": 19.946196
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.56588331,
+            "map50": 0.730200936,
+            "map75": 0.606325277,
+            "num_preds": 54070,
+            "eval_time_s": 13.617739542
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.549682912,
+            "map50": 0.71575528,
+            "map75": 0.598514841,
+            "num_preds": 109036,
+            "eval_time_s": 33.563935542
+          },
+          "head_peak": 85.125,
+          "delta_map50_95": -0.000690147
+        },
+        "0": {
+          "tanh_modules": [
+            0
+          ],
+          "plan": {
+            "ane_ops": 379,
+            "assigned_ops": 379,
+            "constants": 973,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              583.944,
+              583.944
+            ],
+            "probe_fp16_heads": 34.7188
+          },
+          "e2e": {
+            "fps": 92.139186745,
+            "p50_ms": 10.8531455,
+            "p95_ms": 15.5644101,
+            "rss_MiB": 99.21875,
+            "stage_p50_ms": [
+              0.357208,
+              10.264875,
+              0.171146
+            ],
+            "stage_p95_ms": [
+              4.3335375,
+              11.4435625,
+              0.34298575
+            ]
+          },
+          "model": {
+            "fps": 98.41772834,
+            "p50_ms": 10.160771,
+            "p95_ms": 10.39204135,
+            "rss_MiB": 100.78125
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.561252244,
+            "map50": 0.722940704,
+            "map75": 0.61819358,
+            "num_preds": 55405,
+            "eval_time_s": 20.68826825
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.565400374,
+            "map50": 0.73011933,
+            "map75": 0.601112554,
+            "num_preds": 54392,
+            "eval_time_s": 18.279778375
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.549692249,
+            "map50": 0.715701245,
+            "map75": 0.597929138,
+            "num_preds": 109797,
+            "eval_time_s": 38.968046625
+          },
+          "head_peak": 85.6875,
+          "delta_map50_95": -0.000680809
+        },
+        "auto": {
+          "tanh_modules": [
+            0,
+            10,
+            13,
+            16
+          ],
+          "plan": {
+            "ane_ops": 455,
+            "assigned_ops": 455,
+            "constants": 1030,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              583.944,
+              583.944
+            ],
+            "probe_fp16_heads": 34.5312
+          },
+          "e2e": {
+            "fps": 86.068085795,
+            "p50_ms": 11.6187085,
+            "p95_ms": 15.4988476,
+            "rss_MiB": 101.171875,
+            "stage_p50_ms": [
+              0.3579375,
+              10.7058125,
+              0.166917
+            ],
+            "stage_p95_ms": [
+              4.3366979,
+              11.36377675,
+              0.3158375
+            ]
+          },
+          "model": {
+            "fps": 94.69865562,
+            "p50_ms": 10.559812,
+            "p95_ms": 10.7818351,
+            "rss_MiB": 107.84375
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.561107175,
+            "map50": 0.722931367,
+            "map75": 0.61756674,
+            "num_preds": 54928,
+            "eval_time_s": 9.753304541
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.565801306,
+            "map50": 0.730263011,
+            "map75": 0.605731572,
+            "num_preds": 54056,
+            "eval_time_s": 9.479693541
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.549813203,
+            "map50": 0.716000293,
+            "map75": 0.598508031,
+            "num_preds": 108984,
+            "eval_time_s": 19.232998082
+          },
+          "head_peak": 85.8125,
+          "delta_map50_95": -0.000559856
+        },
+        "native": {
+          "tanh_modules": [],
+          "plan": {
+            "ane_ops": 375,
+            "assigned_ops": 375,
+            "constants": 970,
+            "max_fp16_rank": 4,
+            "probe_fp32_before_after": [
+              583.944,
+              583.944
+            ],
+            "probe_fp16_heads": 34.75
+          },
+          "e2e": {
+            "fps": 98.835187778,
+            "p50_ms": 10.117854,
+            "p95_ms": 14.20612915,
+            "rss_MiB": 92.859375,
+            "stage_p50_ms": [
+              0.3430005,
+              9.551625,
+              0.161146
+            ],
+            "stage_p95_ms": [
+              4.1891253,
+              9.8220396,
+              0.3039622
+            ]
+          },
+          "model": {
+            "fps": 104.908401852,
+            "p50_ms": 9.532125,
+            "p95_ms": 9.7252708,
+            "rss_MiB": 103.0
+          },
+          "coco_val500": {
+            "num_images": 500,
+            "map50_95": 0.560989294,
+            "map50": 0.722792826,
+            "map75": 0.617961059,
+            "num_preds": 55386,
+            "eval_time_s": 8.517660208
+          },
+          "coco_holdout500": {
+            "num_images": 500,
+            "map50_95": 0.56570682,
+            "map50": 0.730185593,
+            "map75": 0.601580952,
+            "num_preds": 54383,
+            "eval_time_s": 9.023884792
+          },
+          "coco_val1000": {
+            "num_images": 1000,
+            "map50_95": 0.549607397,
+            "map50": 0.71557406,
+            "map75": 0.597933038,
+            "num_preds": 109769,
+            "eval_time_s": 17.541545
+          },
+          "head_peak": 85.5625,
+          "delta_map50_95": -0.000765662
+        }
+      },
+      "stock_default_nms": {
+        "weights_sha256": "401cea9ab23ad19246ff7744859816bc599f350e93c9dd30367b6f0a0745d0b7",
+        "model": {
+          "fps": 16.091593349,
+          "p50_ms": 62.14425,
+          "p95_ms": 63.9462274,
+          "rss_MiB": 506.421875
+        },
+        "e2e": {
+          "fps": 14.791468071,
+          "p50_ms": 67.6065415,
+          "p95_ms": 70.25732355,
+          "rss_MiB": 538.40625
+        },
+        "640": {
+          "fps": 14.929049803,
+          "p50_ms": 66.9834995,
+          "p95_ms": 70.1010667,
+          "rss_MiB": 563.15625
+        },
+        "1920": {
+          "fps": 15.050579353,
+          "p50_ms": 66.442625,
+          "p95_ms": 70.17695625,
+          "rss_MiB": 596.734375
+        },
+        "coco_val500": {
+          "num_images": 500,
+          "map50_95": 0.572096729,
+          "map50": 0.737240448,
+          "map75": 0.629389215,
+          "num_preds": 43871,
+          "eval_time_s": 33.336551709
+        },
+        "coco_holdout500": {
+          "num_images": 500,
+          "map50_95": 0.568950637,
+          "map50": 0.737190942,
+          "map75": 0.609608692,
+          "num_preds": 43317,
+          "eval_time_s": 33.131301541
+        },
+        "coco_val1000": {
+          "num_images": 1000,
+          "map50_95": 0.553819024,
+          "map50": 0.72281593,
+          "map75": 0.60377816,
+          "num_preds": 87188,
+          "eval_time_s": 66.46785325
+        }
+      },
+      "stock_top1000_then_limit300": {
+        "weights_sha256": "401cea9ab23ad19246ff7744859816bc599f350e93c9dd30367b6f0a0745d0b7",
+        "model": {
+          "fps": 17.218761132,
+          "p50_ms": 58.0761875,
+          "p95_ms": 58.6651479,
+          "rss_MiB": 503.15625
+        },
+        "e2e": {
+          "fps": 16.64222354,
+          "p50_ms": 60.0881245,
+          "p95_ms": 60.90702675,
+          "rss_MiB": 523.328125
+        },
+        "640": {
+          "fps": 16.678306735,
+          "p50_ms": 59.958125,
+          "p95_ms": 60.7439104,
+          "rss_MiB": 523.484375
+        },
+        "1920": {
+          "fps": 16.405231126,
+          "p50_ms": 60.9561665,
+          "p95_ms": 61.3776452,
+          "rss_MiB": 543.59375
+        },
+        "coco_val500": {
+          "num_images": 500,
+          "map50_95": 0.561378988,
+          "map50": 0.722930948,
+          "map75": 0.618300576,
+          "num_preds": 55021,
+          "eval_time_s": 32.542283792
+        },
+        "coco_holdout500": {
+          "num_images": 500,
+          "map50_95": 0.566104882,
+          "map50": 0.729684691,
+          "map75": 0.607089834,
+          "num_preds": 54140,
+          "eval_time_s": 31.446131708
+        },
+        "coco_val1000": {
+          "num_images": 1000,
+          "map50_95": 0.550373059,
+          "map50": 0.716280393,
+          "map75": 0.600428132,
+          "num_preds": 109161,
+          "eval_time_s": 63.9884155
+        }
+      },
+      "same_head_topk": {
+        "calls": 68,
+        "rows": 7147,
+        "unequal_labels": 0,
+        "max_xy_delta": 0,
+        "max_conf_delta": 6e-08
+      },
+      "agnostic_topk": {
+        "calls": 68,
+        "rows": 6809,
+        "unequal_labels": 0,
+        "max_xy_delta": 0,
+        "max_conf_delta": 6e-08
+      },
+      "speedup": 5.694632097,
+      "selected_cases": {
+        "640": {
+          "fps": 74.551293471,
+          "p50_ms": 13.4135835,
+          "p95_ms": 13.8200896,
+          "rss_MiB": 94.265625,
+          "stage_p50_ms": [
+            0.3674795,
+            12.6401455,
+            0.3908545
+          ],
+          "stage_p95_ms": [
+            0.5126896,
+            12.89428125,
+            0.5886107
+          ]
+        },
+        "1920": {
+          "fps": 71.822417349,
+          "p50_ms": 13.9232295,
+          "p95_ms": 14.44741695,
+          "rss_MiB": 68.375,
+          "stage_p50_ms": [
+            0.989,
+            12.564,
+            0.403854
+          ],
+          "stage_p95_ms": [
+            1.33573125,
+            12.7848527,
+            0.6233694
+          ]
+        },
+        "slow": {
+          "e2e": {
+            "fps": 72.53078025,
+            "p50_ms": 13.78725,
+            "p95_ms": 19.5606202,
+            "rss_MiB": 117.140625,
+            "stage_p50_ms": [
+              0.4417915,
+              12.796021,
+              0.4000415
+            ],
+            "stage_p95_ms": [
+              6.14536695,
+              13.2644979,
+              0.6644396
+            ]
+          }
+        },
+        "nobuf": {
+          "e2e": {
+            "fps": 76.590450488,
+            "p50_ms": 13.056458,
+            "p95_ms": 18.423058,
+            "rss_MiB": 103.109375,
+            "stage_p50_ms": [
+              0.371292,
+              12.130125,
+              0.2676045
+            ],
+            "stage_p95_ms": [
+              5.30673685,
+              12.85750625,
+              0.55486525
+            ]
+          }
+        }
+      }
+    }
+  },
+  "smoke": {
+    "yolov8n": {
+      "nc": 80,
+      "imgsz": 640,
+      "weights_sha256": "f59b3d833e2ff32e194b5bb8e08d211dc7c5bdf144b90d2c8412c47ccfc83b36",
+      "bus": {
+        "matched": 5,
+        "reference": 5,
+        "candidate": 5,
+        "mean_iou": 0.992751255,
+        "max_score_delta": 0.017221004
+      },
+      "frames": {
+        "matched": 74,
+        "reference": 74,
+        "candidate": 74,
+        "mean_iou": 0.995632527,
+        "max_score_delta": 0.021620035
+      },
+      "noise": {
+        "matched": 0,
+        "reference": 0,
+        "candidate": 0,
+        "mean_iou": 1.0,
+        "max_score_delta": 0.0
+      },
+      "plan": {
+        "ane_ops": 194,
+        "assigned_ops": 194,
+        "constants": 548,
+        "max_fp16_rank": 4,
+        "probe_fp32_before_after": [
+          83.7524,
+          83.7524
+        ],
+        "probe_fp16_heads": 27.1406
+      }
+    },
+    "custom3": {
+      "nc": 3,
+      "imgsz": 416,
+      "weights_sha256": "dad0bff4d5e6f215410dd9d5aaa08a6d64dfb726d191261293235fa90068b856",
+      "names": [
+        "person",
+        "car",
+        "bus"
+      ],
+      "bus": {
+        "matched": 5,
+        "reference": 5,
+        "candidate": 5,
+        "mean_iou": 0.989624858,
+        "max_score_delta": 0.002639532
+      },
+      "frames": {
+        "matched": 31,
+        "reference": 32,
+        "candidate": 31,
+        "mean_iou": 0.993679272,
+        "max_score_delta": 0.005743355
+      },
+      "noise": {
+        "matched": 0,
+        "reference": 0,
+        "candidate": 0,
+        "mean_iou": 1.0,
+        "max_score_delta": 0.0
+      },
+      "plan": {
+        "ane_ops": 194,
+        "assigned_ops": 194,
+        "constants": 548,
+        "max_fp16_rank": 4,
+        "probe_fp32_before_after": [
+          93.3091,
+          93.3091
+        ],
+        "probe_fp16_heads": 35.875
+      }
+    },
+    "yolo12n": {
+      "nc": 80,
+      "imgsz": 640,
+      "weights_sha256": "419ff3dca37d69bacc93a50fa0c186a1c6f9fe62fae0f108b0872829689e9ca6",
+      "bus": {
+        "matched": 5,
+        "reference": 5,
+        "candidate": 5,
+        "mean_iou": 0.998032987,
+        "max_score_delta": 0.002883136
+      },
+      "frames": {
+        "matched": 69,
+        "reference": 70,
+        "candidate": 70,
+        "mean_iou": 0.995033345,
+        "max_score_delta": 0.0223701
+      },
+      "noise": {
+        "matched": 0,
+        "reference": 0,
+        "candidate": 0,
+        "mean_iou": 1.0,
+        "max_score_delta": 0.0
+      },
+      "plan": {
+        "ane_ops": 715,
+        "assigned_ops": 715,
+        "constants": 1357,
+        "max_fp16_rank": 4,
+        "probe_fp32_before_after": [
+          69.9814,
+          69.9814
+        ],
+        "probe_fp16_heads": 17.4531
+      }
+    },
+    "custom1": {
+      "imgsz": 96,
+      "nc": 1,
+      "plan": {
+        "ane_ops": 194,
+        "assigned_ops": 194,
+        "constants": 548,
+        "max_fp16_rank": 4,
+        "probe_fp32_before_after": [
+          101.357,
+          101.357
+        ],
+        "probe_fp16_heads": 39.0625
+      }
+    },
+    "fp32_yaml_rewrite": {
+      "imgsz": 160,
+      "nc": 3,
+      "passed": [
+        "yolov8n",
+        "yolov8s",
+        "yolov8m",
+        "yolov8l",
+        "yolov8x",
+        "yolo11n",
+        "yolo11s",
+        "yolo11m",
+        "yolo11l",
+        "yolo11x",
+        "yolo12n",
+        "yolo12s",
+        "yolo12m",
+        "yolo12l",
+        "yolo12x",
+        "yolo26n",
+        "yolo26s",
+        "yolo26m",
+        "yolo26l",
+        "yolo26x"
+      ]
+    }
+  },
+  "checks": {
+    "legacy_r9_bus_bitwise_equal": true,
+    "optional_four_bundle_zip_integrity": true,
+    "custom3_checkpoint": "YOLOv8n subset of class projection rows 0, 2 and 5 (person, car, bus), 416 square. Custom1 uses row 0 at 96 square.",
+    "standalone": "Archive extracted, all source and model files quarantined, python -B -S with NumPy only. Default and three external paths, RGB and BGR bus compared to pre-package predictions."
+  },
+  "archive": {
+    "path": "runs/fourspeed/yolovfast.zip",
+    "bytes": 17593845,
+    "sha256": "07317a7b07fde2c089418c3133e906fcbdc0d298f7fcd3d2f6b59dc0a0bf3bf6",
+    "quarantined_files": 39,
+    "mach_o_files": 0,
+    "bus_rgb_bgr_identical": {
+      "yolo11s": 5,
+      "yolo11x": 5,
+      "yolo26s": 5,
+      "yolo26m": 5
+    }
+  }
+}
