@@ -4,33 +4,26 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 export MACOSX_DEPLOYMENT_TARGET=15.0 LC_ALL=C COPYFILE_DISABLE=1 TZ=UTC
 cd "$(dirname "$0")/.."
 src=src/yolo_patch_forge/fourspeed
-native=$src/native_metal
 runs=runs/fourspeed
-model=$runs/coreml/yolo11s_r8_b1.mlmodelc
+model=$runs/coreml/yolo11s_r9_b1.mlmodelc
 if [[ ! -f "$model/weights/weight.bin" ]]; then
-  echo "Missing $model. Compile the R8 batch-one model first." >&2
+  echo "Missing $model. Run python -m yolo_patch_forge.fourspeed.yolovfast_pkg.export $runs/yolo11s.pt --out $model first." >&2
   exit 1
 fi
 stage=$(mktemp -d "$runs/.yolovfast.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 out=$stage/yolovfast
-mkdir -p "$out/_bin" "$out/_models"
-cp "$src/yolovfast_pkg/"{__init__.py,detector.py,export.py,USAGE.md} "$out/"
+mkdir -p "$out/_models"
+cp "$src/yolovfast_pkg/"{__init__.py,_objc.py,_image.py,_resize.py,_decode.py,detector.py,export.py,USAGE.md} "$out/"
 cp -R "$model" "$out/_models/yolo11s_ane.mlmodelc"
 find "$out" -name __pycache__ -prune -exec rm -rf {} +
 find "$out" -name .DS_Store -delete
 
-lib=$out/_bin/fourspeed_metal.dylib
-xcrun clang++ -arch arm64 -Werror -std=c++17 -O3 -ffp-contract=off -fobjc-arc \
-  -dynamiclib -install_name @rpath/fourspeed_metal.dylib -Wl,-dead_strip \
-  -Wl,-exported_symbol,_fs_coreml_create -Wl,-exported_symbol,_fs_coreml_destroy \
-  -Wl,-exported_symbol,_fs_coreml_last_error -Wl,-exported_symbol,_fs_coreml_detect \
-  -I"$native" "$src/yolovfast_pkg/ane_engine.mm" "$native/"{coreml_engine,prepost}.mm \
-  -framework CoreML -framework CoreVideo -framework Accelerate \
-  -framework Foundation -framework Metal -o "$lib"
-codesign --force --sign - "$lib"
-codesign --verify --strict "$lib"
-otool -D "$lib" | grep -Fx '@rpath/fourspeed_metal.dylib'
+types=$(find "$out" -type f -exec file {} +)
+if grep -Eq 'Mach-O|ELF |PE32|\.(so|dylib|metallib):' <<< "$types" || [[ -n "$(find "$out" -type f -perm +111)" ]]; then
+  echo "Unexpected executable or native library" >&2
+  exit 1
+fi
 if grep -ralF '/Users/' "$out" || [[ -n "$(find "$out" -type l)" ]]; then
   echo "Nonportable bundle contents" >&2
   exit 1

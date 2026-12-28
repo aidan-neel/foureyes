@@ -1,7 +1,7 @@
 # yolovfast
 
 Copy the entire folder into your project. Use arm64 Python on Apple Silicon
-with macOS 15+ and NumPy (`python3 -m pip install numpy`). The bundled YOLO11s
+with macOS 15+ and NumPy. The bundled YOLO11s
 uses Core ML automatic placement optimized for the Neural Engine.
 
 ```python
@@ -15,11 +15,18 @@ with Detector(conf=0.25, iou=0.45, max_det=300) as det:
 ```
 
 Use one detector per thread. Pass H × W × 3 uint8 arrays. Packed RGB and BGR
-go directly to the native engine. Strided inputs are packed automatically.
+use Apple system frameworks through ctypes. Strided inputs are packed automatically.
 Results are independent N × 6 float32 arrays in original pixel coordinates.
 Consume borrowed views (`copy=False`) before the next call. `YOLO` aliases `Detector`.
 
 Benchmark with `python3 -c "from yolovfast import Detector; Detector().benchmark()"`.
+
+The default resize follows R8 arm64 OpenCV rounding. Set `exact_resize=False`
+to use vImage scaling instead. This can change scores and coordinates.
+The benchmark returns median stage times in milliseconds under `stage_p50_ms`.
+Core ML uses persistent output buffers by default. The default `fast=True`
+requests FastPrediction and infrequent reshaping, and `backings=False` lets
+Core ML allocate outputs. Use R9 models with six heads and three logit maxima.
 
 ## Optional export
 
@@ -36,7 +43,3 @@ Pass `Detector(model_path="custom.mlmodelc")` or export directly to
 `yolovfast/_models/yolo11s_ane.mlmodelc` to replace the default.
 In Python, `from yolovfast import export_weights` and call
 `export_weights("my_weights.pt")` to compile beside the checkpoint.
-
-If macOS blocks a downloaded copy, verify the source and SHA-256 first.
-Only for a trusted copy, run `xattr -dr com.apple.quarantine yolovfast`
-from the containing directory.

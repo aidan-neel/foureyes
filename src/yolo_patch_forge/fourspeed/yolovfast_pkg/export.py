@@ -1,4 +1,4 @@
-"""Optional YOLO11s R8 export. All conversion dependencies stay off the inference path."""
+"""Optional YOLO11s R9 export. All conversion dependencies stay off the inference path."""
 
 import argparse
 import subprocess
@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def _prepare(model):
+def _prepare(model, modules, split, stem):
     import torch
     from torch import nn
 
@@ -69,6 +69,28 @@ def _prepare(model):
             # Avoid the M2 ANE fused SiLU approximation without changing the weights.
             return x * (torch.tanh(x * 0.5) * 0.5 + 0.5)
 
+    class Stem(nn.Module):
+        def forward(self, x):
+            if stem == "exp":
+                return x / (1 + torch.exp(-x))
+            return x * torch.sigmoid(x)
+
+    class Projection(nn.Module):
+        def __init__(self, layer, channels):
+            super().__init__()
+            self.low, self.high = (
+                nn.Conv2d(n, layer.conv.out_channels, 1, bias=i == 0)
+                for i, n in enumerate((channels, layer.conv.in_channels - channels))
+            )
+            self.low.weight.copy_(layer.conv.weight[:, :channels])
+            self.low.bias.copy_(layer.conv.bias)
+            self.high.weight.copy_(layer.conv.weight[:, channels:])
+            self.act = layer.act
+
+        def forward(self, pair):
+            a, b = pair
+            return self.act(nn.functional.interpolate(self.low(a), scale_factor=2) + self.high(b))
+
     class RawHeads(nn.Module):
         def __init__(self, orig):
             super().__init__()
@@ -76,15 +98,17 @@ def _prepare(model):
             self.cv2, self.cv3 = orig.cv2, orig.cv3
 
         def forward(self, feats):
-            return tuple(
+            heads = tuple(
                 branch[i](x) for branch in (self.cv2, self.cv3) for i, x in enumerate(feats)
             )
+
+            return heads + tuple(x.amax(dim=1, keepdim=True) for x in heads[3:])
 
     model.eval()
     layers = model.model
     head = layers[-1]
     if getattr(head, "nc", None) != 80:
-        raise ValueError("The native decoder requires exactly 80 classes (nc=80)")
+        raise ValueError("The decoder requires exactly 80 classes (nc=80)")
     if (
         len(layers) != 24
         or type(head).__name__ != "Detect"
@@ -102,10 +126,17 @@ def _prepare(model):
             layers[i] = FoldedBottleneckC3k2(layer)
         elif type(inner).__name__ == "C3k":
             layer.m[0] = FusedC3k(inner)
-    layers[0].act = TanhSiLU()
-    for module in layers[10:17].modules():
-        if isinstance(getattr(module, "act", None), nn.SiLU):
-            module.act = TanhSiLU()
+    for i in modules:
+        for module in layers[i].modules():
+            if isinstance(getattr(module, "act", None), nn.SiLU):
+                module.act = Stem() if i == 0 and stem != "tanh" else TanhSiLU()
+    if split:
+        for i, channels in ((13, 512), (16, 256)):
+            for j in (i - 2, i - 1):
+                old = layers[j]
+                layers[j] = nn.Identity()
+                layers[j].i, layers[j].f = old.i, old.f
+            layers[i].cv1 = Projection(layers[i].cv1, channels)
     block = layers[10].m[0]
     block.attn = SpatialAttention(block.attn)
     layers[23] = RawHeads(head)
@@ -114,6 +145,10 @@ def _prepare(model):
 
 def export_weights(weights_pt, out_dir=None):
     """Compile a trusted checkpoint to a .mlmodelc directory and return its path."""
+    return _compile(weights_pt, out_dir, (0, 10, 13, 16), False, False, "tanh")
+
+
+def _compile(weights_pt, out_dir, modules, image, split, stem):
     weights = Path(weights_pt).expanduser().resolve(strict=True)
     dest = Path(out_dir).expanduser() if out_dir else weights.with_suffix(".mlmodelc")
     if weights.suffix != ".pt" or dest.suffix != ".mlmodelc":
@@ -127,13 +162,18 @@ def export_weights(weights_pt, out_dir=None):
     from ultralytics import YOLO
 
     with torch.no_grad():
-        model = _prepare(YOLO(str(weights)).model)
+        model = _prepare(YOLO(str(weights)).model, modules, split, stem)
         x = torch.zeros(1, 3, 640, 640)
         traced = torch.jit.trace(model, x)
     package = ct.convert(
         traced,
-        inputs=[ct.TensorType(name="rgb", shape=x.shape, dtype=np.float16)],
-        outputs=[ct.TensorType(name=f"head{i}", dtype=np.float16) for i in range(6)],
+        inputs=[
+            ct.ImageType(name="rgb", shape=x.shape, scale=1 / 255)
+            if image
+            else ct.TensorType(name="rgb", shape=x.shape, dtype=np.float16)
+        ],
+        outputs=[ct.TensorType(name=f"head{i}", dtype=np.float16) for i in range(6)]
+        + [ct.TensorType(name=f"p{i}_max", dtype=np.float16) for i in (3, 4, 5)],
         convert_to="mlprogram",
         compute_precision=ct.precision.FLOAT16,
         minimum_deployment_target=ct.target.macOS15,

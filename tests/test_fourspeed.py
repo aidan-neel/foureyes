@@ -138,3 +138,35 @@ def test_standalone_mac_buffers_and_color(monkeypatch) -> None:
                     detector(rgb, max_det=limit)
         with np.testing.assert_raises(RuntimeError):
             detector(rgb)
+
+
+def test_yolovfast_sparse_nms_and_strides():
+    from yolo_patch_forge.fourspeed.yolovfast_pkg._decode import decode
+
+    # Core ML may pad each output row to a multiple of 32 elements.
+    heads = [
+        np.full((c, side, (side + 31) // 32 * 32), -20, np.float16)[:, :, :side]
+        for c in (64, 80, 1)
+        for side in (80, 40, 20)
+    ]
+    out = np.empty((3, 6), np.float32)
+    assert decode(heads, 0.25, 0.45, out, 640, 480).shape == (0, 6)
+    for x, label in ((10, 0), (11, 0), (12, 3)):
+        heads[5][label, 10, x] = heads[8][0, 10, x] = 2
+    rows = decode(heads, 0.25, 0.45, out, 640, 480)
+    np.testing.assert_array_equal(rows[:, 5], [0, 3])
+    np.testing.assert_array_equal(rows[0, :4], [96, 16, 576, 480])
+    assert len(decode(heads, 1, 0.45, out, 640, 480)) == 0
+    assert len(decode(heads, 0.25, 0.45, out[:1], 640, 480)) == 1
+
+
+def test_yolovfast_resize_rounds_each_axis():
+    from yolo_patch_forge.fourspeed.yolovfast_pkg._resize import resize
+
+    pixels = np.array([[0, 1], [0, 0]], np.uint8)
+    rgb = np.repeat(pixels[:, :, None], 3, axis=2)
+    np.testing.assert_array_equal(resize(rgb, 1, 1), np.ones((1, 1, 3), np.uint8))
+    large = np.arange(18 * 12 * 3, dtype=np.uint16).astype(np.uint8).reshape(18, 12, 3)
+    np.testing.assert_array_equal(resize(large, 4, 6), large[1::3, 1::3])
+    constant = np.full((37, 57, 3), 114, np.uint8)
+    np.testing.assert_array_equal(resize(constant, 640, 415), np.full((415, 640, 3), 114))

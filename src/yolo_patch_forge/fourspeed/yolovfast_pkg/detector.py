@@ -1,12 +1,12 @@
-"""NumPy interface to the FourSpeed R8 batch-one Core ML engine."""
+"""NumPy interface to the FourSpeed R9 batch-one Core ML engine."""
 
-import ctypes as ct
-import os
 from operator import index as integer_index
 from pathlib import Path
 from time import perf_counter_ns
 
 import numpy as np
+
+from ._decode import decode
 
 _ROOT = Path(__file__).resolve().parent
 _MODEL = _ROOT / "_models" / "yolo11s_ane.mlmodelc"
@@ -95,19 +95,22 @@ COCO_NAMES = (
 )
 
 
-def _bind(lib, name, result, *args):
-    fn = getattr(lib, name)
-    fn.argtypes = args
-    fn.restype = result
-    return fn
-
-
 class Detector:
     """Use one detector per thread. With copy=False, results expire on the next call."""
 
     _ctx = None
 
-    def __init__(self, model_path=None, conf=0.25, iou=0.45, max_det=300):
+    def __init__(
+        self,
+        model_path=None,
+        conf=0.25,
+        iou=0.45,
+        max_det=300,
+        *,
+        fast=True,
+        backings=True,
+        exact_resize=True,
+    ):
         if not (0 <= conf <= 1 and 0 <= iou <= 1):
             raise ValueError("conf and iou must be in [0, 1]")
         capacity = integer_index(max_det)
@@ -116,20 +119,14 @@ class Detector:
         model = _MODEL if model_path is None else Path(model_path).expanduser().resolve()
         if not model.is_dir():
             raise FileNotFoundError(model)
-        lib = ct.CDLL(str(_ROOT / "_bin" / "fourspeed_metal.dylib"))
-        p, s, i, f = ct.c_void_p, ct.c_char_p, ct.c_int, ct.c_float
-        self._destroy = _bind(lib, "fs_coreml_destroy", None, p)
-        self._error = _bind(lib, "fs_coreml_last_error", s)
-        self._run = _bind(lib, "fs_coreml_detect", i, p, p, i, i, i, f, f, i, p, p)
-        self._ms = (ct.c_double * 4)()
+        from . import _objc
+        from ._image import Letterbox
+
+        self._objc = _objc
+        self._ctx = _objc.Model(model, fast, backings)
+        self._letterbox = Letterbox(self._ctx, exact_resize)
         self._conf, self._iou = float(conf), float(iou)
-        self._capacity = capacity
-        self._out = np.empty((capacity, 6), dtype=np.float32)
-        self._out_ptr = self._out.ctypes.data
-        create = _bind(lib, "fs_coreml_create", p, s, s, i, i, i)
-        self._ctx = create(None, os.fsencode(model), 1, 1, 0)
-        if not self._ctx:
-            raise RuntimeError(self._error().decode())
+        self._out = np.empty((capacity, 6), np.float32)
 
     def detect_rgb(self, rgb_u8, *, copy=True):
         """Return float32 pixel rows [x1, y1, x2, y2, confidence, class ID]."""
@@ -154,26 +151,22 @@ class Detector:
             raise ValueError("expected dimensions in [1, 16384]")
         if not arr.flags.c_contiguous:
             arr = np.ascontiguousarray(arr)
-        n = self._run(
-            self._ctx,
-            arr.ctypes.data,
-            w,
-            h,
-            bgr,
-            self._conf,
-            self._iou,
-            self._capacity,
-            self._out_ptr,
-            self._ms,
-        )
-        if n < 0:
-            raise RuntimeError(self._error().decode())
-        result = self._out[:n]
-        return result.copy() if copy else result
+        pool = self._objc.push()
+        try:
+            start = perf_counter_ns()
+            self._letterbox(arr, bgr)
+            mid = perf_counter_ns()
+            heads = self._ctx.forward()
+            end = perf_counter_ns()
+            result = decode(heads, self._conf, self._iou, self._out, w, h)
+            self._ms = ((mid - start) / 1e6, (end - mid) / 1e6, (perf_counter_ns() - end) / 1e6)
+            return result.copy() if copy else result
+        finally:
+            self._objc.pop(pool)
 
     def close(self):
         if self._ctx:
-            self._destroy(self._ctx)
+            self._ctx.close()
             self._ctx = None
 
     def __enter__(self):
@@ -194,14 +187,27 @@ class Detector:
         for _ in range(warmup):
             detect(frame)
         times = np.empty(iters)
+        stages = np.empty((iters, 3))
         for i in range(iters):
             start = perf_counter_ns()
             detect(frame)
             times[i] = (perf_counter_ns() - start) / 1e6
+            stages[i] = self._ms
         p50, p95 = np.percentile(times, (50, 95))
         fps = 1000 / times.mean()
         print(f"{fps:.3f} FPS | p50 {p50:.4f} ms | p95 {p95:.4f} ms")
-        return {"fps": float(fps), "p50_ms": float(p50), "p95_ms": float(p95)}
+        return {
+            "fps": float(fps),
+            "p50_ms": float(p50),
+            "p95_ms": float(p95),
+            "stage_p50_ms": dict(
+                zip(
+                    ("letterbox", "forward", "post"),
+                    np.median(stages, axis=0).tolist(),
+                    strict=True,
+                )
+            ),
+        }
 
 
 YOLO = Detector
