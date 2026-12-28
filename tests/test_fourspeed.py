@@ -77,3 +77,37 @@ def test_ir_v2_schema_if_present() -> None:
 def test_algebraic_fusion_classes_importable() -> None:
     assert FoldedBottleneckC3k2 is not None
     assert FusedC3k is not None
+
+
+def test_coreml_preallocated_io_if_present() -> None:
+    from yolo_patch_forge.fourspeed.coreml_engine import BUILD, ROOT, CoreML
+
+    if not (BUILD / "fourspeed_metal.dylib").exists():
+        return
+    rng = np.random.default_rng(42)
+    for version in (6, 7):
+        if not (ROOT / f"yolo11s_r{version}_b1.mlmodelc").exists():
+            continue
+        with CoreML(version) as engine:
+            for h, w in ((427, 640), (307, 288), (302, 500)):
+                rgb = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+                expected = letterbox_rgb(rgb)[0]
+                actual = engine.letterbox(rgb)[0].transpose(1, 2, 0)
+                np.testing.assert_array_equal(np.rint(actual.astype(np.float32) * 255), expected)
+
+            def snapshot():
+                out = engine.output
+                return [x.copy() for x in (out if isinstance(out, tuple) else (out,))]
+
+            engine.run_e2e_rgb(rgb)
+            first = snapshot()
+            x = engine.input.copy()
+            engine.input.fill(0)
+            engine.run_fp16(x)
+            for before, after in zip(first, snapshot(), strict=True):
+                assert np.isfinite(before).all()
+                np.testing.assert_array_equal(before, after)
+            with np.testing.assert_raises(ValueError):
+                engine.run_fp16(x.astype(np.float32))
+            with np.testing.assert_raises(ValueError):
+                engine.letterbox(rgb[:, ::-1])

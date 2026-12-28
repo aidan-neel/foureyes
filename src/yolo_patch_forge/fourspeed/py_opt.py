@@ -168,6 +168,22 @@ def build_yolo11s_fp16(
 ) -> nn.Module:
     """Load fused YOLO11s, apply FP16/NHWC + guards + optional exact algebraic fusions."""
     dev = torch.device("cuda:0") if device is None else device
+    model = build_fused_yolo11s(weights_path, guarded, algebraic_fusion, use_sdpa)
+    model = model.to(device=dev, dtype=torch.float16)
+    if guarded:
+        # Keep Detect anchors/strides/dfl_bins in FP32
+        det = model.model[23]
+        det.stride = det.stride.float()
+        det.dfl_bins = det.dfl_bins.float()
+        det.anchors = det.anchors.float()
+        det.strides_grid = det.strides_grid.float()
+
+    if channels_last:
+        model = model.to(memory_format=torch.channels_last)
+    return model
+
+
+def build_fused_yolo11s(weights_path, guarded=True, algebraic_fusion=True, use_sdpa=False):
     yolo = YOLO(weights_path)
     model = yolo.model.eval()
     model.fuse()
@@ -195,17 +211,6 @@ def build_yolo11s_fp16(
                 elif inner.__class__.__name__ == "C3k":
                     mod.m[0] = FusedC3k(inner)
 
-    model = model.to(device=dev, dtype=torch.float16)
-    if guarded:
-        # Keep Detect anchors/strides/dfl_bins in FP32
-        det = model.model[23]
-        det.stride = det.stride.float()
-        det.dfl_bins = det.dfl_bins.float()
-        det.anchors = det.anchors.float()
-        det.strides_grid = det.strides_grid.float()
-
-    if channels_last:
-        model = model.to(memory_format=torch.channels_last)
     return model
 
 
