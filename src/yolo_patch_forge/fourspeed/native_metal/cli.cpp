@@ -83,7 +83,7 @@ struct Options {
   std::string backend = "both";
   Path image;
   float conf = .25f, iou = .45f;
-  bool b8 = false;
+  bool b8 = false, bench = false, bgr = false;
 };
 
 float threshold(const std::string &value) {
@@ -102,8 +102,14 @@ Options parse(int argc, char **argv) {
       opt.b8 = true;
       continue;
     }
-    if (flag == "--bench")
+    if (flag == "--bench") {
+      opt.bench = true;
       continue;
+    }
+    if (flag == "--bgr") {
+      opt.bgr = true;
+      continue;
+    }
     if (++i == argc || !*argv[i])
       throw std::runtime_error("missing value for " + flag);
     if (flag == "--backend")
@@ -157,10 +163,9 @@ struct Detector {
   int detect(const Image &im, const Options &opt) {
     double ms[4];
     auto p = handle.get();
-    return check(ane ? fs_coreml_run_e2e_rgb(p, im.rgb.data(), im.w, im.h, 0,
-                                             opt.conf, opt.iou, boxes[0], ms)
-                     : fs_metal_run_e2e_rgb(p, im.rgb.data(), im.w, im.h, opt.conf,
-                                            opt.iou, 300, 0, boxes[0], ms));
+    auto detect = ane ? fs_coreml_detect : fs_metal_detect;
+    return check(detect(p, im.rgb.data(), im.w, im.h, opt.bgr, opt.conf,
+                        opt.iou, 300, boxes[0], ms));
   }
 };
 
@@ -198,13 +203,13 @@ void run(bool ane, const Path &models, const Image &im, const Options &opt) {
     Detector d(ane, 1, models);
     int count;
     double ms = timed([&] { count = d.detect(im, opt); });
-    printf("First RGB inference %.3f ms, %d detections\n", ms, count);
+    printf("First %s inference %.3f ms, %d detections\n", opt.bgr ? "BGR" : "RGB", ms, count);
     for (int i = 0; i < count; ++i) {
       auto b = d.boxes[i];
       printf("  %-15s %.4f  [%.1f, %.1f, %.1f, %.1f]\n",
              classes[int(b[5])], b[4], b[0], b[1], b[2], b[3]);
     }
-    if (!opt.image.empty())
+    if (!opt.image.empty() && !opt.bench)
       return;
     auto data = static_cast<uint16_t *>((ane ? fs_coreml_buffer : fs_metal_buffer)(
         d.handle.get(), 0));
@@ -227,6 +232,9 @@ int main(int argc, char **argv) try {
   auto root = bundle();
   auto path = opt.image.empty() ? root / "sample_bus.jpg" : opt.image;
   Image im(path);
+  if (opt.bgr)
+    for (size_t i = 0; i < im.rgb.size(); i += 3)
+      std::swap(im.rgb[i], im.rgb[i + 2]);
   char chip[256] = "Apple Silicon";
   size_t size = sizeof(chip);
   sysctlbyname("machdep.cpu.brand_string", chip, &size, nullptr, 0);

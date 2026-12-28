@@ -202,21 +202,22 @@ int fs_metal_post(void *p, const float *raw, int w, int h, float conf,
   return checked(
       [&] { return get(p).post(raw, w, h, conf, iou, limit, gpu, dst); });
 }
-int fs_metal_run_e2e_rgb(void *p, const uint8_t *x, int w, int h, float conf,
-                         float iou, int limit, int gpu, float *dst,
-                         double *ms) {
+static int runE2E(void *p, const uint8_t *x, int w, int h, int gpu,
+                  float conf, float iou, int limit, bool bgr, float *dst,
+                  double *ms) {
   return checked([&] {
     auto &e = get(p);
     using Clock = std::chrono::steady_clock;
     auto start = Clock::now();
     MPSCommandBuffer *command =
         e.neon ? nil : [MPSCommandBuffer commandBufferFromCommandQueue:e.queue];
+    fs::require(!bgr || e.neon, "BGR requires NEON");
     fs::require(!e.tap, "prefix graph has no detections");
     if (e.neon) {
       fs::require(x && e.batch == 1 && w > 0 && h > 0 && w <= 16384 &&
                       h <= 16384,
                   "expected B1 RGB");
-      coreml::resize(x, w, h, static_cast<coreml::Half *>(e.input.contents));
+      coreml::resize(x, w, h, static_cast<coreml::Half *>(e.input.contents), bgr);
     } else
       e.letterbox(x, w, h, command);
     auto pre = Clock::now();
@@ -250,6 +251,15 @@ int fs_metal_run_e2e_rgb(void *p, const uint8_t *x, int w, int h, float conf,
     }
     return n;
   });
+}
+int fs_metal_run_e2e_rgb(void *p, const uint8_t *x, int w, int h, float conf,
+                         float iou, int limit, int gpu, float *dst,
+                         double *ms) {
+  return runE2E(p, x, w, h, gpu, conf, iou, limit, false, dst, ms);
+}
+int fs_metal_detect(void *p, const uint8_t *x, int w, int h, int bgr,
+                     float conf, float iou, int limit, float *dst, double *ms) {
+  return runE2E(p, x, w, h, 0, conf, iou, limit, bgr, dst, ms);
 }
 int fs_metal_memory_stats(void *p, uint64_t *b) {
   return checked([&] {

@@ -32,6 +32,9 @@ int fs_metal_letterbox(void *, const uint8_t *rgb, int w, int h);
 // In raw-head mode E2E leaves dense output undefined. Replay in mode 1 to refresh it.
 int fs_metal_post(void *, const float *raw, int w, int h, float conf, float iou,
                   int max_det, int gpu, float *detections);
+// Packed uint8 B1 input, NEON preprocessing. Set bgr=1 for OpenCV frames.
+int fs_metal_detect(void *, const uint8_t *, int w, int h, int bgr,
+                     float conf, float iou, int max_det, float *dst, double *ms);
 int fs_metal_run_e2e_rgb(void *, const uint8_t *rgb, int w, int h, float conf,
                          float iou, int max_det, int gpu, float *detections,
                          double *ms);

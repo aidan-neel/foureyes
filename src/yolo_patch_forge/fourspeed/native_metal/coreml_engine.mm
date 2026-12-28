@@ -117,13 +117,13 @@ struct Runtime {
     }
     return 0;
   }
-  int letterbox(const uint8_t *rgb, int w, int h, int gpu) {
+  int letterbox(const uint8_t *rgb, int w, int h, int gpu, bool bgr = false) {
     fs::require(batch == 1 && rgb && w > 0 && w <= 16384 && h > 0 && h <= 16384,
                 "invalid RGB input");
     if (gpu)
       metal.letterbox(rgb, w, h);
     else
-      resize(rgb, w, h, (Half *)buffers[0]);
+      resize(rgb, w, h, (Half *)buffers[0], bgr);
     return 0;
   }
   int decode(float conf) {
@@ -193,11 +193,13 @@ int fs_coreml_run_fp16(void *p, const void *x) {
 int fs_coreml_letterbox(void *p, const uint8_t *rgb, int w, int h, int gpu) {
   return checked([&] { return get(p).letterbox(rgb, w, h, gpu); });
 }
-int fs_coreml_run_e2e_rgb(void *p, const uint8_t *rgb, int w, int h, int gpu,
-                          float conf, float iou, float *dst, double *ms) {
+static int runE2E(void *p, const uint8_t *rgb, int w, int h, int gpu,
+                  float conf, float iou, int limit, bool bgr, float *dst,
+                  double *ms) {
   return checked([&] {
     auto &e = get(p);
-    fs::require(ms && dst && conf >= 0 && conf <= 1 && iou >= 0 && iou <= 1,
+    fs::require(limit > 0 && limit <= 8400 && ms && dst && conf >= 0 &&
+                    conf <= 1 && iou >= 0 && iou <= 1,
                 "bad post parameters");
     using Clock = std::chrono::steady_clock;
     auto start = Clock::now();
@@ -206,17 +208,25 @@ int fs_coreml_run_e2e_rgb(void *p, const uint8_t *rgb, int w, int h, int gpu,
       *ms++ = std::chrono::duration<double, std::milli>(end - start).count();
       start = end;
     };
-    e.letterbox(rgb, w, h, gpu);
+    e.letterbox(rgb, w, h, gpu, bgr);
     mark();
     e.forward();
     mark();
     int count = e.decode(conf);
     mark();
-    int kept = e.metal.suppress(e.metal.boxes.data(), count, w, h, iou, 300,
+    int kept = e.metal.suppress(e.metal.boxes.data(), count, w, h, iou, limit,
                                 dst, false);
     mark();
     return kept;
   });
+}
+int fs_coreml_run_e2e_rgb(void *p, const uint8_t *rgb, int w, int h, int gpu,
+                          float conf, float iou, float *dst, double *ms) {
+  return runE2E(p, rgb, w, h, gpu, conf, iou, 300, false, dst, ms);
+}
+int fs_coreml_detect(void *p, const uint8_t *x, int w, int h, int bgr,
+                     float conf, float iou, int limit, float *dst, double *ms) {
+  return runE2E(p, x, w, h, 0, conf, iou, limit, bgr, dst, ms);
 }
 int fs_coreml_memory_stats(void *p, uint64_t *out) {
   return checked([&] {

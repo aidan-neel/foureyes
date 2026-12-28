@@ -87,7 +87,30 @@ struct Axis {
   }
 };
 
-inline void resize(const uint8_t *rgb, int w, int h, Half *dst) {
+// Gather 16 packed channels from a bounded 64-byte window in each source row.
+// Q15 rounded multiply-high preserves OpenCV's rounding after each axis.
+struct Span {
+  int offset;
+  uint8x16_t a, b;
+  int16x8_t lo, hi;
+
+  static uint8x16_t mix(uint8x16_t x, uint8x16_t y, int16x8_t l, int16x8_t h) {
+    auto blend = [](uint8x8_t p, uint8x8_t q, int16x8_t f) {
+      auto delta = vreinterpretq_s16_u16(vsubl_u8(q, p));
+      auto step = vqrdmulhq_s16(delta, f);
+      return vadd_u8(p, vreinterpret_u8_s8(vmovn_s16(step)));
+    };
+    return vcombine_u8(blend(vget_low_u8(x), vget_low_u8(y), l),
+                       blend(vget_high_u8(x), vget_high_u8(y), h));
+  }
+
+  uint8x16_t sample(const uint8_t *row) const {
+    auto data = vld1q_u8_x4(row + offset);
+    return mix(vqtbl4q_u8(data, a), vqtbl4q_u8(data, b), lo, hi);
+  }
+};
+
+inline void resize(const uint8_t *rgb, int w, int h, Half *dst, bool bgr = false) {
   double scale = 640. / std::max(w, h);
   int nw = std::nearbyint(w * scale), nh = std::nearbyint(h * scale);
   fs::require(nw && nh, "empty resize");
@@ -97,42 +120,83 @@ inline void resize(const uint8_t *rgb, int w, int h, Half *dst) {
   int vectorEnd = (3 * nw / 32) * 32;
   if (vectorEnd < 3 * nw)
     vectorEnd = std::min(vectorEnd, 3 * nw - 8);
-  if (nw != w || nh != h)
-    for (int i = 0; i < 3 * nw; i++)
-      cols[i] = Axis(i / 3, w, nw, i < vectorEnd);
-  constexpr int plane = 640 * 640;
-  for (int y = 0; y < 640; y++) {
-    int row = y - top;
-    uint8_t scratch[640 * 3];
-    const uint8_t *src = scratch;
-    if (row < 0 || row >= nh)
-      memset(scratch, 114, sizeof scratch);
-    else if (nw == w && nh == h) {
-      if (w == 640)
-        src = rgb + row * w * 3;
-      else {
-        memset(scratch, 114, sizeof scratch);
-        memcpy(scratch + 3 * left, rgb + row * w * 3, 3 * w);
-      }
-    } else {
-      memset(scratch, 114, sizeof scratch);
-      Axis v(row, h, nh);
-      for (int x = 0; x < nw; x++) {
-        for (int c = 0; c < 3; c++) {
-          Axis u = cols[3 * x + c];
-          auto sample = [&](int r) {
-            auto p = rgb + r * w * 3 + c;
-            return u.mix(p[3 * u.a], p[3 * u.b]);
-          };
-          scratch[(left + x) * 3 + c] = v.mix(sample(v.a), sample(v.b));
-        }
-      }
+  Span spans[640 * 3 / 16];
+  int packed = 0;
+  if (nw != w || nh != h) {
+    for (int i = 0; i < 3 * nw; i++) {
+      int channel = bgr ? 2 - i % 3 : i % 3;
+      Axis u(i / 3, w, nw, i < vectorEnd);
+      u.a = 3 * u.a + channel;
+      u.b = 3 * u.b + channel;
+      cols[i] = u;
     }
-    for (int x = 0; x < 640; x += 8) {
-      auto pixels = vld3_u8(src + 3 * x);
-      for (int c = 0; c < 3; c++)
-        vst1q_f16(dst + c * plane + y * 640 + x, normalized(pixels.val[c]));
+    for (; w * 3 >= 64 && packed + 16 <= 3 * nw; packed += 16) {
+      auto &span = spans[packed / 16];
+      span.offset = std::min(cols[packed].a / 3 * 3, w * 3 - 64);
+      uint8_t a[16], b[16];
+      int16_t f[16];
+      int i = 0;
+      for (; i < 16; i++) {
+        auto u = cols[packed + i];
+        if (u.a < span.offset || u.b >= span.offset + 64)
+          break;
+        a[i] = u.a - span.offset;
+        b[i] = u.b - span.offset;
+        f[i] = u.f >> 1;
+      }
+      if (i != 16)
+        break;
+      span.a = vld1q_u8(a);
+      span.b = vld1q_u8(b);
+      span.lo = vld1q_s16(f);
+      span.hi = vld1q_s16(f + 8);
     }
   }
+  constexpr int plane = 640 * 640;
+  bool swap = bgr && nw == w && nh == h;
+  auto rows = [&](int first, int last) {
+    for (int y = first; y < last; y++) {
+      int row = y - top;
+      uint8_t scratch[640 * 3];
+      const uint8_t *src = scratch;
+      if (row < 0 || row >= nh)
+        memset(scratch, 114, sizeof scratch);
+      else if (nw == w && nh == h) {
+        if (w == 640)
+          src = rgb + row * w * 3;
+        else {
+          memset(scratch, 114, sizeof scratch);
+          memcpy(scratch + 3 * left, rgb + row * w * 3, 3 * w);
+        }
+      } else {
+        memset(scratch, 114, sizeof scratch);
+        Axis v(row, h, nh);
+        auto a = rgb + v.a * w * 3, b = rgb + v.b * w * 3;
+        auto out = scratch + 3 * left;
+        for (int i = 0; i < packed; i += 16) {
+          const auto &span = spans[i / 16];
+          auto f = vdupq_n_s16(v.f >> 1);
+          vst1q_u8(out + i, Span::mix(span.sample(a), span.sample(b), f, f));
+        }
+        for (int i = packed; i < 3 * nw; i++) {
+          auto u = cols[i];
+          out[i] = v.mix(u.mix(a[u.a], a[u.b]), u.mix(b[u.a], b[u.b]));
+        }
+      }
+      for (int x = 0; x < 640; x += 8) {
+        auto pixels = vld3_u8(src + 3 * x);
+        for (int c = 0; c < 3; c++)
+          vst1q_f16(dst + (swap ? 2 - c : c) * plane + y * 640 + x, normalized(pixels.val[c]));
+      }
+    }
+  };
+  if (nw == w && nh == h) {
+    rows(0, 640);
+    return;
+  }
+  // Synchronous stripes share the coordinate table and write disjoint rows.
+  dispatch_apply(16, DISPATCH_APPLY_AUTO, ^(size_t i) {
+    rows(i * 40, (i + 1) * 40);
+  });
 }
 } // namespace coreml

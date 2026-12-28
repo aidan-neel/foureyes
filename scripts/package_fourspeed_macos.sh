@@ -54,6 +54,7 @@ Only for a trusted copy, from inside this extracted folder, run
 
 ANE uses Core ML automatic placement. Metal uses MPSGraph on the GPU.
 Benchmark times cover 100 calls after 20 warmups. E2E starts with decoded RGB.
+Use --bench --image PATH to benchmark another image. Add --bgr for packed BGR.
 Image coordinates use the stored pixels, ignoring EXIF rotation.
 The sample image is bus.jpg from Ultralytics.
 
@@ -61,8 +62,13 @@ Optional arm64 Python with NumPy for arrays
   from fourspeed_mac import FourSpeedDetector
   with FourSpeedDetector(backend="ane") as det:
       boxes = det.detect_rgb(rgb_u8)
+      boxes = det(rgb_u8)
+      view = det.detect_bgr(opencv_frame, copy=False)
 
-Input is H x W x 3 uint8 RGB. Output is N x 6 float32 with pixel corners
+Use one detector per thread. Packed H x W x 3 uint8 RGB or BGR needs no copy.
+Strided inputs are packed automatically. Results default to independent copies.
+With copy=False, consume the view before the next detection. max_det defaults
+to 300 (range 1 to 8400). Output is N x 6 float32 with pixel corners
 x1, y1, x2, y2, confidence and zero-based COCO class ID.
   python3 fourspeed_mac.py --bench
   python3 fourspeed_mac.py --image sample_bus.jpg

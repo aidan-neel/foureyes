@@ -111,3 +111,30 @@ def test_coreml_preallocated_io_if_present() -> None:
                 engine.run_fp16(x.astype(np.float32))
             with np.testing.assert_raises(ValueError):
                 engine.letterbox(rgb[:, ::-1])
+
+
+def test_standalone_mac_buffers_and_color(monkeypatch) -> None:
+    from yolo_patch_forge.fourspeed import standalone_mac
+
+    bundle = Path("runs/fourspeed/fourspeed-yolo11s-macos-arm64").resolve()
+    if not (bundle / "fourspeed_metal.dylib").exists():
+        return
+    import cv2
+
+    monkeypatch.setattr(standalone_mac, "_ROOT", bundle)
+    bgr = cv2.imread(str(bundle / "sample_bus.jpg"))
+    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    for backend in ("ane", "metal"):
+        with standalone_mac.FourSpeedDetector(backend) as detector:
+            saved = detector(rgb)
+            assert len(saved) > 1 and saved.flags.owndata
+            view = detector.detect_bgr(bgr, copy=False)
+            assert np.shares_memory(view, detector._out)
+            np.testing.assert_array_equal(view, saved)
+            np.testing.assert_array_equal(detector(bgr[:, :, ::-1], max_det=1), saved[:1])
+            np.testing.assert_array_equal(detector(rgb, max_det=301), saved)
+            for limit in (0, 8401):
+                with np.testing.assert_raises(ValueError):
+                    detector(rgb, max_det=limit)
+        with np.testing.assert_raises(RuntimeError):
+            detector(rgb)
