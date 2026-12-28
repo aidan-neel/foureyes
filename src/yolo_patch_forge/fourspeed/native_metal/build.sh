@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+mkdir -p build
+xcrun metal -std=metal3.0 -fno-fast-math -c kernels.metal -o build/kernels.air
+xcrun metallib build/kernels.air -o build/fourspeed.metallib
+xcrun clang++ -std=c++17 -O3 -ffp-contract=off -fobjc-arc -dynamiclib \
+  engine.mm prepost.mm mpsgraph_engine.mm ../native/ir.cpp \
+  -framework MetalPerformanceShadersGraph -framework Foundation -framework Metal \
+  -o build/fourspeed_metal.dylib

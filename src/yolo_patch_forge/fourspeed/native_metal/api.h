@@ -1,0 +1,29 @@
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+// One caller per context. Returned buffer views expire on prepare or destroy.
+void *fs_metal_create(const char *library);
+void fs_metal_destroy(void *);
+const char *fs_metal_last_error(void);
+// Null manifest prepares pre/post only. Optimization -1 uses the SDK default,
+// 0/1 select a level.
+int fs_metal_prepare(void *, const char *manifest, int batch, int nhwc,
+                     int optimization);
+void *fs_metal_buffer(void *, int output);
+int fs_metal_run_fp16(void *, const void *input);
+int fs_metal_run_static(void *);
+int fs_metal_letterbox(void *, const uint8_t *rgb, int w, int h);
+// Post and E2E return count or -1. Supply max_det x 6 floats, and three doubles
+// for stage ms.
+int fs_metal_post(void *, const float *raw, int w, int h, float conf, float iou,
+                  int max_det, int gpu, float *detections);
+int fs_metal_run_e2e_rgb(void *, const uint8_t *rgb, int w, int h, float conf,
+                         float iou, int max_det, int gpu, float *detections,
+                         double *ms);
+// Current Metal allocation, source weights, input, output, scratch (bytes).
+int fs_metal_memory_stats(void *, uint64_t *bytes);
+#ifdef __cplusplus
+}
+#endif

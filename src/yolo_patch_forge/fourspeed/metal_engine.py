@@ -1,0 +1,134 @@
+"""Synchronous Apple Silicon FourSpeed ABI. Build with native_metal/build.sh."""
+
+import ctypes as ct
+import os
+import weakref
+from pathlib import Path
+
+import numpy as np
+
+BUILD = Path(__file__).parent / "native_metal/build"
+IR = Path("runs/fourspeed/fourspeed_ir_v2.json")
+
+
+def _library():
+    lib = ct.CDLL(str(BUILD / "fourspeed_metal.dylib"))
+    ptr, integer, real, string = ct.c_void_p, ct.c_int, ct.c_float, ct.c_char_p
+    post = [ptr, integer, integer, real, real, integer, integer, ptr]
+    for name, result, args in [
+        ("create", ptr, [string]),
+        ("destroy", None, [ptr]),
+        ("last_error", string, []),
+        ("prepare", integer, [ptr, string, integer, integer, integer]),
+        ("buffer", ptr, [ptr, integer]),
+        ("run_fp16", integer, [ptr, ptr]),
+        ("run_static", integer, [ptr]),
+        ("letterbox", integer, [ptr, ptr, integer, integer]),
+        ("post", integer, [ptr, *post]),
+        ("run_e2e_rgb", integer, [ptr, *post, ptr]),
+        ("memory_stats", integer, [ptr, ptr]),
+    ]:
+        fn = getattr(lib, "fs_metal_" + name)
+        fn.restype, fn.argtypes = result, args
+    return lib
+
+
+def _data(x, dtype, shape):
+    if x.dtype != dtype or x.shape != shape or not x.flags.c_contiguous:
+        raise ValueError(f"Expected contiguous {dtype} {shape}")
+    return x.ctypes.data
+
+
+class MetalEngine:
+    """Single-threaded. Copy borrowed arrays before reuse or closing the engine."""
+
+    def __init__(self, manifest=IR, batch=1, nhwc=False, optimization=-1):
+        self.lib = _library()
+        self.ctx = self.lib.fs_metal_create(os.fsencode(BUILD / "fourspeed.metallib"))
+        if not self.ctx:
+            self._check(-1)
+        self._release = weakref.finalize(self, self.lib.fs_metal_destroy, self.ctx)
+        try:
+            path = os.fsencode(manifest) if manifest is not None else None
+            self._check(self.lib.fs_metal_prepare(self.ctx, path, batch, nhwc, optimization))
+            self.batch = batch
+            shape = (batch, 640, 640, 3) if nhwc else (batch, 3, 640, 640)
+            self.input = self._view(0, shape, np.float16)
+            self.output = self._view(1, (batch, 84, 8400), np.float32)
+            self.dets = np.empty((300, 6), np.float32)
+            self.ms = np.empty(3, np.float64)
+            self.gpu = False
+        except BaseException:
+            self.close()
+            raise
+
+    def _view(self, index, shape, dtype):
+        addr = self.lib.fs_metal_buffer(self.ctx, index)
+        size = int(np.prod(shape)) * np.dtype(dtype).itemsize
+        return np.frombuffer((ct.c_byte * size).from_address(addr), dtype).reshape(shape)
+
+    def _check(self, status):
+        if status < 0:
+            raise RuntimeError(self.lib.fs_metal_last_error().decode())
+        return status
+
+    def close(self):
+        if self.ctx:
+            self._release()
+            self.ctx = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def run_fp16(self, x):
+        self._check(self.lib.fs_metal_run_fp16(self.ctx, _data(x, np.float16, self.input.shape)))
+        return self.output
+
+    def run_static(self):
+        self._check(self.lib.fs_metal_run_static(self.ctx))
+        return self.output
+
+    def letterbox(self, rgb):
+        h, w = rgb.shape[:2]
+        self._check(self.lib.fs_metal_letterbox(self.ctx, _data(rgb, np.uint8, (h, w, 3)), w, h))
+        return self.input
+
+    def post(self, raw, hw, conf=0.25, iou=0.45):
+        h, w = hw
+        n = self.lib.fs_metal_post(
+            self.ctx,
+            _data(raw, np.float32, (1, 84, 8400)),
+            w,
+            h,
+            conf,
+            iou,
+            len(self.dets),
+            self.gpu,
+            self.dets.ctypes.data,
+        )
+        return self.dets[: self._check(n)]
+
+    def run_e2e_rgb(self, rgb, conf=0.25, iou=0.45):
+        h, w = rgb.shape[:2]
+        n = self.lib.fs_metal_run_e2e_rgb(
+            self.ctx,
+            _data(rgb, np.uint8, (h, w, 3)),
+            w,
+            h,
+            conf,
+            iou,
+            len(self.dets),
+            self.gpu,
+            self.dets.ctypes.data,
+            self.ms.ctypes.data,
+        )
+        return self.dets[: self._check(n)]
+
+    def memory(self):
+        sizes = (ct.c_uint64 * 5)()
+        self._check(self.lib.fs_metal_memory_stats(self.ctx, sizes))
+        keys = ["device", "ir_weights", "input", "output", "scratch"]
+        return {k: v / 1e6 for k, v in zip(keys, sizes, strict=True)}
