@@ -39,6 +39,12 @@ class SpatialAttention(GuardedAttention):
         return self.proj(torch.cat(results, 1) + self.pe(torch.cat(values, 1)))
 
 
+class TanhSiLU(torch.nn.Module):
+    def forward(self, x):
+        # Avoid the M2 ANE fused SiLU approximation without changing the weights.
+        return x * (torch.tanh(x * 0.5) * 0.5 + 0.5)
+
+
 class RawHeads(GuardedDetect):
     def forward(self, feats):
         return tuple(branch[i](x) for branch in (self.cv2, self.cv3) for i, x in enumerate(feats))
@@ -46,8 +52,8 @@ class RawHeads(GuardedDetect):
 
 @torch.no_grad()
 def export(r, b, *, guard_decode=True):
-    if r not in (6, 7) or b not in (1, 8):
-        raise ValueError("Expected R6/R7 and B1/B8")
+    if r not in (6, 7, 8) or b not in (1, 8):
+        raise ValueError("Expected R6/R7/R8 and B1/B8")
     weights = ROOT / "yolo11s.pt"
     if (
         hashlib.sha256(weights.read_bytes()).hexdigest()
@@ -55,15 +61,20 @@ def export(r, b, *, guard_decode=True):
     ):
         raise ValueError("R0 checkpoint mismatch")
     model = build_fused_yolo11s(str(weights)).eval()
+    if r == 8:
+        model.model[0].act = TanhSiLU()
+        for module in model.model[10:17].modules():
+            if isinstance(getattr(module, "act", None), torch.nn.SiLU):
+                module.act = TanhSiLU()
     outputs = [ct.TensorType(name="decoded", dtype=np.float32)]
     # The original multi-head reshape produces incorrect ANE predictions at B8.
-    if r == 7 or b == 8:
+    if r >= 7 or b == 8:
         block = model.model[10].m[0]
         attn = SpatialAttention(block.attn).eval()
         sample = torch.randn(b, attn.num_heads * attn.head_dim, 20, 20)
         torch.testing.assert_close(attn(sample), block.attn(sample))
         block.attn = attn
-    if r == 7:
+    if r >= 7:
         head = model.model[23]
         raw = RawHeads(head).eval()
         raw.i, raw.f = head.i, head.f
@@ -96,5 +107,5 @@ def export(r, b, *, guard_decode=True):
 if __name__ == "__main__":
     torch.manual_seed(0)
     for batch in (1, 8):
-        for version in (6, 7):
+        for version in (6, 7, 8):
             export(version, batch)

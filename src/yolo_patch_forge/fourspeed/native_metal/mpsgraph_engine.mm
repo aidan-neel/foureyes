@@ -251,7 +251,8 @@ void Engine::compile(const char *path, int optimization) {
                                                   dataType:halfType] ];
   if (rawHeads) {
     results = data;
-    candidates = allocate(4 + 512 * sizeof(Box));
+    if (!neon)
+      candidates = allocate(4 + 512 * sizeof(Box));
     return;
   }
   if (tap) {

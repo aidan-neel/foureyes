@@ -113,6 +113,10 @@ class CocoDataset:
             self.image_ids = [int(x["image_id"]) for x in sub["images"]]
         elif subset == "sorted500":
             self.image_ids = sorted(img_by_id)[:500]
+        elif subset == "holdout500":
+            self.image_ids = sorted(img_by_id)[500:1000]
+        elif subset == "val1000":
+            self.image_ids = sorted(img_by_id)[:1000]
         elif subset == "full5000":
             self.image_ids = sorted(img_by_id.keys())
         elif subset.startswith("first:"):

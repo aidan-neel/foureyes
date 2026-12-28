@@ -1,4 +1,4 @@
-#include "engine.hpp"
+#include "coreml_post.hpp"
 #include <chrono>
 
 static thread_local std::string error;
@@ -47,6 +47,16 @@ Engine::Engine(const char *path) {
 }
 void Engine::forward(MPSCommandBuffer *command) {
   fs::require(program, "no compiled graph");
+  if (neon && !command) {
+    // Give MPSGraph the queue directly. No wrapper command to commit after
+    // the executable internally commits and continues.
+    [program runWithMTLCommandQueue:queue
+                        inputsArray:feeds
+                       resultsArray:results
+                executionDescriptor:nil];
+    gpuMs = 0;
+    return;
+  }
   bool standalone = !command;
   if (standalone)
     command = [MPSCommandBuffer commandBufferFromCommandQueue:queue];
@@ -103,14 +113,17 @@ int fs_metal_prepare_ex(void *p, const char *path, int batch, int nhwc,
     e.probe = nil;
     e.heads = {};
     e.candidates = nil;
-    e.rawHeads = raw;
+    fs::require(raw >= 0 && raw <= 2 && !(raw == 2 && nhwc),
+                "invalid head layout");
+    e.neon = raw == 2;
+    e.rawHeads = raw != 0;
     e.promote.fill(0);
     if (mask)
       memcpy(e.promote.data(), mask, e.promote.size());
     e.batch = batch;
     e.nhwc = nhwc;
     e.input = e.allocate(batch * 3 * 640 * 640 * 2);
-    e.output = e.allocate(batch * 84 * 8400 * 4);
+    e.output = e.neon ? nil : e.allocate(batch * 84 * 8400 * 4);
     if (path)
       e.compile(path, optimization);
     return 0;
@@ -120,6 +133,8 @@ void *fs_metal_buffer(void *p, int output) {
   if (!p)
     return nullptr;
   auto &e = get(p);
+  if (output >= 3 && output < 9)
+    return e.heads[output - 3].contents;
   if (output == 2)
     return e.probe.contents;
   return output ? e.output.contents : e.input.contents;
@@ -137,7 +152,8 @@ int fs_metal_run_fp16(void *p, const void *x) {
 int fs_metal_stage(void *p, int sparse, int w, int h) {
   return checked([&] {
     auto &e = get(p);
-    fs::require(e.rawHeads && e.batch == 1 && e.program && w > 0 && h > 0,
+    fs::require(!(sparse && e.neon) && e.rawHeads && e.batch == 1 &&
+                    e.program && w > 0 && h > 0,
                 "expected B1 raw graph");
     auto command = [MPSCommandBuffer commandBufferFromCommandQueue:e.queue];
     if (sparse)
@@ -152,6 +168,8 @@ int fs_metal_profile(void *p, double *ms, int *split) {
   return checked([&] {
     auto &e = get(p);
     fs::require(ms && split, "missing profile");
+    fs::require(!e.neon || e.gpuMs > 0,
+                "no command-buffer profile for direct execution");
     *ms = e.gpuMs;
     *split = e.split;
     return 0;
@@ -181,21 +199,39 @@ int fs_metal_run_e2e_rgb(void *p, const uint8_t *x, int w, int h, float conf,
     auto &e = get(p);
     using Clock = std::chrono::steady_clock;
     auto start = Clock::now();
-    auto command = [MPSCommandBuffer commandBufferFromCommandQueue:e.queue];
+    MPSCommandBuffer *command =
+        e.neon ? nil : [MPSCommandBuffer commandBufferFromCommandQueue:e.queue];
     fs::require(!e.tap, "prefix graph has no detections");
-    e.letterbox(x, w, h, command);
+    if (e.neon) {
+      fs::require(x && e.batch == 1 && w > 0 && h > 0 && w <= 16384 &&
+                      h <= 16384,
+                  "expected B1 RGB");
+      coreml::resize(x, w, h, static_cast<coreml::Half *>(e.input.contents));
+    } else
+      e.letterbox(x, w, h, command);
     auto pre = Clock::now();
     fs::require(dst && conf >= 0 && conf <= 1 && iou >= 0 && iou <= 1 &&
                     limit > 0 && limit <= 8400,
                 "bad post parameters");
     e.forward(command);
-    if (e.rawHeads)
+    if (e.rawHeads && !e.neon)
       e.decode(command, w, h, conf);
-    e.finish(command);
+    if (command)
+      e.finish(command);
     auto model = Clock::now();
-    int n = e.rawHeads ? e.collect(w, h, iou, limit, dst)
-                       : e.post(static_cast<float *>(e.output.contents), w, h,
-                                conf, iou, limit, gpu, dst);
+    int n;
+    if (e.neon) {
+      const coreml::Half *heads[6];
+      for (int i = 0; i < 6; ++i)
+        heads[i] = static_cast<const coreml::Half *>(e.heads[i].contents);
+      auto boxes = e.boxes.data();
+      int count = coreml::sparse(heads, conf, boxes);
+      n = e.suppress(boxes, count, w, h, iou, limit, dst, false);
+    } else if (e.rawHeads)
+      n = e.collect(w, h, iou, limit, dst);
+    else
+      n = e.post(static_cast<float *>(e.output.contents), w, h, conf, iou,
+                 limit, gpu, dst);
     if (ms) {
       using Millis = std::chrono::duration<double, std::milli>;
       ms[0] = Millis(pre - start).count();
@@ -215,7 +251,7 @@ int fs_metal_memory_stats(void *p, uint64_t *b) {
     b[3] = e.output.length;
     b[4] = e.rgb.length + e.scores.length + e.candidates.length;
     for (auto buf : e.heads)
-      b[4] += buf.length;
+      b[e.neon ? 3 : 4] += buf.length;
     return 0;
   });
 }

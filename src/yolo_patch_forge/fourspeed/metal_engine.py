@@ -53,9 +53,13 @@ class MetalEngine:
         optimization=-1,
         *,
         raw_heads=False,
+        neon=False,
         promote=(),
         tap=0,
     ):
+        if neon and (not raw_heads or nhwc):
+            raise ValueError("NEON requires NCHW raw heads")
+        self.neon = neon
         self.lib = _library()
         self.ctx = self.lib.fs_metal_create(os.fsencode(BUILD / "fourspeed.metallib"))
         if not self.ctx:
@@ -70,7 +74,14 @@ class MetalEngine:
                 mask[index] = 1
             self._check(
                 self.lib.fs_metal_prepare_ex(
-                    self.ctx, path, batch, nhwc, optimization, raw_heads, mask.ctypes.data, tap
+                    self.ctx,
+                    path,
+                    batch,
+                    nhwc,
+                    optimization,
+                    2 if neon else raw_heads,
+                    mask.ctypes.data,
+                    tap,
                 )
             )
             self.raw_heads = raw_heads
@@ -78,10 +89,16 @@ class MetalEngine:
             self.batch = batch
             shape = (batch, 640, 640, 3) if nhwc else (batch, 3, 640, 640)
             self.input = self._view(0, shape, np.float16)
-            self.output = self._view(1, (batch, 84, 8400), np.float32)
-            if tap:
+            if neon:
+                self.output = tuple(
+                    self._view(i + 3, (batch, 64 if i < 3 else 80, s, s), np.float16)
+                    for i, s in enumerate((80, 40, 20) * 2)
+                )
+            elif tap:
                 t = json.loads(Path(manifest).read_text())["tensors"][tap]
                 self.output = self._view(2, (batch, t["c"], t["h"], t["w"]), np.float16)
+            else:
+                self.output = self._view(1, (batch, 84, 8400), np.float32)
             self.dets = np.empty((300, 6), np.float32)
             self.ms = np.empty(3, np.float64)
             self.gpu = False
@@ -141,7 +158,7 @@ class MetalEngine:
         return self.dets[: self._check(n)]
 
     def run_e2e_rgb(self, rgb, conf=0.25, iou=0.45):
-        """In raw-head mode call run_static separately to populate dense output."""
+        """NEON exposes raw heads. Metal sparse decode needs run_static for dense output."""
         h, w = rgb.shape[:2]
         n = self.lib.fs_metal_run_e2e_rgb(
             self.ctx,

@@ -13,7 +13,7 @@ struct Engine {
   id<MTLDevice> device = MTLCreateSystemDefaultDevice();
   id<MTLCommandQueue> queue = [device newCommandQueue];
   Pipeline resize, filter, dense, sparse;
-  bool rawHeads = false;
+  bool rawHeads = false, neon = false;
   std::array<Buffer, 6> heads{};
   Buffer candidates;
   void decode(MPSCommandBuffer *command, int w = 0, int h = 0, float conf = 0);

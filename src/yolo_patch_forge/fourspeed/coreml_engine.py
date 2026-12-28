@@ -34,9 +34,11 @@ def _library():
 class CoreML:
     """Default to the compute policy that passed both sorted500 accuracy gates."""
 
-    def __init__(self, version, units="CPU_AND_GPU", batch=1):
-        if version not in (6, 7) or batch not in (1, 8):
-            raise ValueError("Expected R6/R7 and B1/B8")
+    def __init__(self, version, units=None, batch=1):
+        if version not in (6, 7, 8) or batch not in (1, 8):
+            raise ValueError("Expected R6/R7/R8 and B1/B8")
+        if units is None:
+            units = "ALL" if version == 8 else "CPU_AND_GPU"
         self.batch = batch
         self.metal = False
         self.lib = _library()
@@ -45,7 +47,7 @@ class CoreML:
             os.fsencode(BUILD / "fourspeed.metallib"),
             os.fsencode(self.path),
             batch,
-            version == 7,
+            version >= 7,
             UNITS.index(units),
         )
         if not self.ctx:
