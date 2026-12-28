@@ -1,9 +1,11 @@
-"""Small typed Objective-C bridge for fixed-shape YOLO11s inference."""
+"""Small typed Objective-C bridge for fixed-shape YOLO inference."""
 
 import ctypes as c
 from functools import cache
 
 import numpy as np
+
+from . import _meta
 
 P, Long, S = c.c_void_p, c.c_long, c.c_char_p
 
@@ -66,24 +68,43 @@ def check(status):
         raise RuntimeError(f"Apple image operation failed ({status})")
 
 
-def shape_of(desc, shape):
+def shape_of(desc):
     constraint = send(desc, "multiArrayConstraint")
     dims = send(constraint, "shape")
-    if method("dataType", Long)(constraint) != 65552 or method("count", Long)(dims) != len(shape):
+    if method("dataType", Long)(constraint) != 65552 or method("count", Long)(dims) != 4:
         raise ValueError("Expected rank-four FP16 tensor")
-    for i, n in enumerate(shape):
-        if method("integerValue", Long)(method("objectAtIndex:", P, Long)(dims, i)) != n:
-            raise ValueError(f"Expected shape {shape}")
-    return dims
+    shape = tuple(
+        method("integerValue", Long)(method("objectAtIndex:", P, Long)(dims, i)) for i in range(4)
+    )
+    if min(shape) <= 0:
+        raise ValueError("Expected static positive dimensions")
+    return dims, shape
+
+
+def output_specs(outputs):
+    count = method("count", Long)(outputs)
+    if not count or count % 3:
+        raise ValueError("Expected box, class and maximum tensors per detection level")
+    nl = count // 3
+    specs = []
+    for i in range(count):
+        key = string(f"head{i}")
+        desc = send(outputs, "objectForKey:", key)
+        if not desc and i >= 2 * nl:
+            # R9 named its gate outputs p3_max, p4_max, ...
+            key = string(f"p{i - nl}_max")
+            desc = send(outputs, "objectForKey:", key)
+        specs.append((key, *shape_of(desc)))
+    return specs
 
 
 class Model:
-    def __init__(self, path, fast=False, backings=True):
+    def __init__(self, path, default_names, fast=True, backings=True):
         self.owned = []
         self.pixel = P()
         pool = push()
         try:
-            self.load(path, fast, backings)
+            self.load(path, default_names, fast, backings)
         except BaseException:
             self.close()
             raise
@@ -96,7 +117,7 @@ class Model:
         self.owned.append(obj)
         return obj
 
-    def load(self, path, fast, backings):
+    def load(self, path, default_names, fast, backings):
         config = self.own(send(cls(b"MLModelConfiguration"), "new"))
         method("setComputeUnits:", None, Long)(config, 2)
         if fast:
@@ -122,22 +143,28 @@ class Model:
         inp = send(send(desc, "inputDescriptionsByName"), "objectForKey:", key)
         image = send(inp, "imageConstraint")
         self.image = bool(image)
-        if image and (method("pixelsWide", Long)(image), method("pixelsHigh", Long)(image)) != (
-            640,
-            640,
-        ):
-            raise ValueError("Expected 640 x 640 image")
+        if image:
+            size = method("pixelsWide", Long)(image)
+            if size < 1 or method("pixelsHigh", Long)(image) != size:
+                raise ValueError("Expected a square image")
+        else:
+            shape, dims = shape_of(inp)
+            size = dims[-1]
+            if dims != (1, 3, size, size):
+                raise ValueError("Expected batch-one square RGB input")
+        specs = output_specs(send(desc, "outputDescriptionsByName"))
+        self.meta = _meta.load(path, size, [item[2] for item in specs], default_names)
+        self.imgsz = size
         attrs = dictionary(
             P.in_dll(cv, "kCVPixelBufferIOSurfacePropertiesKey"),
             send(cls(b"NSDictionary"), "dictionary"),
         )
-        fmt, height = (b"BGRA", 640) if self.image else (b"L00h", 1920)
-        check(create(None, 640, height, int.from_bytes(fmt, "big"), attrs, c.byref(self.pixel)))
+        fmt, height = (b"BGRA", size) if self.image else (b"L00h", 3 * size)
+        check(create(None, size, height, int.from_bytes(fmt, "big"), attrs, c.byref(self.pixel)))
         self.row = pitch(self.pixel)
         if self.image:
             value = send(cls(b"MLFeatureValue"), "featureValueWithPixelBuffer:", self.pixel)
         else:
-            shape = shape_of(inp, (1, 3, 640, 640))
             array = self.own(
                 send(
                     send(cls(b"MLMultiArray"), "alloc"),
@@ -159,17 +186,13 @@ class Model:
             )
         )
         self.options = self.own(send(cls(b"MLPredictionOptions"), "new"))
-        outputs = send(desc, "outputDescriptionsByName")
         buffers = send(cls(b"NSMutableDictionary"), "dictionary")
         self.views = []
         self.keys = []
         self.backings = backings
         self.verify = True
-        for i in range(9):
-            key = self.own(send(string(f"head{i}" if i < 6 else f"p{i - 3}_max"), "retain"))
-            side = 80 >> (i % 3)
-            channels = (64, 80, 1)[i // 3]
-            shape = shape_of(send(outputs, "objectForKey:", key), (1, channels, side, side))
+        for key, shape, (_, channels, side, _) in specs:
+            self.own(send(key, "retain"))
             array = checked(
                 method("initWithShape:dataType:error:", P, P, Long, P)(
                     send(cls(b"MLMultiArray"), "alloc"), shape, 65552, c.byref(err)

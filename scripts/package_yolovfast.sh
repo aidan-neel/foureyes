@@ -5,7 +5,7 @@ export MACOSX_DEPLOYMENT_TARGET=15.0 LC_ALL=C COPYFILE_DISABLE=1 TZ=UTC
 cd "$(dirname "$0")/.."
 src=src/yolo_patch_forge/fourspeed
 runs=runs/fourspeed
-model=$runs/coreml/yolo11s_r9_b1.mlmodelc
+model=$runs/models/yolo11s_ane.mlmodelc
 if [[ ! -f "$model/weights/weight.bin" ]]; then
   echo "Missing $model. Run python -m yolo_patch_forge.fourspeed.yolovfast_pkg.export $runs/yolo11s.pt --out $model first." >&2
   exit 1
@@ -14,8 +14,16 @@ stage=$(mktemp -d "$runs/.yolovfast.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 out=$stage/yolovfast
 mkdir -p "$out/_models"
-cp "$src/yolovfast_pkg/"{__init__.py,_objc.py,_image.py,_resize.py,_decode.py,detector.py,export.py,USAGE.md} "$out/"
-cp -R "$model" "$out/_models/yolo11s_ane.mlmodelc"
+cp "$src/yolovfast_pkg/"*.py "$src/yolovfast_pkg/USAGE.md" "$out/"
+for bundle in "$model" "$@"; do
+  bundle=${bundle%/}
+  name=${bundle##*/}
+  if [[ "$name" != *.mlmodelc || ! -f "$bundle/coremldata.bin" || -e "$out/_models/$name" ]]; then
+    echo "Expected a compiled .mlmodelc with a unique name: $bundle" >&2
+    exit 1
+  fi
+  cp -R "$bundle" "$out/_models/$name"
+done
 find "$out" -name __pycache__ -prune -exec rm -rf {} +
 find "$out" -name .DS_Store -delete
 
@@ -31,7 +39,7 @@ fi
 sizes=$(find "$out" -type f -exec stat -f '%z %N' {} + | sort -nr)
 largest=$(head -1 <<< "$sizes")
 echo "Largest file: $largest"
-if (( ${largest%% *} >= 25000000 )); then
+if (( $# == 0 && ${largest%% *} >= 25000000 )); then
   echo "Package file exceeds size limit" >&2
   exit 1
 fi

@@ -170,3 +170,172 @@ def test_yolovfast_resize_rounds_each_axis():
     np.testing.assert_array_equal(resize(large, 4, 6), large[1::3, 1::3])
     constant = np.full((37, 57, 3), 114, np.uint8)
     np.testing.assert_array_equal(resize(constant, 640, 415), np.full((415, 640, 3), 114))
+
+
+def test_yolovfast_metadata_and_legacy_inference(tmp_path):
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import COCO_NAMES, _meta
+
+    shapes = [(1, c, n, n) for c in (4, 3, 1) for n in (12, 6)]
+    meta = _meta.load(tmp_path, 96, shapes, COCO_NAMES)
+    assert meta["strides"] == [8, 16]
+    assert meta["names"] == ["0", "1", "2"]
+    assert meta["end2end"] and meta["reg_max"] == 1
+    meta.update(names=["fox", "owl", "bird"], end2end=False)
+    path = tmp_path / _meta.FILENAME
+    path.write_text(json.dumps(meta))
+    assert _meta.load(tmp_path, 96, shapes, COCO_NAMES) == meta
+    for bad in (dict(nc=1), dict(grid_sizes=[12]), dict(format_version=1), dict(imgsz=95)):
+        path.write_text(json.dumps(meta | bad))
+        with np.testing.assert_raises(ValueError):
+            _meta.load(tmp_path, 96, shapes, COCO_NAMES)
+    path.write_text(json.dumps(meta))
+    with np.testing.assert_raises(ValueError):
+        _meta.load(tmp_path, 96, shapes[:-1], COCO_NAMES)
+
+
+@torch.no_grad()
+def test_yolovfast_topk_matches_detect():
+    from ultralytics.nn.modules import Detect
+
+    from yolo_patch_forge.fourspeed.yolovfast_pkg._decode import decode
+
+    rng = np.random.default_rng(7)
+    for nc in (1, 3, 80):
+        head = Detect(nc=nc, ch=(16, 32))
+        head.max_det = 5
+        boxes = [np.full((4, n, n), 0.25, np.float16) for n in (4, 2)]
+        logits = [rng.uniform(-8, -1, (nc, n, n)).astype(np.float16) for n in (4, 2)]
+        logits[0][0, 0, 0] = 8
+        if nc > 1:
+            logits[0][1, 0, 0] = 7
+        logits[1][0, 1, 1] = 6
+        gates = [x.max(0, keepdims=True) for x in logits]
+        xyxy = [
+            [(x + 0.25) * s, (y + 0.25) * s, (x + 0.75) * s, (y + 0.75) * s]
+            for s in (8, 16)
+            for y in range(32 // s)
+            for x in range(32 // s)
+        ]
+        scores = torch.from_numpy(np.concatenate([x.reshape(nc, -1) for x in logits], 1).T).float()
+        preds = torch.cat((torch.tensor(xyxy), scores.sigmoid()), 1)[None]
+        for agnostic in (True, False):
+            head.agnostic_nms = agnostic
+            expected = head.postprocess(preds)[0].numpy()
+            for conf in (0, 0.25, 0.5, 1):
+                rows = decode(
+                    boxes + logits + gates,
+                    conf,
+                    0,
+                    np.empty((5, 6), np.float32),
+                    32,
+                    32,
+                    imgsz=32,
+                    strides=(8, 16),
+                    reg_max=1,
+                    end2end=True,
+                    agnostic_nms=agnostic,
+                )
+                np.testing.assert_allclose(rows, expected[expected[:, 4] > conf], atol=1e-7)
+
+
+def test_yolovfast_stable_ties_and_custom_dfl():
+    from yolo_patch_forge.fourspeed.yolovfast_pkg._decode import decode
+
+    logits = np.ones((3, 2, 2), np.float16)
+    gate = logits[:1]
+    out = np.empty((2, 6), np.float32)
+    heads = [np.full((4, 2, 2), 0.5, np.float16), logits, gate]
+    rows = decode(heads, 0, 0, out, 32, 32, imgsz=32, strides=(16,), reg_max=1, end2end=True)
+    np.testing.assert_array_equal(rows[:, :4], [[0, 0, 16, 16]] * 2)
+    np.testing.assert_array_equal(rows[:, 5], [0, 1])
+    heads[0] = np.zeros((8, 2, 2), np.float16)
+    rows = decode(heads, 0, 0, out, 32, 32, imgsz=32, strides=(16,), reg_max=2)
+    np.testing.assert_array_equal(rows[:, :4], [[0, 0, 16, 16], [16, 0, 32, 16]])
+
+
+@torch.no_grad()
+def test_yolovfast_rewrites_every_block_and_selects_one_to_one():
+    from ultralytics.nn.tasks import DetectionModel
+
+    from yolo_patch_forge.fourspeed.yolovfast_pkg.export import _metadata, _prepare
+
+    cfg = {
+        "nc": 3,
+        "reg_max": 1,
+        "end2end": True,
+        "backbone": [
+            [-1, 1, "Conv", [16, 3, 2]],
+            [-1, 1, "Conv", [32, 3, 2]],
+            [-1, 1, "Conv", [128, 3, 2]],
+            [-1, 2, "C3k2", [128, True]],
+            [-1, 2, "C2PSA", [128]],
+            [-1, 1, "Conv", [128, 3, 2]],
+        ],
+        "head": [[[4, 5], 1, "Detect", ["nc"]]],
+    }
+    model = DetectionModel(cfg, verbose=False)
+    model.names = {0: "fox", 1: "owl", 2: "bird"}
+    with np.testing.assert_raises(ValueError):
+        _metadata(model, "tiny", 99, "auto", True)
+    head = model.model[-1]
+    if hasattr(head, "_end2end"):
+        del head._end2end
+    meta = _metadata(model, "tiny", 96, "auto", None)
+    assert meta["end2end"]
+    assert not _metadata(model, "tiny", 96, (), False)["end2end"]
+    meta = _metadata(model, "tiny", 96, "auto", True)
+    assert meta["tanh_modules"] == [0, 4] and meta["names"][2] == "bird"
+    assert meta["grid_sizes"] == [12, 6]
+    branch = model.model[-1].one2one_cv2
+    x = torch.rand(1, 3, 96, 96)
+    layers = _prepare(model, meta, x).model
+    assert layers[-1].cv2 is branch
+    assert all(type(m).__name__ == "FusedC3k" for m in layers[3].m)
+    assert all(type(m.attn).__name__ == "SpatialAttention" for m in layers[4].m)
+    outputs = model(x)
+    assert len(outputs) == 6
+    for i in range(2):
+        torch.testing.assert_close(outputs[i + 4], outputs[i + 2].amax(1, keepdim=True))
+    with np.testing.assert_raises_regex(ValueError, "Detect head"):
+        _metadata(model, "invalid", 96, (), None)
+
+
+@torch.no_grad()
+def test_yolovfast_area_attention_and_single_residual():
+    from ultralytics.nn.tasks import DetectionModel
+
+    from yolo_patch_forge.fourspeed.yolovfast_pkg.export import _metadata, _prepare
+
+    cfg = {
+        "nc": 1,
+        "backbone": [
+            [-1, 1, "Conv", [32, 3, 2]],
+            [-1, 1, "Conv", [64, 3, 2]],
+            [-1, 1, "C3k2", [64, False]],
+            [-1, 1, "Conv", [128, 3, 2]],
+            [-1, 1, "A2C2f", [128, True, 4]],
+        ],
+        "head": [[[2, 4], 1, "Detect", ["nc"]]],
+    }
+    model = DetectionModel(cfg, verbose=False)
+    with np.testing.assert_raises_regex(ValueError, "one-to-one"):
+        _metadata(model, "area", 96, (), True)
+    with np.testing.assert_raises_regex(ValueError, "indices"):
+        _metadata(model, "area", 96, (-1,), None)
+    meta = _metadata(model, "area", 96, (), None)
+    assert not meta["tanh_modules"] and not meta["end2end"]
+    x = torch.rand(1, 3, 96, 96)
+    layers = _prepare(model, meta, x).model
+    assert type(layers[2]).__name__ == "FoldedBottleneckC3k2"
+    assert all(type(block.attn).__name__ == "SpatialAttention" for block in layers[4].m[0])
+    outputs = model(x)
+    torch.testing.assert_close(outputs[2], outputs[4])
+
+
+def test_yolovfast_export_cli_activation_selection():
+    from yolo_patch_forge.fourspeed.yolovfast_pkg.export import _parse_args
+
+    assert _parse_args(["model.pt"]).tanh_modules == "auto"
+    assert _parse_args(["model.pt", "--tanh-modules"]).tanh_modules == []
+    args = _parse_args(["model.pt", "--tanh-modules", "0", "10", "--imgsz", "416", "--end2end"])
+    assert args.tanh_modules == [0, 10] and args.imgsz == 416 and args.end2end

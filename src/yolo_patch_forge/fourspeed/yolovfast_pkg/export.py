@@ -1,12 +1,83 @@
-"""Optional YOLO11s R9 export. All conversion dependencies stay off the inference path."""
+"""Optional Ultralytics Detect export. All conversion dependencies stay off the inference path."""
 
 import argparse
+import json
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from . import _meta
 
-def _prepare(model, modules, split, stem):
+
+def _tanh_indices(layers, selection):
+    if selection == "auto":
+        indices = {0}
+        for i, layer in enumerate(layers):
+            if type(layer).__name__ == "C2PSA" or any(
+                type(m).__name__ == "AAttn" for m in layer.modules()
+            ):
+                indices.add(i)
+            if (
+                i >= 2
+                and type(layers[i - 2]).__name__ == "Upsample"
+                and type(layers[i - 1]).__name__ == "Concat"
+            ):
+                indices.add(i)
+        return sorted(indices)
+    if not isinstance(selection, (list, tuple)) or any(
+        type(i) is not int or not 0 <= i < len(layers) for i in selection
+    ):
+        raise ValueError("Expected 'auto' or a sequence of valid layer indices")
+    return sorted(set(selection))
+
+
+def _metadata(model, name, imgsz, tanh_modules, end2end):
+    layers = model.model
+    head = layers[-1]
+    if type(head).__name__ != "Detect":
+        raise ValueError(f"Expected a Detect head, got {type(head).__name__}")
+    one2one = all(getattr(head, k, None) is not None for k in ("one2one_cv2", "one2one_cv3"))
+    # Some YOLO26 checkpoints predate Detect._end2end. Restore the YAML intent
+    # before fuse() permanently removes the inactive branch.
+    if end2end is None:
+        end2end = bool(
+            getattr(head, "end2end", False)
+            or (one2one and model.yaml.get("end2end") and not hasattr(head, "_end2end"))
+        )
+    if end2end and not one2one:
+        raise ValueError("No one-to-one Detect branch")
+    if one2one:
+        head.end2end = end2end
+    if not end2end and head.cv2 is None:
+        raise ValueError("No one-to-many Detect branch")
+    strides = [int(round(float(s))) for s in head.stride.tolist()]
+    if len(strides) != int(head.nl) or not strides or min(strides) <= 0:
+        raise ValueError("Invalid Detect strides")
+    nc = int(head.nc)
+    return _meta.validate(
+        dict(
+            format_version=2,
+            model_name=name,
+            imgsz=imgsz,
+            nc=nc,
+            reg_max=int(head.reg_max),
+            end2end=end2end,
+            strides=strides,
+            grid_sizes=[imgsz // s for s in strides],
+            names=[model.names[i] for i in range(nc)],
+            agnostic_nms=bool(getattr(head, "agnostic_nms", False)),
+            tanh_modules=_tanh_indices(layers, tanh_modules),
+        )
+    )
+
+
+def _branches(head, end2end):
+    if end2end:
+        return head.one2one_cv2, head.one2one_cv3
+    return head.cv2, head.cv3
+
+
+def _rewrite(model, meta):
     import torch
     from torch import nn
 
@@ -28,7 +99,7 @@ def _prepare(model, modules, split, stem):
     class FoldedBottleneckC3k2(nn.Module):
         def __init__(self, orig):
             super().__init__()
-            self.i, self.f = orig.i, orig.f
+            self.i, self.f = getattr(orig, "i", None), getattr(orig, "f", None)
             self.cv1, self.cv2 = orig.cv1, orig.cv2
             self.b_cv1, self.b_cv2 = orig.m[0].cv1, orig.m[0].cv2
             # Fold the residual into the middle input of the final projection.
@@ -43,24 +114,26 @@ def _prepare(model, modules, split, stem):
         def __init__(self, orig):
             super().__init__()
             self.num_heads, self.head_dim = orig.num_heads, orig.head_dim
-            self.key_dim, self.scale = orig.key_dim, orig.scale
+            self.key_dim = getattr(orig, "key_dim", self.head_dim)
+            self.scale = getattr(orig, "scale", self.head_dim**-0.5)
+            self.area = getattr(orig, "area", 1)
             self.qkv, self.proj, self.pe = orig.qkv, orig.proj, orig.pe
 
         def forward(self, x):
-            b, c, h, w = x.shape
+            b, _, h, w = x.shape
+            tokens = h * w // self.area
             # Split channels before flattening so every intermediate stays rank four.
             values = []
             results = []
             for head in self.qkv(x).chunk(self.num_heads, 1):
                 q, k, v = head.split([self.key_dim, self.key_dim, self.head_dim], 1)
                 values.append(v)
-                q = q.reshape(b, 1, self.key_dim, h * w)
-                k = k.reshape(b, 1, self.key_dim, h * w)
+                q = q.reshape(b, self.key_dim, self.area, tokens).transpose(1, 2)
+                k = k.reshape(b, self.key_dim, self.area, tokens).transpose(1, 2)
+                v = v.reshape(b, self.head_dim, self.area, tokens).transpose(1, 2)
                 scores = ((q * self.scale).transpose(2, 3) @ k).softmax(-1)
                 results.append(
-                    (v.reshape(b, 1, self.head_dim, h * w) @ scores.transpose(2, 3)).reshape(
-                        b, self.head_dim, h, w
-                    )
+                    (v @ scores.transpose(2, 3)).transpose(1, 2).reshape(b, self.head_dim, h, w)
                 )
             return self.proj(torch.cat(results, 1) + self.pe(torch.cat(values, 1)))
 
@@ -69,86 +142,113 @@ def _prepare(model, modules, split, stem):
             # Avoid the M2 ANE fused SiLU approximation without changing the weights.
             return x * (torch.tanh(x * 0.5) * 0.5 + 0.5)
 
-    class Stem(nn.Module):
-        def forward(self, x):
-            if stem == "exp":
-                return x / (1 + torch.exp(-x))
-            return x * torch.sigmoid(x)
-
-    class Projection(nn.Module):
-        def __init__(self, layer, channels):
-            super().__init__()
-            self.low, self.high = (
-                nn.Conv2d(n, layer.conv.out_channels, 1, bias=i == 0)
-                for i, n in enumerate((channels, layer.conv.in_channels - channels))
-            )
-            self.low.weight.copy_(layer.conv.weight[:, :channels])
-            self.low.bias.copy_(layer.conv.bias)
-            self.high.weight.copy_(layer.conv.weight[:, channels:])
-            self.act = layer.act
-
-        def forward(self, pair):
-            a, b = pair
-            return self.act(nn.functional.interpolate(self.low(a), scale_factor=2) + self.high(b))
-
     class RawHeads(nn.Module):
         def __init__(self, orig):
             super().__init__()
-            self.i, self.f = orig.i, orig.f
-            self.cv2, self.cv3 = orig.cv2, orig.cv3
+            self.i, self.f = getattr(orig, "i", None), getattr(orig, "f", None)
+            self.cv2, self.cv3 = _branches(orig, meta["end2end"])
 
         def forward(self, feats):
             heads = tuple(
                 branch[i](x) for branch in (self.cv2, self.cv3) for i, x in enumerate(feats)
             )
 
-            return heads + tuple(x.amax(dim=1, keepdim=True) for x in heads[3:])
+            return heads + tuple(x.amax(dim=1, keepdim=True) for x in heads[len(feats) :])
 
-    model.eval()
     layers = model.model
-    head = layers[-1]
-    if getattr(head, "nc", None) != 80:
-        raise ValueError("The decoder requires exactly 80 classes (nc=80)")
-    if (
-        len(layers) != 24
-        or type(head).__name__ != "Detect"
-        or head.reg_max != 16
-        or layers[0].conv.out_channels != 32
-        or type(layers[10]).__name__ != "C2PSA"
-    ):
-        raise ValueError("Expected a standard YOLO11s detection checkpoint")
-    model.fuse()
-    for i, layer in enumerate(layers):
-        if type(layer).__name__ != "C3k2" or len(layer.m) != 1:
-            continue
-        inner = layer.m[0]
-        if type(inner).__name__ == "Bottleneck" and inner.add:
-            layers[i] = FoldedBottleneckC3k2(layer)
-        elif type(inner).__name__ == "C3k":
-            layer.m[0] = FusedC3k(inner)
-    for i in modules:
+    layers[-1] = RawHeads(layers[-1])
+    for parent in list(layers.modules()):
+        for key, layer in parent.named_children():
+            kind = type(layer).__name__
+            if kind in ("Attention", "AAttn"):
+                setattr(parent, key, SpatialAttention(layer))
+            if kind != "C3k2":
+                continue
+            for j, inner in enumerate(layer.m):
+                if type(inner).__name__ == "C3k" and all(
+                    isinstance(cv.conv, nn.Conv2d)
+                    and isinstance(cv.act, nn.SiLU)
+                    and cv.conv.bias is not None
+                    for cv in (inner.cv1, inner.cv2)
+                ):
+                    layer.m[j] = FusedC3k(inner)
+            if len(layer.m) == 1 and type(layer.m[0]).__name__ == "Bottleneck" and layer.m[0].add:
+                setattr(parent, key, FoldedBottleneckC3k2(layer))
+    for i in meta["tanh_modules"]:
         for module in layers[i].modules():
             if isinstance(getattr(module, "act", None), nn.SiLU):
-                module.act = Stem() if i == 0 and stem != "tanh" else TanhSiLU()
-    if split:
-        for i, channels in ((13, 512), (16, 256)):
-            for j in (i - 2, i - 1):
-                old = layers[j]
-                layers[j] = nn.Identity()
-                layers[j].i, layers[j].f = old.i, old.f
-            layers[i].cv1 = Projection(layers[i].cv1, channels)
-    block = layers[10].m[0]
-    block.attn = SpatialAttention(block.attn)
-    layers[23] = RawHeads(head)
+                module.act = TanhSiLU()
     return model.eval()
 
 
-def export_weights(weights_pt, out_dir=None):
-    """Compile a trusted checkpoint to a .mlmodelc directory and return its path."""
-    return _compile(weights_pt, out_dir, (0, 10, 13, 16), False, False, "tanh")
+def _probe(model, x):
+    import torch
+
+    peak = 0.0
+
+    def check(module, args, output):
+        nonlocal peak
+        if isinstance(output, torch.Tensor):
+            lo, hi = torch.aminmax(output)
+            value = max(abs(float(lo)), abs(float(hi)))
+            if not value < 65504:
+                raise ValueError(f"FP16 overflow in {type(module).__name__}: {value}")
+            peak = max(peak, value)
+
+    hooks = [m.register_forward_hook(check) for m in model.modules()]
+    try:
+        return model(x), peak
+    finally:
+        for h in hooks:
+            h.remove()
 
 
-def _compile(weights_pt, out_dir, modules, image, split, stem):
+def _prepare(model, meta, x):
+    import torch
+
+    model.eval().fuse(verbose=False)
+    # Capture the actual branch outputs before changing any residual weights.
+    refs = {}
+    branches = [m for branch in _branches(model.model[-1], meta["end2end"]) for m in branch]
+
+    def capture(module, args, output):
+        refs[module] = output
+
+    hooks = [m.register_forward_hook(capture) for m in branches]
+    try:
+        _, before = _probe(model, x)
+    finally:
+        for h in hooks:
+            h.remove()
+    model = _rewrite(model, meta)
+    outputs, after = _probe(model, x)
+    nl = len(meta["strides"])
+    # Ultralytics runs the two branches in different orders across versions.
+    expected = [refs[m] for m in branches]
+    if len(expected) != 2 * nl:
+        raise ValueError("Unexpected Detect branch output count")
+    for actual, ref in zip(outputs[: 2 * nl], expected, strict=True):
+        torch.testing.assert_close(actual, ref, atol=0.002, rtol=0.0002)
+    print(f"FP32 activation peaks before/after rewrite: {before:g} / {after:g}")
+    return model
+
+
+def _verify(path, x):
+    import numpy as np
+
+    from .detector import Detector
+
+    pixels = (x[0].permute(1, 2, 0).numpy() * 255).astype(np.uint8)
+    with Detector(path) as detector:
+        detector(pixels)
+        peak = np.max([np.abs(a).max() for a in detector._ctx.views])
+        if not float(peak) < 65504:
+            raise ValueError(f"Invalid compiled FP16 head peak: {peak}")
+        print(f"Core ML FP16 head peak: {float(peak):g}")
+
+
+def export_weights(weights_pt, out_dir=None, *, imgsz=640, tanh_modules="auto", end2end=None):
+    """Compile a trusted Ultralytics Detect checkpoint to a .mlmodelc directory."""
     weights = Path(weights_pt).expanduser().resolve(strict=True)
     dest = Path(out_dir).expanduser() if out_dir else weights.with_suffix(".mlmodelc")
     if weights.suffix != ".pt" or dest.suffix != ".mlmodelc":
@@ -162,18 +262,18 @@ def _compile(weights_pt, out_dir, modules, image, split, stem):
     from ultralytics import YOLO
 
     with torch.no_grad():
-        model = _prepare(YOLO(str(weights)).model, modules, split, stem)
-        x = torch.zeros(1, 3, 640, 640)
-        traced = torch.jit.trace(model, x)
+        model = YOLO(str(weights)).model
+        meta = _metadata(model, weights.stem, imgsz, tanh_modules, end2end)
+        x = torch.rand(1, 3, imgsz, imgsz, generator=torch.Generator().manual_seed(0))
+        model = _prepare(model, meta, x)
+        traced = torch.jit.trace(model, x, check_trace=False)
     package = ct.convert(
         traced,
-        inputs=[
-            ct.ImageType(name="rgb", shape=x.shape, scale=1 / 255)
-            if image
-            else ct.TensorType(name="rgb", shape=x.shape, dtype=np.float16)
+        inputs=[ct.TensorType(name="rgb", shape=x.shape, dtype=np.float16)],
+        outputs=[
+            ct.TensorType(name=f"head{i}", dtype=np.float16)
+            for i in range(3 * len(meta["strides"]))
         ],
-        outputs=[ct.TensorType(name=f"head{i}", dtype=np.float16) for i in range(6)]
-        + [ct.TensorType(name=f"p{i}_max", dtype=np.float16) for i in (3, 4, 5)],
         convert_to="mlprogram",
         compute_precision=ct.precision.FLOAT16,
         minimum_deployment_target=ct.target.macOS15,
@@ -184,11 +284,14 @@ def _compile(weights_pt, out_dir, modules, image, split, stem):
         path = Path(tmp) / "model.mlpackage"
         package.save(str(path))
         subprocess.run(["xcrun", "coremlcompiler", "compile", path, tmp], check=True)
+        compiled = path.with_suffix(".mlmodelc")
+        (compiled / _meta.FILENAME).write_text(json.dumps(meta, indent=2) + "\n")
+        _verify(compiled, x)
         backup = Path(tmp) / "previous"
         if dest.exists():
             dest.rename(backup)
         try:
-            path.with_suffix(".mlmodelc").rename(dest)
+            compiled.rename(dest)
         except OSError:
             if backup.exists():
                 backup.rename(dest)
@@ -196,9 +299,27 @@ def _compile(weights_pt, out_dir, modules, image, split, stem):
     return dest
 
 
-if __name__ == "__main__":
+def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("weights_pt")
     parser.add_argument("--out", help="Destination .mlmodelc directory")
-    args = parser.parse_args()
-    print(export_weights(args.weights_pt, args.out))
+    parser.add_argument("--imgsz", type=int, default=640)
+    parser.add_argument("--tanh-modules", nargs="*", type=int)
+    parser.add_argument("--end2end", action=argparse.BooleanOptionalAction)
+    args = parser.parse_args(argv)
+    if args.tanh_modules is None:
+        args.tanh_modules = "auto"
+    return args
+
+
+if __name__ == "__main__":
+    args = _parse_args()
+    print(
+        export_weights(
+            args.weights_pt,
+            args.out,
+            imgsz=args.imgsz,
+            tanh_modules=args.tanh_modules,
+            end2end=args.end2end,
+        )
+    )

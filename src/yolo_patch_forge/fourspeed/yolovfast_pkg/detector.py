@@ -1,4 +1,4 @@
-"""NumPy interface to the FourSpeed R9 batch-one Core ML engine."""
+"""NumPy interface to the yolovfast batch-one Core ML engine."""
 
 from operator import index as integer_index
 from pathlib import Path
@@ -105,7 +105,7 @@ class Detector:
         model_path=None,
         conf=0.25,
         iou=0.45,
-        max_det=300,
+        max_det=None,
         *,
         fast=True,
         backings=True,
@@ -113,9 +113,6 @@ class Detector:
     ):
         if not (0 <= conf <= 1 and 0 <= iou <= 1):
             raise ValueError("conf and iou must be in [0, 1]")
-        capacity = integer_index(max_det)
-        if not 1 <= capacity <= 8400:
-            raise ValueError("max_det must be in [1, 8400]")
         model = _MODEL if model_path is None else Path(model_path).expanduser().resolve()
         if not model.is_dir():
             raise FileNotFoundError(model)
@@ -123,7 +120,22 @@ class Detector:
         from ._image import Letterbox
 
         self._objc = _objc
-        self._ctx = _objc.Model(model, fast, backings)
+        self._ctx = _objc.Model(model, COCO_NAMES, fast, backings)
+        self.meta = meta = self._ctx.meta
+        self.names = tuple(meta["names"])
+        self.imgsz, self.nc, self.end2end = meta["imgsz"], meta["nc"], meta["end2end"]
+        total = sum(side**2 for side in meta["grid_sizes"])
+        capacity = min(300, total) if max_det is None else integer_index(max_det)
+        if not 1 <= capacity <= total:
+            self.close()
+            raise ValueError(f"max_det must be in [1, {total}]")
+        self._params = dict(
+            imgsz=self.imgsz,
+            strides=tuple(meta["strides"]),
+            reg_max=meta["reg_max"],
+            end2end=self.end2end,
+            agnostic_nms=meta["agnostic_nms"],
+        )
         self._letterbox = Letterbox(self._ctx, exact_resize)
         self._conf, self._iou = float(conf), float(iou)
         self._out = np.empty((capacity, 6), np.float32)
@@ -158,7 +170,7 @@ class Detector:
             mid = perf_counter_ns()
             heads = self._ctx.forward()
             end = perf_counter_ns()
-            result = decode(heads, self._conf, self._iou, self._out, w, h)
+            result = decode(heads, self._conf, self._iou, self._out, w, h, **self._params)
             self._ms = ((mid - start) / 1e6, (end - mid) / 1e6, (perf_counter_ns() - end) / 1e6)
             return result.copy() if copy else result
         finally:
