@@ -92,3 +92,34 @@ def test_float_point_fallback(device, case, monkeypatch):
     for y, ref in zip(cap(x), ref_outputs, strict=True):
         assert y.stride() == ref.stride()
         assert torch.equal(y.view(torch.int), ref.view(torch.int))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("split", [(7, 57), (16, 16, 32), (1, 15, 20, 28)])
+@pytest.mark.parametrize("shared", [True, False])
+def test_float_join(device, split, shared):
+    class Join(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(64, 64, 1, bias=False)
+            self.bn = nn.BatchNorm2d(64)
+            self.conv.weight[:, :, 0, 0].copy_(torch.eye(64))
+
+        def forward(self, x):
+            z = torch.cat(x.split(split, 1)[::-1], 1)
+            y = self.bn(self.conv(z))
+            return (y, z) if shared else (y,)
+
+    model = Join().eval().to(device)
+    x = torch.randn(1, 64, 80, 80, device=device)
+    mode = _raw.RawMode(model, x)
+    with mode:
+        model(x)
+    if torch.backends.cudnn.allow_tf32:
+        assert mode.points[model.conv.weight].sizes == (None if shared else split[::-1])
+    cap = capture_cuda(model, x)
+    for scale in (1.0, 16.0):
+        x.normal_(std=scale)
+        for y, ref in zip(cap(x), model(x), strict=True):
+            assert y.stride() == ref.stride()
+            assert torch.equal(y.view(torch.int), ref.view(torch.int))
