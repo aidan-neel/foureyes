@@ -91,3 +91,38 @@ def test_point_fallback(device, case, monkeypatch):
     for actual, ref in zip(cap(x), model(x), strict=True):
         assert actual.stride() == ref.stride()
         assert torch.equal(actual.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("skip", [True, False])
+def test_point_packed_output_only_for_dead_storage(device, skip):
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.first = point_layer(96, 128, device, nn.SiLU(inplace=True))
+            self.second = nn.Sequential(
+                nn.Conv2d(128, 64, 3, padding=1, bias=False),
+                nn.BatchNorm2d(64),
+                nn.ReLU(inplace=True),
+            )
+            self.second[0].weight.zero_()
+            self.second[0].weight[:, 0, 1, 1] = 1
+
+        def forward(self, x):
+            if skip:
+                y = self.first(x)
+                return self.second(y) + 1, y
+            return (self.second(self.first(x)) + 1,)
+
+    model = Block().eval().to(device=device, dtype=torch.half)
+    x = torch.zeros((1, 96, 80, 80), device=device, dtype=torch.half)
+    mode = _raw.RawMode(model, x)
+    with mode:
+        model(x)
+    assert mode.points[model.first[0].weight].pack == (not skip)
+    cap = capture_cuda(model, x)
+    for _ in range(5):
+        x.normal_()
+        for observed, ref in zip(cap(x), model(x), strict=True):
+            assert observed.stride() == ref.stride()
+            assert torch.equal(observed.view(torch.short), ref.view(torch.short))
