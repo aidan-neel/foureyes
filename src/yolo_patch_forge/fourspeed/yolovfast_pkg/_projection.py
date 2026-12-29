@@ -81,6 +81,16 @@ def head(args, out):
         op = Projection(x, w, b, b"point_head64", 64, 64)
     else:
         op = Projection(x, w, b, b"point_head32", 32, 64)
+    if _matches_head(op, x, w, b, out):
+        return op
+    if k > 32 and k % 32 and not k % 8 and c >= 32 and area >= 6400:
+        rolled = Projection(x, w, b, b"point_rolled", 32, 128)
+        if _matches_head(rolled, x, w, b, out):
+            return rolled
+    return None
+
+
+def _matches_head(op, x, w, b, out):
     gen = torch.Generator(device=x.device).manual_seed(69)
     # Bias can hide rounding differences, so compare the contribution before it too.
     for scale in (None, 1.0, 16.0):
@@ -88,8 +98,8 @@ def head(args, out):
         if not exact(op(z, -1), _CONV(z, w)) or not exact(
             op(z), out if scale is None else _CONV(z, w, b)
         ):
-            return None
-    return op
+            return False
+    return True
 
 
 def partial(x, w, stats, parts):

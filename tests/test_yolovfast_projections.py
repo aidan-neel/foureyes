@@ -17,7 +17,9 @@ def device(monkeypatch):
 
 
 @torch.inference_mode()
-@pytest.mark.parametrize("k,c", [(16, 4), (64, 15), (128, 51), (96, 64), (128, 80), (256, 80)])
+@pytest.mark.parametrize(
+    "k,c", [(16, 4), (64, 15), (128, 51), (80, 80), (96, 64), (128, 80), (256, 80)]
+)
 @pytest.mark.parametrize("side", [20, 40, 80])
 def test_projection_replay(device, k, c, side):
     model = nn.Conv2d(k, c, 1).eval().half().to(device)
