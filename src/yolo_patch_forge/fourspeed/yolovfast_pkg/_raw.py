@@ -20,17 +20,22 @@ def _normalize(x, stats, activation=0):
         return None
     if not 0 < x.numel() < 2**31 or x.size(1) != len(stats) or stats.device != x.device:
         return None
-    if x.data_ptr() % 4:
-        return None
-    if x.is_contiguous() and x.size(2) * x.size(3) % 2 == 0:
-        name, width = b"norm_plane", x.size(2) * x.size(3) // 2
-    elif x.is_contiguous(memory_format=torch.channels_last) and x.size(1) % 2 == 0:
-        name, width = b"norm_pixel", x.size(1) // 2
+    if x.is_contiguous():
+        # Keep every vector within one channel, including odd classification grids.
+        area = x.size(2) * x.size(3)
+        k = next(k for k in (8, 4, 2, 1) if area % k == 0 and x.data_ptr() % (2 * k) == 0)
+        name, width = f"norm{k}".encode(), area // k
+    elif (
+        x.is_contiguous(memory_format=torch.channels_last)
+        and x.size(1) % 2 == 0
+        and x.data_ptr() % 4 == 0
+    ):
+        name, width, k = b"norm_pixel", x.size(1) // 2, 2
     else:
         return None
     result = torch.empty_like(x)
     _launcher(x.get_device(), name)(
-        (x, stats, result), x.numel() // 2, width, (2**31 - 1) // width, activation
+        (x, stats, result), x.numel() // k, width, (2**31 - 1) // width, activation
     )
     return result
 
