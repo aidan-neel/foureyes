@@ -472,4 +472,21 @@ extern "C" __global__ void pool_rgb64(const unsigned short *x,const unsigned sho
     pool_rgb<64>(x,w,s,y,width,area,step,delta,inv,act);
 }
 #endif
+
+// One pair of affine transforms serves four rows of packed pixels.
+extern "C" __global__ void norm_rows(const unsigned *x,const float4 *stats,unsigned *y,
+        int n,int pitch,int span,int inv,int act) {
+    int i=blockDim.x*blockIdx.x+threadIdx.x;
+    if(i>=n) return;
+    int tile=quotient(i,span,inv), pos=i-tile*span;
+    int start=tile*span*4+pos, ch=(pos%pitch)*2;
+    float4 a=stats[ch], b=stats[ch+1];
+    unsigned v[4];
+    #pragma unroll
+    for(int r=0;r<4;++r) v[r]=x[start+r*span];
+    #pragma unroll
+    for(int r=0;r<4;++r) {
+        y[start+r*span]=normalize(v[r],a,act) | (normalize(v[r]>>16,b,act)<<16);
+    }
+}
 """
