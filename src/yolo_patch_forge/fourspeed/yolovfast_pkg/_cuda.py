@@ -9,6 +9,9 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 _CONV = torch.ops.aten._convolution.default
 _SILU = torch.ops.aten.silu_.default
+_UPSAMPLE = torch.ops.aten.upsample_nearest2d.vec
+_POOL = torch.ops.aten.max_pool2d.default
+_CAT = torch.ops.aten.cat.default
 
 # The add rounds to half before SiLU. Index PyTorch's own FP16 results by bit
 # pattern so even borderline scores get exactly the same activation.
@@ -20,6 +23,45 @@ extern "C" __global__ void activate(unsigned *x, const unsigned *bias,
     unsigned val;
     asm("add.rn.f16x2 %0, %1, %2;" : "=r"(val) : "r"(x[i]), "r"(bias[i%c]));
     x[i] = (unsigned(table[val >> 16]) << 16) | table[val & 65535];
+}
+
+extern "C" __global__ void expand2(const uint4 *src, uint4 *dst, int n, int row, int channels) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint4 value = src[i];
+    int pos = 2*i - i%channels + 2*(i/row)*row;
+    dst[pos] = dst[pos + channels] = value;
+    dst[pos + 2*row] = dst[pos + 2*row + channels] = value;
+}
+
+#if __CUDA_ARCH__ >= 800
+extern "C" __global__ void pool5(const unsigned *src, unsigned *dst, int n, int size, int step) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int pos = (i / step) % size;
+    unsigned value = src[i];
+    #pragma unroll
+    for (int d = 1; d <= 2; ++d) {
+        unsigned a = src[pos >= d ? i - d*step : i];
+        unsigned b = src[pos + d < size ? i + d*step : i];
+        asm("max.NaN.f16x2 %0,%1,%2;" : "=r"(value) : "r"(value), "r"(a));
+        asm("max.NaN.f16x2 %0,%1,%2;" : "=r"(value) : "r"(value), "r"(b));
+    }
+    dst[i] = value;
+}
+#endif
+
+extern "C" __global__ void join(const uint4 *a, const uint4 *b, const uint4 *c, const uint4 *d,
+        uint4 *dst, int n, int width, int ca, int cb, int cc, int sa, int sb, int sc, int sd) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int pixel = i / width, ch = i % width;
+    const uint4 *src;
+    if (ch < ca) src = a + pixel*sa + ch;
+    else if (ch < ca+cb) src = b + pixel*sb + (ch-ca);
+    else if (ch < ca+cb+cc) src = c + pixel*sc + (ch-ca-cb);
+    else src = d + pixel*sd + (ch-ca-cb-cc);
+    dst[i] = *src;
 }
 
 __device__ int mix(int a, int b, int fraction) {
@@ -94,6 +136,69 @@ def _kernel(device):
     return lambda x, b: launch((x, b, table), x.numel() // 2, b.numel() // 2)
 
 
+def _packed(x):
+    # A split may leave a gap between pixels. Each vector must still be 16-byte aligned.
+    return (
+        x.is_cuda
+        and x.dtype == torch.float16
+        and x.ndim == 4
+        and x.size(0) == 1
+        and x.stride(1) == 1
+        and x.stride(2) == x.size(3) * x.stride(3)
+        and x.size(1) % 8 == x.stride(3) % 8 == x.data_ptr() % 16 == 0
+        and 0 < x.numel() <= x.size(2) * x.stride(2) < 2**31
+    )
+
+
+def _join(parts):
+    if not 2 <= len(parts) <= 4 or not all(_packed(t) for t in parts):
+        return None
+    first = parts[0]
+    if any(t.shape[2:] != first.shape[2:] or t.device != first.device for t in parts):
+        return None
+    channels = sum(t.size(1) for t in parts)
+    out = first.new_empty((1, *first.shape[2:], channels)).permute(0, 3, 1, 2)
+    # Unused pointers are never reached because the output width bounds the channel index.
+    sources = (*parts, *([first] * (4 - len(parts))))
+    widths = [t.size(1) // 8 for t in sources[:3]]
+    steps = [t.stride(3) // 8 for t in sources]
+    launch = _launcher(first.get_device(), b"join")
+    launch((*sources, out), out.numel() // 8, channels // 8, *widths, *steps)
+    return out
+
+
+def _expand(x):
+    if not _packed(x) or not x.is_contiguous(memory_format=torch.channels_last):
+        return None
+    _, c, h, w = x.shape
+    out = x.new_empty((1, h * 2, w * 2, c)).permute(0, 3, 1, 2)
+    _launcher(x.get_device(), b"expand2")((x, out), x.numel() // 8, w * c // 8, c // 8)
+    return out
+
+
+def _pool(x, kernel, stride, padding):
+    if stride != [1, 1] or (kernel, padding) not in (([1, 5], [0, 2]), ([5, 1], [2, 0])):
+        return None
+    if not _packed(x) or not x.is_contiguous(memory_format=torch.channels_last):
+        return None
+    if torch.cuda.get_device_capability(x.device)[0] < 8:
+        return None
+    dim = 3 if kernel[1] == 5 else 2
+    out = torch.empty_like(x)
+    _launcher(x.get_device(), b"pool5")((x, out), x.numel() // 2, x.size(dim), x.stride(dim) // 2)
+    return out
+
+
+def _spatial(func, args):
+    if func is _CAT and args[1:] == (1,):
+        return _join(args[0])
+    if func is _UPSAMPLE and args[1:] == (None, [2.0, 2.0]):
+        return _expand(args[0])
+    if func is _POOL and len(args) == 4:
+        return _pool(*args)
+    return None
+
+
 class _Profile(TorchDispatchMode):
     def __init__(self):
         super().__init__()
@@ -148,6 +253,10 @@ class _Fuse(TorchDispatchMode):
                 raise RuntimeError("Expected channels-last activation")
             self.pending = out, bias
             return out
+        if not kwargs:
+            out = _spatial(func, args)
+            if out is not None:
+                return out
         return func(*args, **(kwargs or {}))
 
 
@@ -176,9 +285,7 @@ def prepare(model, image, reference):
         if not matches(model(image)):
             return None
         rollback.pop_all()
-    if not profile.pairs:
-        return None
-    mode = _Fuse(profile.pairs, _kernel(image.get_device()))
+    mode = _Fuse(profile.pairs, _kernel(image.get_device()) if profile.pairs else None)
     with mode:
         outputs = model(image)
     if mode.pending or not matches(outputs):
