@@ -1,0 +1,79 @@
+"""CUDA checks for the RGB projection and normalization path."""
+
+import pytest
+import torch
+from torch import nn
+
+from yolo_patch_forge.fourspeed.yolovfast_pkg import _raw, _spatial, capture_cuda
+
+
+@pytest.fixture
+def device():
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    pytest.importorskip("cuda.bindings")
+    return torch.cuda.current_device()
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("channels", [16, 32, 64, 80, 96])
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("layout", ["planes", "pixels"])
+def test_rgb_preserves_edges_and_rounding(device, channels, packed, layout):
+    x = torch.randn(64, 96, 3, device=device, dtype=torch.half).permute(2, 0, 1)[None]
+    if layout == "planes":
+        x = x.contiguous()
+    w = torch.randn(channels, 3, 3, 3, device=device, dtype=x.dtype)
+    stats = torch.randn(channels, 4, device=device)
+    for scale, act in ((1.0, 1), (16.0, 2), (1e-4, 0)):
+        image = x * scale
+        # Use explicit row-major FP32 FMAs independently of cuDNN dispatch.
+        mat = nn.functional.unfold(image, 3, padding=1, stride=2)[0]
+        y = torch.zeros(channels, mat.size(1), device=device)
+        for k in range(27):
+            y.addcmul_(w.flatten(1)[:, k, None].float(), mat[k].float())
+        ref = _raw._normalize(y.half().view(1, channels, 32, 48), stats, act)
+        result = _spatial._rgb(image, w, stats, act, packed)
+        fmt = torch.channels_last if packed else torch.contiguous_format
+        assert result.is_contiguous(memory_format=fmt)
+        assert torch.equal(result.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("case", ["plain", "kept", "odd", "stride", "layout", "reuse", "fault"])
+def test_rgb_graph_guards(device, case, monkeypatch):
+    class Stem(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(
+                3, 32, 3, stride=1 if case == "stride" else 2, padding=1, bias=False
+            )
+            self.conv.weight.zero_()
+            self.conv.weight[:, 2, 0, 1] = 1
+            self.bn = nn.BatchNorm2d(32)
+            self.act = nn.SiLU(inplace=True)
+
+        def forward(self, x):
+            if case == "kept":
+                y = self.conv(x)
+                return self.act(self.bn(y)), y
+            z = self.act(self.bn(self.conv(x)))
+            if case == "reuse":
+                return z, self.conv(x)
+            return (z,)
+
+    model = Stem().eval().to(device=device, dtype=torch.half)
+    side = 63 if case == "odd" else 64
+    x = torch.zeros(1, 3, side, side, device=device, dtype=torch.half)
+    if case == "layout":
+        x = x.to(memory_format=torch.channels_last)
+    if case == "fault":
+        monkeypatch.setattr(_spatial, "_rgb", lambda *args: x.new_zeros((1, 32, 32, 32)))
+    mode = _raw.RawMode(model, x)
+    assert len(mode.rgb) == int(case == "plain")
+    cap = capture_cuda(model, x)
+    for _ in range(3):
+        x.normal_()
+        for actual, ref in zip(cap(x), model(x), strict=True):
+            assert actual.stride() == ref.stride()
+            assert torch.equal(actual.view(torch.short), ref.view(torch.short))

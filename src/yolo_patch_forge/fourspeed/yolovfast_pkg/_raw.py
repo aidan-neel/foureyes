@@ -7,7 +7,15 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from ._cuda import _AVG, _CAT, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher, _plane_conv
 from ._leaky import _bias_leaky, _leaky_matches
 from ._point import Pointwise
-from ._spatial import ResizeJoin, ResizeTrace, _expand2, _matches_plane_conv, _pool
+from ._spatial import (
+    ResizeJoin,
+    ResizeTrace,
+    _expand2,
+    _matches_plane_conv,
+    _matches_rgb,
+    _pool,
+    _rgb,
+)
 from ._uses import Consumers, Joins
 
 _BN = torch.ops.aten.batch_norm.default
@@ -178,6 +186,7 @@ class _Trace(TorchDispatchMode):
             and m.groups == 1
             and m.weight.dtype == torch.half
         }
+        self.rgb = set()
         self.depthwise = set()
         self.packed = {}
         self.leaky = set()
@@ -229,6 +238,11 @@ class _Trace(TorchDispatchMode):
             w = args[1]
             if w in self.seen:
                 self.packed.pop(w, None)
+                self.rgb.discard(w)
+            elif w.size(1) == 3 and _matches_rgb(args, out):
+                self.seen.add(w)
+                self.rgb.add(w)
+                self.pending_conv = w, out, None
             else:
                 self.seen.add(w)
                 plan = _pack(args, out, self.generator)
@@ -356,6 +370,7 @@ class RawMode(_Fuse):
             if k in self.layers and k in self.activations and w in self.packed
         }
 
+        self.rgb = {w: k for w, k in trace.joined.items() if w in trace.rgb and k in self.layers}
         self.points = {
             w: Pointwise(k, self.layers[k], self.activations.get(k, 0), k in self.links)
             for w, k in trace.joined.items()
@@ -424,6 +439,14 @@ class RawMode(_Fuse):
             if out is not None:
                 self.used = True
                 return out
+        if func is _CONV and not kwargs and args[1] in self.rgb:
+            k = self.rgb[args[1]]
+            out = _rgb(
+                args[0], args[1], self.layers[k], self.activations.get(k, 0), k in self.links
+            )
+            self.expected = out, _BN, k
+            self.used = True
+            return out
         if func is _CONV and not kwargs and args[1] in self.points:
             op = self.points[args[1]]
             out = op(*args, parts)

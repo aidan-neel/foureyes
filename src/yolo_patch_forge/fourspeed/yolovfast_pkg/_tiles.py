@@ -177,4 +177,71 @@ extern "C" __global__ void pool2_leaky(const uint4 *src, uint4 *dst, const uint4
     pool_pixels<true>(src,dst,bias,n,channels,pitch,inv,row_inv);
 }
 #endif
+
+// The RGB stem uses channel-major FP32 FMAs. Share the 27 sample planes
+// across output channels without changing their reduction order.
+template<int M, int N, bool Pack> __device__ void rgb(const unsigned short *x,
+        const unsigned short *w, const float4 *stats, unsigned short *out,
+        int width, int channels, int area, int step, int delta, int inv, int iw, int act) {
+    constexpr int T = M*N/1024, X = N/T, Y = M/4;
+    int tid = threadIdx.x;
+    int tile = quotient(blockIdx.x,area/N,inv);
+    int ch = tile*M, p = (blockIdx.x-tile*(area/N))*N;
+    int tx = Pack ? tid/Y : tid%X, ty = Pack ? tid%Y : tid/X;
+    __shared__ float filter[27][M+1], patch[27][N];
+    #pragma unroll
+    for (int i=tid; i<27*M; i+=256) filter[i%27][i/27] = as_float(w[27*ch+i]);
+    #pragma unroll
+    for (int i=tid; i<9*N; i+=256) {
+        int tap = i/N, pixel = p+i%N, row = quotient(pixel,width,iw);
+        int y = 2*row-1+tap/3, u = 2*(pixel-row*width)-1+tap%3;
+        int pos = (y*width*2+u)*step;
+        #pragma unroll
+        for (int j=0; j<3; ++j)
+            patch[tap+j*9][i%N] = (u<0 || y<0) ? 0.f : as_float(x[pos+j*delta]);
+    }
+    __syncthreads();
+    float v[4][T] = {};
+    #pragma unroll 3
+    for (int k=0; k<27; ++k) {
+        #pragma unroll
+        for (int r=0; r<4; ++r) {
+            float a = filter[k][Pack ? ty*4+r : ty+r*Y];
+            #pragma unroll
+            for (int t=0; t<T; ++t) v[r][t] = __fmaf_rn(a, patch[k][tx+t*X], v[r][t]);
+        }
+    }
+    unsigned bits[4][T];
+    #pragma unroll
+    for (int r=0; r<4; ++r) {
+        int m = ch+(Pack ? ty*4+r : ty+r*Y);
+        #pragma unroll
+        for (int t=0; t<T; ++t) {
+            unsigned val = as_half(v[r][t]);
+            if (act>=0) val = normalize(val, stats[m], act);
+            if (Pack) bits[r][t] = val;
+            else out[m*area+p+tx+t*X] = val;
+        }
+    }
+    if (Pack) {
+        #pragma unroll
+        for (int t=0; t<T; ++t) {
+            uint2 val = make_uint2(bits[0][t] | (bits[1][t]<<16), bits[2][t] | (bits[3][t]<<16));
+            *(uint2*)(out+(p+tx+t*X)*channels+ch+ty*4) = val;
+        }
+    }
+}
+
+#define RGB(NAME,M,N,P) \
+extern "C" __global__ void NAME(const unsigned short *x,const unsigned short *w, \
+        const float4 *s,unsigned short *y,int units,int width,int c,int area,int step, \
+        int delta,int inv,int iw,int act) { \
+    rgb<M,N,P>(x,w,s,y,width,c,area,step,delta,inv,iw,act); \
+}
+RGB(rgb16,16,256,false)
+RGB(rgb32,32,256,false)
+RGB(rgb64,64,128,false)
+RGB(rgb_pack16,16,256,true)
+RGB(rgb_pack32,32,256,true)
+RGB(rgb_pack64,64,128,true)
 """

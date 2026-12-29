@@ -219,3 +219,59 @@ class ResizeJoin:
             params = (limit, pitch, (2**31 - 1) // pitch, int(x.dtype == torch.float))
         _launcher(x.get_device(), name)((x, y, out), limit + y.nbytes // 16, *params)
         return out
+
+
+def _rgb(x, w, stats=None, act=-1, pack=False):
+    h, width = x.size(2) // 2, x.size(3) // 2
+    channels, area = w.size(0), h * width
+    m = 64 if not channels % 64 else 32 if not channels % 32 else 16
+    groups = area // (128 if m == 64 else 256)
+    fmt = torch.channels_last if pack else torch.contiguous_format
+    out = torch.empty((1, channels, h, width), dtype=x.dtype, device=x.device, memory_format=fmt)
+    name = f"rgb_pack{m}" if pack else f"rgb{m}"
+    _launcher(x.get_device(), name.encode())(
+        (x, w, stats if stats is not None else w, out),
+        256 * (channels // m) * groups,
+        width,
+        channels,
+        area,
+        x.stride(3),
+        x.stride(1),
+        (2**31 - 1) // groups,
+        (2**31 - 1) // width,
+        act,
+    )
+    return out
+
+
+def _matches_rgb(args, expected):
+    x, w = args[:2]
+    if (
+        args[2:] != (None, [2, 2], [1, 1])
+        or w.shape[1:] != (3, 3, 3)
+        or w.size(0) % 16
+        or not w.is_contiguous()
+        or x.ndim != 4
+        or x.shape[:2] != (1, 3)
+        or x.size(2) % 2
+        or x.size(3) % 2
+        or x.size(2) * x.size(3) % 1024
+        or not (x.is_contiguous() or x.is_contiguous(memory_format=torch.channels_last))
+        or not expected.is_contiguous()
+        or any(
+            t.dtype != torch.half or not t.is_cuda or not 0 < t.numel() < 2**31
+            for t in (x, w, expected)
+        )
+    ):
+        return False
+    # An implicit GEMM can accumulate the same taps in a different order.
+    if not torch.equal(_rgb(x, w).view(torch.short), expected.view(torch.short)):
+        return False
+    probe = torch.empty_like(x)
+    generator = torch.Generator(device=x.device).manual_seed(58)
+    for scale in (1.0, 16.0):
+        probe.normal_(std=scale, generator=generator)
+        y = torch.ops.aten.conv2d.default(probe, *args[1:])
+        if not torch.equal(_rgb(probe, w).view(torch.short), y.view(torch.short)):
+            return False
+    return True
