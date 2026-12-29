@@ -148,3 +148,19 @@ def test_channels_last_point_reads_split_input(device, outputs, stride):
         ref = model(x)
         assert y.stride() == ref.stride()
         assert torch.equal(y.view(torch.short), ref.view(torch.short))
+
+
+@pytest.mark.parametrize("channels,h,w", [(8, 2, 2), (16, 416, 416), (64, 26, 52), (128, 8, 14)])
+def test_channels_last_wide_pool(device, channels, h, w):
+    x = torch.randint(-32768, 32768, (1, h, w, channels), device=device, dtype=torch.int16)
+    x = x.view(torch.half).permute(0, 3, 1, 2)
+    x[:, 0].zero_()
+    x[:, 0, :, ::2] = -0.0
+    args = ([2, 2], [2, 2])
+    for a in (x, x.nan_to_num(), torch.randn_like(x)):
+        result = _raw._pool(_raw._POOL, a, args)
+        ref = _raw._POOL(a, *args)
+        assert result.stride() == ref.stride()
+        assert torch.equal(result.view(torch.short), ref.view(torch.short))
+    assert _raw._pool(_raw._POOL, x[:, : channels // 2], args) is None
+    assert _raw._pool(_raw._POOL, x[:, :, :-1], args) is None
