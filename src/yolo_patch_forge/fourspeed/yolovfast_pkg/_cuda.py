@@ -273,7 +273,10 @@ def _plane_conv(args, norm=None):
     if len(args) != 7:
         return None
     x, w, bias, stride, pad, dilation, groups = args
-    k = 7 if x.dtype == torch.half else 3
+    narrow = x.dtype == torch.half and w.ndim == 4 and w.size(2) == 3
+    if narrow and (norm is None or bias is not None):
+        return None
+    k = 7 if x.dtype == torch.half and not narrow else 3
     # A singleton dimension can have stride 1 even on a contiguous
     # filter. cuDNN then rounds the convolution before adding the bias.
     if (
@@ -296,6 +299,19 @@ def _plane_conv(args, norm=None):
     ):
         return None
     h = x.size(2)
+    if narrow:
+        stats, act = norm
+        rows = 1 if h == 20 else 2
+        out = torch.empty_like(x)
+        _launcher(x.get_device(), f"dw_norm{rows}".encode())(
+            (x, w, stats if stats is not None else x, out),
+            x.numel() // (4 * rows),
+            h,
+            (2**31 - 1) // (h // 4),
+            (2**31 - 1) // (h // rows),
+            act,
+        )
+        return out
     large = h % 40 == 0 and (h > 40 or groups > (128 if k == 7 else 64))
     grid = h // (40 if large else 20)
     out = torch.empty_like(x)

@@ -106,7 +106,9 @@ def _pool(func, x, args, bias=None):
 
 
 def _matches_plane_conv(args, expected, generator):
-    candidate = _plane_conv(args)
+    # Validate the FP16 3×3 path before normalization, even on zero input.
+    norm = (None, -1) if args[1].dtype == torch.half and args[1].size(2) == 3 else None
+    candidate = _plane_conv(args, norm)
     if candidate is None or candidate.stride() != expected.stride():
         return False
     if not torch.equal(candidate.view(torch.short), expected.view(torch.short)):
@@ -120,7 +122,7 @@ def _matches_plane_conv(args, expected, generator):
         return False
     probe = (torch.empty_like(args[0]).normal_(generator=generator), *args[1:])
     return torch.equal(
-        _plane_conv(probe).view(torch.short),
+        _plane_conv(probe, norm).view(torch.short),
         torch.ops.aten.conv2d.default(*probe).view(torch.short),
     )
 

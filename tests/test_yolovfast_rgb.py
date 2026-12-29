@@ -77,3 +77,54 @@ def test_rgb_graph_guards(device, case, monkeypatch):
         for actual, ref in zip(cap(x), model(x), strict=True):
             assert actual.stride() == ref.stride()
             assert torch.equal(actual.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("side,channels", [(20, 128), (40, 64), (80, 128), (160, 16)])
+@pytest.mark.parametrize("act", [0, 1, 2])
+def test_depthwise_half_rounding_and_border(device, side, channels, act):
+    conv = (
+        nn.Conv2d(channels, channels, 3, 1, 1, groups=channels, bias=False).eval().half().to(device)
+    )
+    stats = torch.randn(channels, 4, device=device)
+    x = torch.empty(1, channels, side, side, device=device, dtype=torch.half)
+    args = (x, conv.weight, None, [1, 1], [1, 1], [1, 1], channels)
+    assert _raw._plane_conv(args) is None
+    for scale in (0.0, 1.0, 16.0):
+        x.normal_(std=scale)
+        y = _raw._plane_conv(args, (stats, act))
+        ref = _raw._normalize(conv(x), stats, act)
+        assert y.stride() == ref.stride()
+        assert torch.equal(y.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("case", ["private", "returned", "bias", "stride", "packed"])
+def test_depthwise_half_fuses_only_private_inputs(device, case):
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(
+                64, 64, 3, 2 if case == "stride" else 1, 1, groups=64, bias=case == "bias"
+            )
+            self.norm = nn.BatchNorm2d(64)
+            self.act = nn.ReLU(inplace=True)
+
+        def forward(self, x):
+            if case == "returned":
+                y = self.conv(x)
+                return self.act(self.norm(y)), y
+            return (self.act(self.norm(self.conv(x))),)
+
+    model = Block().eval().half().to(device)
+    if case == "packed":
+        model.to(memory_format=torch.channels_last)
+    x = torch.zeros(1, 64, 40, 40, device=device, dtype=torch.half)
+    mode = _raw.RawMode(model, x)
+    assert (model.conv.weight in mode.joined) == (case == "private")
+    cap = capture_cuda(model, x)
+    for _ in range(4):
+        x.normal_()
+        for actual, ref in zip(cap(x), model(x), strict=True):
+            assert actual.stride() == ref.stride()
+            assert torch.equal(actual.view(torch.short), ref.view(torch.short))
