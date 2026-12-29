@@ -27,11 +27,17 @@ def _check(result):
 
 
 @cache
-def _module(device):
+def _module(device, point=False):
     from cuda.bindings import driver, nvrtc
 
     major, minor = torch.cuda.get_device_capability(device)
-    program = _check(nvrtc.nvrtcCreateProgram(_SOURCE, b"activate.cu", 0, [], []))
+    source = _SOURCE
+    if point:
+        from ._kernels import _COMMON
+        from ._point import SOURCE
+
+        source = _COMMON + SOURCE
+    program = _check(nvrtc.nvrtcCreateProgram(source, b"activate.cu", 0, [], []))
     try:
         arch = f"-arch=sm_{major}{minor}".encode()
         _check(nvrtc.nvrtcCompileProgram(program, 1, [arch]))
@@ -46,7 +52,8 @@ def _module(device):
 def _launcher(device, name):
     from cuda.bindings import driver
 
-    function = _check(driver.cuModuleGetFunction(_module(device), name))
+    module = _module(device, True) if name.startswith(b"point_") else _module(device)
+    function = _check(driver.cuModuleGetFunction(module, name))
 
     def launch(tensors, n, *params):
         stream = torch.cuda.current_stream(device).cuda_stream

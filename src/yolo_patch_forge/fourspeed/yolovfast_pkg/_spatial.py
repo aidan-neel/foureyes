@@ -2,7 +2,7 @@
 
 import torch
 
-from ._cuda import _AVG, _POOL, _launcher
+from ._cuda import _AVG, _POOL, _launcher, _plane_conv
 
 
 def _plane(x):
@@ -76,3 +76,23 @@ def _pool(func, x, args):
     out = x.new_empty((1, c, oh, ow))
     _launcher(x.get_device(), kernel)((x, out), out.numel(), *params)
     return out
+
+
+def _matches_plane_conv(args, expected, generator):
+    candidate = _plane_conv(args)
+    if candidate is None or candidate.stride() != expected.stride():
+        return False
+    if not torch.equal(candidate.view(torch.short), expected.view(torch.short)):
+        return False
+    # Zero padding is safe only for finite weights. A negative-zero bias
+    # can change sign when multiplied padding is added at an edge.
+    if not torch.isfinite(args[1]).all():
+        return False
+    b = args[2]
+    if b is not None and ((b == 0) & b.signbit()).any():
+        return False
+    probe = (torch.empty_like(args[0]).normal_(generator=generator), *args[1:])
+    return torch.equal(
+        _plane_conv(probe).view(torch.short),
+        torch.ops.aten.conv2d.default(*probe).view(torch.short),
+    )

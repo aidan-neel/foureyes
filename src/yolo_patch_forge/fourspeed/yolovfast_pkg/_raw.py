@@ -5,7 +5,8 @@ from torch.multiprocessing.reductions import StorageWeakRef
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from ._cuda import _AVG, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher, _plane_conv
-from ._spatial import _expand2, _pool
+from ._point import Pointwise
+from ._spatial import _expand2, _matches_plane_conv, _pool
 
 _BN = torch.ops.aten.batch_norm.default
 _CONV = torch.ops.aten.conv2d.default
@@ -187,23 +188,6 @@ def _leaky_matches(args, before, after, generator):
     return exact(_bias_leaky(probe), expected, _LEAKY(expected, 0.1))
 
 
-def _matches_plane_conv(args, expected, generator):
-    candidate = _plane_conv(args)
-    if candidate is None or candidate.stride() != expected.stride():
-        return False
-    if not torch.equal(candidate.view(torch.short), expected.view(torch.short)):
-        return False
-    # Zero padding is safe only for finite weights. A negative-zero bias
-    # can change sign when multiplied padding is added at an edge.
-    if not torch.isfinite(args[1]).all():
-        return False
-    b = args[2]
-    if b is not None and ((b == 0) & b.signbit()).any():
-        return False
-    probe = (torch.empty_like(args[0]).normal_(generator=generator), *args[1:])
-    return torch.equal(_plane_conv(probe).view(torch.short), _CONV(*probe).view(torch.short))
-
-
 class _Trace(TorchDispatchMode):
     def __init__(self, model, device):
         super().__init__()
@@ -232,6 +216,15 @@ class _Trace(TorchDispatchMode):
             m.weight
             for m in model.modules()
             if isinstance(m, torch.nn.Conv2d) and m.groups > 1 and m.kernel_size in ((3, 3), (7, 7))
+        }
+        self.pointwise = {
+            m.weight
+            for m in model.modules()
+            if isinstance(m, torch.nn.Conv2d)
+            and m.kernel_size == (1, 1)
+            and m.bias is None
+            and m.groups == 1
+            and m.weight.dtype == torch.half
         }
         self.depthwise = set()
         self.packed = {}
@@ -288,6 +281,13 @@ class _Trace(TorchDispatchMode):
                         if active is not None and args[0] is active[1]:
                             source = active[0], w, StorageWeakRef(args[0].untyped_storage())
                         self.pending_conv = w, out, source
+        elif func is _CONV and not kwargs and args[1] in self.pointwise:
+            w = args[1]
+            if w in self.seen:
+                self.pointwise.discard(w)
+            elif len(args) == 2:
+                self.pending_conv = w, out, None
+            self.seen.add(w)
         elif func is _CONV and not kwargs and args[1] in self.planes:
             w = args[1]
             if w in self.seen:
@@ -391,6 +391,12 @@ class RawMode(_Fuse):
             if k in self.layers and k in self.activations and w in self.packed
         }
 
+        self.points = {
+            w: Pointwise(k, self.layers[k], self.activations.get(k, 0))
+            for w, k in trace.joined.items()
+            if w in trace.pointwise and k in self.layers and k not in self.links
+        }
+
     def _activated(self, key, value):
         act = self.activations.get(key, 0)
         if act:
@@ -430,6 +436,14 @@ class RawMode(_Fuse):
             if out is not None:
                 self.used = True
                 return out
+        if func is _CONV and not kwargs and args[1] in self.points:
+            op = self.points[args[1]]
+            out = op(*args)
+            if out is not None:
+                self.expected = out, _BN, op.key
+                self.used = True
+                return out
+            del self.points[args[1]]
         if func is _CONV and not kwargs and args[1] in self.depthwise:
             key = self.joined.get(args[1])
             norm = (self.layers[key], self.activations.get(key, 0)) if key is not None else None

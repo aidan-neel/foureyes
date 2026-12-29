@@ -2,8 +2,7 @@
 
 from ._tiles import SOURCE as _TILES
 
-_SOURCE = (
-    b"""
+_COMMON = b"""
 __device__ float as_float(unsigned short bits) {
     float x;
     asm("cvt.f32.f16 %0,%1;" : "=f"(x) : "h"(bits));
@@ -24,6 +23,26 @@ __device__ unsigned silu(unsigned short bits) {
     return bits == 0xc173 ? 0xb15d : bits == 0xc4ec ? 0xa88f : y;
 }
 
+// inv = floor((2^31-1)/width). For i < 2^31 the estimate can
+// undershoot by at most one, including when width is one.
+__device__ int quotient(unsigned i, int width, int inv) {
+    unsigned q = __umulhi(2u*i, inv);
+    return q + (i - q*width >= width);
+}
+
+__device__ unsigned normalize(unsigned short bits, float4 p, int activation) {
+    float value = __fmul_rn(__fsub_rn(as_float(bits), p.x), p.y);
+    // PyTorch materializes the normalized half before the activation.
+    unsigned h = as_half(__fmaf_rn(value, p.z, p.w));
+    if (activation == 1) return silu(h);
+    if (activation == 2 && (h & 32768) && (h & 32767) <= 31744) return 0;
+    return h;
+}
+"""
+
+_SOURCE = (
+    _COMMON
+    + b"""
 __device__ unsigned add_bias(unsigned x, unsigned bias) {
     unsigned val;
     asm("add.rn.f16x2 %0,%1,%2;" : "=r"(val) : "r"(x), "r"(bias));
@@ -79,13 +98,6 @@ extern "C" __global__ void depth7(const unsigned *x, const unsigned *w,
     depthwise<7>(x,w,bias,out,n,c,h,fuse);
 }
 
-// inv = floor((2^31-1)/width). For i < 2^31 the estimate can
-// undershoot by at most one, including when width is one.
-__device__ int quotient(unsigned i, int width, int inv) {
-    unsigned q = __umulhi(2u*i, inv);
-    return q + (i - q*width >= width);
-}
-
 __device__ unsigned leaky(unsigned short bits) {
     float x = as_float(bits);
     return as_half(x > 0.f ? x : x * .1f);
@@ -118,15 +130,6 @@ extern "C" __global__ void bias_leaky8(uint4 *src, const uint4 *bias, uint4 *out
     }
     if (src != out) src[i] = a;
     out[i] = result;
-}
-
-__device__ unsigned normalize(unsigned short bits, float4 p, int activation) {
-    float value = __fmul_rn(__fsub_rn(as_float(bits), p.x), p.y);
-    // PyTorch materializes the normalized half before the activation.
-    unsigned h = as_half(__fmaf_rn(value, p.z, p.w));
-    if (activation == 1) return silu(h);
-    if (activation == 2 && (h & 32768) && (h & 32767) <= 31744) return 0;
-    return h;
 }
 
 template<class T> __device__ void norm_plane(const T *src, const float4 *stats, T *dst,
