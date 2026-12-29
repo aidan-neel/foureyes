@@ -23,12 +23,29 @@ __device__ unsigned silu(unsigned short bits) {
     return result;
 }
 
+__device__ unsigned pair(unsigned x, unsigned bias) {
+    unsigned val;
+    asm("add.rn.f16x2 %0,%1,%2;" : "=r"(val) : "r"(x), "r"(bias));
+    return (silu(val >> 16) << 16) | silu(val & 65535);
+}
+
 extern "C" __global__ void direct(unsigned *x, const unsigned *bias, int n, int c) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) x[i] = pair(x[i], bias[i%c]);
+}
+
+extern "C" __global__ void direct4(uint2 *x, const uint2 *bias, int n, int c) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    unsigned val;
-    asm("add.rn.f16x2 %0,%1,%2;" : "=r"(val) : "r"(x[i]), "r"(bias[i%c]));
-    x[i] = (silu(val >> 16) << 16) | silu(val & 65535);
+    uint2 v = x[i], b = bias[i%c];
+    x[i] = make_uint2(pair(v.x,b.x), pair(v.y,b.y));
+}
+
+extern "C" __global__ void direct8(uint4 *x, const uint4 *bias, int n, int c) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint4 v = x[i], b = bias[i%c];
+    x[i] = make_uint4(pair(v.x,b.x), pair(v.y,b.y), pair(v.z,b.z), pair(v.w,b.w));
 }
 
 extern "C" __global__ void activate(unsigned *x, const unsigned *bias,
@@ -165,17 +182,29 @@ def _launcher(device, name):
 def _kernel(device):
     # Check every possible rounded input. NVRTC and PyTorch can use different
     # exp implementations, so retain the exact lookup path on a mismatch.
-    direct = _launcher(device, b"direct")
-    bits = torch.arange(65536, device=device, dtype=torch.int32).short()
+    direct = {
+        k: _launcher(device, name) for k, name in ((2, b"direct"), (4, b"direct4"), (8, b"direct8"))
+    }
+    bits = torch.arange(65536, device=device, dtype=torch.int32).short().repeat(3, 1)
     values = bits.view(torch.float16)
-    table = torch.nn.functional.silu(values)
-    bias = values.new_full((2,), -0.0)
-    direct((values, bias), values.numel() // 2, 1)
+    table = torch.nn.functional.silu(values[0])
+    bias = values.new_full((8,), -0.0)
+    for row, (k, launch) in zip(values, direct.items(), strict=True):
+        launch((row, bias), row.numel() // k, 1)
     same = (bits == table.view(torch.int16)) | (values.isnan() & table.isnan())
-    if same.all().item():
-        return lambda x, b: direct((x, b), x.numel() // 2, b.numel() // 2)
-    launch = _launcher(device, b"activate")
-    return lambda x, b: launch((x, b, table), x.numel() // 2, b.numel() // 2)
+    if not same.all().item():
+        lookup = _launcher(device, b"activate")
+        return lambda x, b: lookup((x, b, table), x.numel() // 2, b.numel() // 2)
+
+    def activate(x, b):
+        # Wide loads save address arithmetic but leave small layers with too few warps.
+        n, c = x.numel(), b.numel()
+        k = 2
+        if n >= 98304 and c % 8 == 0 and x.data_ptr() % 16 == b.data_ptr() % 16 == 0:
+            k = 8 if n >= 393216 else 4
+        direct[k]((x, b), n // k, c // k)
+
+    return activate
 
 
 def gather_kernel(device):
