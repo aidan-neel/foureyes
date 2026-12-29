@@ -252,7 +252,7 @@ def _packed(x):
 
 
 def _join(parts):
-    if not 2 <= len(parts) <= 4 or not all(_packed(t) for t in parts):
+    if not 1 <= len(parts) <= 4 or not all(_packed(t) for t in parts):
         return None
     first = parts[0]
     if any(t.shape[2:] != first.shape[2:] or t.device != first.device for t in parts):
@@ -351,6 +351,12 @@ class _Fuse(TorchDispatchMode):
             return x
         if func is _CONV and args[1] in self.pairs:
             x, weight, bias, *rest = args
+            # cuDNN needs dense input. Pack split channels in 16-byte vectors
+            # before PyTorch falls back to a general strided copy.
+            if not x.is_contiguous(memory_format=torch.channels_last):
+                packed = _join((x,))
+                if packed is not None:
+                    x = packed
             out = func(x, weight, None, *rest)
             if not out.is_contiguous(memory_format=torch.channels_last) or out.data_ptr() % 4:
                 raise RuntimeError("Expected channels-last activation")
