@@ -11,18 +11,19 @@ class Pointwise:
         self.key, self.stats, self.act = key, stats, act
         self.launch = None
 
-    def __call__(self, x, w):
-        if self.launch is None and not self._prepare(x, w):
+    def __call__(self, x, w, parts=None):
+        if self.launch is None and not self._prepare(x, w, parts):
             self.launch = None
             return None
-        return self._run(x, w, self.act)
+        return self._run(parts or x, w, self.act)
 
     def _run(self, x, w, act):
-        y = torch.empty(self.shape, dtype=x.dtype, device=x.device, memory_format=self.format)
-        self.launch((x, w, self.stats, y), *self.params, act)
+        y = torch.empty(self.shape, dtype=w.dtype, device=w.device, memory_format=self.format)
+        images = x + (x[0],) * (4 - len(x)) if self.sizes else (x,)
+        self.launch((*images, w, self.stats, y), *self.params, act)
         return y
 
-    def _prepare(self, x, w):
+    def _prepare(self, x, w, parts):
         if (
             x.ndim != 4
             or x.size(0) != 1
@@ -74,6 +75,11 @@ class Pointwise:
         pitch = x.stride(3) if pixels else area
         self.params = (256 * rows * grids, k // 8, area, c, pitch // 8, grids, (2**31 - 1) // grids)
         self.shape = (1, c, x.size(2), x.size(3))
+        self.sizes = None
+        if parts:
+            self.sizes = tuple(x.size(1) for x in parts)
+            name = b"point_jpack" if self.pack else f"point_j{tile}".encode()
+            self.params += tuple(sum(self.sizes[:j]) for j in (1, 2, 3))
         self.launch = _launcher(x.get_device(), name)
         # cuDNN may use a different reduction order. Inspect the convolution
         # before any normalization, activation or downstream clipping.
@@ -84,7 +90,10 @@ class Pointwise:
                 image = torch.empty_strided(x.shape, x.stride(), device=x.device, dtype=x.dtype)
                 image.normal_(std=scale, generator=gen)
             ref = torch.ops.aten.conv2d.default(image, w)
-            actual = self._run(image, w, -1)
+            sources = image
+            if parts:
+                sources = parts if scale is None else image.split(self.sizes, dim=1)
+            actual = self._run(sources, w, -1)
             layout = ref.is_contiguous() if self.pack else ref.stride() == actual.stride()
             if not layout or not torch.equal(ref.view(torch.short), actual.view(torch.short)):
                 return False
@@ -125,8 +134,14 @@ __device__ void fetch16(uint4 *dst, const uint4 *src) {
 
 enum Layout { Planes, PackedOutput, ChannelsLast };
 
-template<int M, int N, Layout Mode> __device__ void stage(uint4 *sm, const uint4 *weights,
-        const uint4 *image, int k, int pitch, int offset) {
+struct Sources {
+    const uint4 *b,*c,*d;
+    int i,j,k,base;
+};
+
+template<int M, int N, Layout Mode, bool Join>
+__device__ void stage(uint4 *sm, const uint4 *weights,
+        const uint4 *image, int k, int pitch, int offset, Sources parts) {
     constexpr bool pack = Mode!=Planes;
     uint4 *a = pack ? sm+M*4 : sm;
     uint4 *b = pack ? sm : sm+M*4;
@@ -136,17 +151,24 @@ template<int M, int N, Layout Mode> __device__ void stage(uint4 *sm, const uint4
     int i = threadIdx.x;
     if (Mode==ChannelsLast)
         fetch16(b+index<4>(i/4,i%4), image+i/4*pitch+offset+i%4);
-    else
+    else if (Join) {
+        int ch=offset*8+i/8;
+        const uint4 *p=ch<parts.i ? image+ch*pitch :
+            ch<parts.j ? parts.b+parts.base+(ch-parts.i)*pitch :
+            ch<parts.k ? parts.c+parts.base+(ch-parts.j)*pitch :
+                         parts.d+parts.base+(ch-parts.k)*pitch;
+        fetch16(b+index<8>(i/8,i%8), p+i%8);
+    } else
         fetch16(b+index<8>(i/8,i%8), image+(offset*8+i/8)*pitch+i%8);
     asm volatile("cp.async.commit_group;");
 }
 
 // Alternate two buffers so the next 32 input channels load while the current
 // tile runs. Swapping the operands produces pixels directly for a packed consumer.
-template<int M, int N, int W, Layout Mode>
+template<int M, int N, int W, Layout Mode, bool Join=false>
 __device__ void point(const uint4 *x, const uint4 *weight,
         const float4 *stats, unsigned *out, int k, int pixels, int channels,
-        int pitch, int grids, int inv, int act) {
+        int pitch, int grids, int inv, int act, Sources parts={}) {
     constexpr bool Pack = Mode!=Planes;
     constexpr int D = (M+N)*4, H = M/W, L = N/(8/W);
     static_assert((Pack ? M : N)==64 && H%16==0 && L%16==0, "invalid point tile");
@@ -155,16 +177,17 @@ __device__ void point(const uint4 *x, const uint4 *weight,
     int row = quotient(blockIdx.x,grids,inv), col = blockIdx.x-row*grids;
     int mr = (warp%W)*H, nc = (warp/W)*L;
     weight += (Pack ? col*N : row*M)*k;
-    x += Mode==ChannelsLast ? row*M*pitch : (Pack ? row : col)*8;
+    parts.base=(Pack ? row : col)*8;
+    x += Mode==ChannelsLast ? row*M*pitch : parts.base;
     int width = Pack ? channels : pixels;
     float4 acc[H/16][L/8] = {};
-    stage<M,N,Mode>(sm, weight, x, k, pitch, 0);
+    stage<M,N,Mode,Join>(sm, weight, x, k, pitch, 0, parts);
     for (int t=0; t<k; t+=4) {
         int off = ((t/4)&1)*D;
         uint4 *a = sm+off, *b = a+M*4;
         asm volatile("cp.async.wait_group 0;");
         __syncthreads();
-        if (t+4<k) stage<M,N,Mode>(sm+D-off, weight, x, k, pitch, t+4);
+        if (t+4<k) stage<M,N,Mode,Join>(sm+D-off, weight, x, k, pitch, t+4, parts);
         #pragma unroll
         for (int j=0; j<4; j+=2) {
             uint4 left[H/16], right[L/16];
@@ -222,4 +245,15 @@ POINT(point_n128, 128, 64, 4, Planes)
 POINT(point_pack, 64, 64, 2, PackedOutput)
 POINT(point_c32, 64, 32, 4, ChannelsLast)
 POINT(point_c64, 64, 64, 2, ChannelsLast)
+
+#define JOINED(NAME, M, N, W, MODE) \
+extern "C" __global__ void NAME(const uint4 *a,const uint4 *b,const uint4 *c,const uint4 *d, \
+        const uint4 *w,const float4 *s,unsigned *out,int count,int k,int pixels, \
+        int channels,int pitch,int g,int inv,int i,int j,int l,int act) { \
+    point<M,N,W,MODE,true>(a,w,s,out,k,pixels,channels,pitch,g,inv,act,{b,c,d,i,j,l,0}); \
+}
+JOINED(point_j32,32,64,2,Planes)
+JOINED(point_j64,64,64,2,Planes)
+JOINED(point_j128,128,64,4,Planes)
+JOINED(point_jpack,64,64,2,PackedOutput)
 """

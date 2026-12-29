@@ -4,10 +4,11 @@ import torch
 from torch.multiprocessing.reductions import StorageWeakRef
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from ._cuda import _AVG, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher, _plane_conv
-from ._leaky import PoolTrace, _bias_leaky, _leaky_matches
+from ._cuda import _AVG, _CAT, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher, _plane_conv
+from ._leaky import _bias_leaky, _leaky_matches
 from ._point import Pointwise
 from ._spatial import ResizeJoin, ResizeTrace, _expand2, _matches_plane_conv, _pool
+from ._uses import Consumers, Joins
 
 _BN = torch.ops.aten.batch_norm.default
 _CONV = torch.ops.aten.conv2d.default
@@ -148,7 +149,7 @@ class _Trace(TorchDispatchMode):
         self.generator = torch.Generator(device=device).manual_seed(34)
         self.layers = {}
         self.resize = ResizeTrace()
-        self.pool = PoolTrace()
+        self.uses = Consumers()
         self.seen = set()
         self.convs = {
             (m.weight, m.bias)
@@ -217,8 +218,10 @@ class _Trace(TorchDispatchMode):
         active, self.activated = self.activated, None
         pair, self.pending_conv = self.pending_conv, None
         self.resize.before(func, args, kwargs)
-        self.pool.before(func, args, kwargs)
+        self.uses.before(func, args, kwargs)
         out = func(*args, **(kwargs or {}))
+        if func is _CAT:
+            self.uses.record(args, kwargs, out)
         if func is _UPSAMPLE:
             self.resize.record(args, kwargs, out)
         conv, self.conv = self.conv, None
@@ -268,7 +271,7 @@ class _Trace(TorchDispatchMode):
         ):
             key = conv[0][1:3]
             self.leaky.add(key)
-            self.pool.last = key, out
+            self.uses.last = key, out
             self.leaky_ref = key, StorageWeakRef(conv[1].untyped_storage())
         # Only in-place activations replace the normalization result for every
         # consumer. An out-of-place call may also return the unactivated tensor.
@@ -330,7 +333,9 @@ class RawMode(_Fuse):
         self.packed = trace.packed
         self.leaky = trace.leaky
         self.disposable = trace.disposable & self.leaky
-        self.pooled = trace.pool.private() & self.disposable
+        trace.uses.release()
+        self.pooled = trace.uses.pooled & self.disposable
+        self.joins = Joins(trace.uses.sites)
         del outputs
         self.layers = trace.layers
         self.joined = {
@@ -394,6 +399,14 @@ class RawMode(_Fuse):
                 return x
             if args[1] is not out:
                 raise RuntimeError("Unexpected convolution filter")
+        parts = self.joins.take(func, args, kwargs)
+        if func is _CAT:
+            if self.resize.pending is not None:
+                next(self.joins.sites, None)
+            else:
+                joined = self.joins.begin(args, kwargs, self.points)
+                if joined is not None:
+                    return joined
         if self.resize.pending is not None:
             self.used = True
             return self.resize.finish(func, args, kwargs)
@@ -413,7 +426,7 @@ class RawMode(_Fuse):
                 return out
         if func is _CONV and not kwargs and args[1] in self.points:
             op = self.points[args[1]]
-            out = op(*args)
+            out = op(*args, parts)
             if out is not None:
                 self.expected = out, _BN, op.key
                 self.used = True
