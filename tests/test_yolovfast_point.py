@@ -253,3 +253,92 @@ def test_bias_leaky_pool_half_patterns(device):
         result = _raw._pool(_raw._POOL, x, args, bias)
         assert result.stride() == ref.stride()
         assert torch.equal(result.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize(
+    "sizes,channels,side,packed",
+    [
+        ((9, 55), 32, 40, False),
+        ((16, 24, 56), 64, 80, False),
+        ((17, 63, 88, 24), 128, 80, False),
+        ((32, 32, 32), 128, 80, True),
+    ],
+)
+def test_join_point_reads_distinct_sources(device, sizes, channels, side, packed):
+    class Join(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layer = point_layer(sum(sizes), channels, device, nn.SiLU(inplace=True))
+            self.layer[0].weight.zero_()
+            for i in range(channels):
+                self.layer[0].weight[i, (i * 29 + 7) % sum(sizes)] = 1
+            self.next = nn.Identity()
+            if packed:
+                self.next = nn.Conv2d(channels, 64, 3, padding=1, bias=False)
+                self.next.weight.zero_()
+                self.next.weight[:, 0, 1, 1] = 1
+                self.next = nn.Sequential(self.next, nn.BatchNorm2d(64), nn.SiLU(inplace=True))
+
+        def forward(self, x):
+            pieces = [v.clone() for v in x.split(sizes, dim=1)]
+            return self.next(self.layer(torch.cat(pieces, 1))).clone()
+
+    model = Join().eval().to(device=device, dtype=torch.half)
+    x = torch.randn(1, sum(sizes), side, side, dtype=torch.half, device=device)
+    mode = _raw.RawMode(model, x)
+    for _ in range(3):
+        x.normal_()
+        with mode:
+            result = model(x)
+        assert mode.joins.pending is None
+        op = mode.points[model.layer[0].weight]
+        assert op.sizes == sizes and op.pack == packed
+        assert torch.equal(result.view(torch.short), model(x).view(torch.short))
+    cap = capture_cuda(model, x)
+    for _ in range(4):
+        x.normal_()
+        result, ref = cap(x), model(x)
+        assert result.stride() == ref.stride()
+        assert torch.equal(result.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize(
+    "case", ["returned", "reuse", "view", "pre_view", "offset", "other_dim", "many"]
+)
+def test_join_point_keeps_observable_storage(device, case):
+    class Join(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layer = point_layer(64, 64, device, nn.SiLU(inplace=True))
+
+        def forward(self, x):
+            if case == "other_dim":
+                y = torch.cat(x.chunk(2, dim=2), dim=2)
+            else:
+                y = torch.cat(x.chunk(8 if case == "many" else 2, dim=1), 1)
+            if case == "pre_view":
+                alias = y.view_as(y)
+                return self.layer(y), alias
+            out = self.layer(y)
+            if case == "returned":
+                return out, y
+            if case == "reuse":
+                return (out + y,)
+            if case == "view":
+                return out, y.view_as(y)
+            return (out,)
+
+    model = Join().eval()
+    storage = torch.randn(1 + 64 * 40 * 40, device=device, dtype=torch.half)
+    x = (storage[1:] if case == "offset" else storage[:-1]).view(1, 64, 40, 40)
+    mode = _raw.RawMode(model, x)
+    for _ in range(3):
+        x.normal_()
+        with mode:
+            output = model(x)
+        assert mode.points[model.layer[0].weight].sizes is None
+        for actual, ref in zip(output, model(x), strict=True):
+            assert actual.stride() == ref.stride()
+            assert torch.equal(actual.view(torch.short), ref.view(torch.short))

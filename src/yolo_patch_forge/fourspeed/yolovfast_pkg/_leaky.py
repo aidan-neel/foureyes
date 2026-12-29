@@ -1,10 +1,8 @@
 """Bias and LeakyReLU fusion for channels-last CUDA graphs."""
 
 import torch
-from torch.multiprocessing.reductions import StorageWeakRef
-from torch.utils._pytree import tree_leaves
 
-from ._cuda import _POOL, _launcher, _packed
+from ._cuda import _launcher
 
 _CONV = torch.ops.aten.conv2d.default
 _LEAKY = torch.ops.aten.leaky_relu.default
@@ -60,38 +58,3 @@ def _leaky_matches(args, before, after, generator):
     probe = (torch.empty_like(args[0]).normal_(generator=generator), *args[1:])
     expected = _CONV(*probe)
     return exact(_bias_leaky(probe), expected, _LEAKY(expected, 0.1))
-
-
-class PoolTrace:
-    """Tiny models can cache every layer until forward returns, even without skips."""
-
-    def __init__(self):
-        self.last = None
-        self.watched = {}
-
-    def before(self, func, args, kwargs):
-        # An extra consumer (including a view) disqualifies the activation.
-        if self.watched:
-            for t in tree_leaves((args, kwargs)):
-                if isinstance(t, torch.Tensor):
-                    self.watched.pop(StorageWeakRef(t.untyped_storage()), None)
-        if self.last is None:
-            return
-        key, x = self.last
-        self.last = None
-        if (
-            func is _POOL
-            and not kwargs
-            and args[0] is x
-            and args[1:] == ([2, 2], [2, 2])
-            and _packed(x)
-            and x.stride(3) == x.size(1)
-            and not x.size(2) % 2
-            and not x.size(3) % 2
-            and not key[1].data_ptr() % 16
-            and torch.cuda.get_device_capability(x.device)[0] >= 8
-        ):
-            self.watched[StorageWeakRef(x.untyped_storage())] = key
-
-    def private(self):
-        return {key for ref, key in self.watched.items() if ref.expired()}
