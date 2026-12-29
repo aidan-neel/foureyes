@@ -92,13 +92,37 @@ __device__ unsigned normalize(unsigned short bits, float4 p, int activation) {
     return h;
 }
 
-extern "C" __global__ void norm_plane(const unsigned *src, const float4 *stats,
-        unsigned *dst, int n, int width, int inv, int activation) {
+template<class T> __device__ void norm_plane(const T *src, const float4 *stats, T *dst,
+        int n, int width, int inv, int activation) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     float4 p = stats[quotient(i, width, inv)];
-    unsigned v = src[i];
-    dst[i] = normalize(v, p, activation) | (normalize(v >> 16, p, activation) << 16);
+    T v = src[i], result;
+    const unsigned short *a = (const unsigned short *)&v;
+    unsigned short *b = (unsigned short *)&result;
+    #pragma unroll
+    for (int j = 0; j < sizeof(T)/2; ++j) b[j] = normalize(a[j], p, activation);
+    dst[i] = result;
+}
+
+extern "C" __global__ void norm1(const unsigned short *x, const float4 *p, unsigned short *out,
+        int n, int width, int inv, int act) {
+    norm_plane(x, p, out, n, width, inv, act);
+}
+
+extern "C" __global__ void norm2(const unsigned *x, const float4 *p, unsigned *out,
+        int n, int width, int inv, int act) {
+    norm_plane(x, p, out, n, width, inv, act);
+}
+
+extern "C" __global__ void norm4(const uint2 *x, const float4 *p, uint2 *out,
+        int n, int width, int inv, int act) {
+    norm_plane(x, p, out, n, width, inv, act);
+}
+
+extern "C" __global__ void norm8(const uint4 *x, const float4 *p, uint4 *out,
+        int n, int width, int inv, int act) {
+    norm_plane(x, p, out, n, width, inv, act);
 }
 
 extern "C" __global__ void norm_pixel(const unsigned *src, const float4 *stats,
