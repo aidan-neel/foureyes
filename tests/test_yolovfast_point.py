@@ -126,3 +126,25 @@ def test_point_packed_output_only_for_dead_storage(device, skip):
         for observed, ref in zip(cap(x), model(x), strict=True):
             assert observed.stride() == ref.stride()
             assert torch.equal(observed.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("outputs", [32, 64, 96, 128])
+@pytest.mark.parametrize("stride", [64, 128])
+def test_channels_last_point_reads_split_input(device, outputs, stride):
+    model = point_layer(64, outputs, device, nn.SiLU(inplace=True))
+    x = torch.randn(1, 40, 40, stride, device=device, dtype=torch.half)
+    x = x.permute(0, 3, 1, 2)[:, -64:]
+    mode = _raw.RawMode(model, x)
+    with mode:
+        result = model(x)
+    assert len(mode.points) == 1
+    assert result.is_contiguous(memory_format=torch.channels_last)
+    assert torch.equal(result.view(torch.short), model(x).view(torch.short))
+    for _ in range(4):
+        x.normal_()
+        with mode:
+            y = model(x)
+        ref = model(x)
+        assert y.stride() == ref.stride()
+        assert torch.equal(y.view(torch.short), ref.view(torch.short))

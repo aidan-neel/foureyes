@@ -2,7 +2,7 @@
 
 import torch
 
-from ._cuda import _launcher
+from ._cuda import _launcher, _packed
 
 
 class Pointwise:
@@ -28,11 +28,9 @@ class Pointwise:
             or x.size(0) != 1
             or not x.is_cuda
             or torch.cuda.get_device_capability(x.device)[0] < 8
+            or not w.is_contiguous()
             or any(
-                t.dtype != torch.half
-                or not t.is_contiguous()
-                or t.data_ptr() % 16
-                or not 0 < t.numel() < 2**31
+                t.dtype != torch.half or t.data_ptr() % 16 or not 0 < t.numel() < 2**31
                 for t in (x, w)
             )
         ):
@@ -48,7 +46,12 @@ class Pointwise:
             or not 0 < c * area < 2**31
         ):
             return False
-        if self.pack:
+        pixels = not x.is_contiguous()
+        if pixels:
+            if not _packed(x) or self.pack or not k <= x.stride(3) <= 4 * k or k > 768:
+                return False
+            tile = 32 if c % 64 else 64
+        elif self.pack:
             if c % 64 or k > 384:
                 return False
             tile = 64
@@ -60,20 +63,26 @@ class Pointwise:
             tile = 32
         else:
             tile = 64
-        grids = area // 64
-        blocks = (c // tile) * grids
-        if self.pack:
-            grids = c // 64
-        self.params = (256 * blocks, k // 8, area, c, grids, (2**31 - 1) // grids)
-        self.format = torch.channels_last if self.pack else torch.contiguous_format
+        if pixels or self.pack:
+            grids, rows = c // tile, area // 64
+            self.format = torch.channels_last
+            name = f"point_c{tile}".encode() if pixels else b"point_pack"
+        else:
+            grids, rows = area // 64, c // tile
+            self.format = torch.contiguous_format
+            name = f"point_n{tile}".encode()
+        pitch = x.stride(3) if pixels else area
+        self.params = (256 * rows * grids, k // 8, area, c, pitch // 8, grids, (2**31 - 1) // grids)
         self.shape = (1, c, x.size(2), x.size(3))
-        name = b"point_pack" if self.pack else f"point_n{tile}".encode()
         self.launch = _launcher(x.get_device(), name)
         # cuDNN may use a different reduction order. Inspect the convolution
         # before any normalization, activation or downstream clipping.
         gen = torch.Generator(device=x.device).manual_seed(51)
         for scale in (None, 1.0, 16.0):
-            image = x if scale is None else torch.empty_like(x).normal_(std=scale, generator=gen)
+            image = x
+            if scale is not None:
+                image = torch.empty_strided(x.shape, x.stride(), device=x.device, dtype=x.dtype)
+                image.normal_(std=scale, generator=gen)
             ref = torch.ops.aten.conv2d.default(image, w)
             actual = self._run(image, w, -1)
             layout = ref.is_contiguous() if self.pack else ref.stride() == actual.stride()
@@ -114,46 +123,54 @@ __device__ void fetch16(uint4 *dst, const uint4 *src) {
     asm volatile("cp.async.cg.shared.global [%0],[%1],16;" :: "r"(shptr(dst)), "l"(src));
 }
 
-template<int M, bool Pack> __device__ void stage(uint4 *sm, const uint4 *weights,
+enum Layout { Planes, PackedOutput, ChannelsLast };
+
+template<int M, int N, Layout Mode> __device__ void stage(uint4 *sm, const uint4 *weights,
         const uint4 *image, int k, int pitch, int offset) {
-    uint4 *a = Pack ? sm+M*4 : sm;
-    uint4 *b = Pack ? sm : sm+M*4;
+    constexpr bool pack = Mode!=Planes;
+    uint4 *a = pack ? sm+M*4 : sm;
+    uint4 *b = pack ? sm : sm+M*4;
     #pragma unroll
-    for (int i=threadIdx.x; i<M*4; i+=256)
+    for (int i=threadIdx.x; i<(pack ? N : M)*4; i+=256)
         fetch16(a+index<4>(i/4,i%4), weights+i/4*k+offset+i%4);
     int i = threadIdx.x;
-    fetch16(b+index<8>(i/8,i%8), image+(offset*8+i/8)*pitch+i%8);
+    if (Mode==ChannelsLast)
+        fetch16(b+index<4>(i/4,i%4), image+i/4*pitch+offset+i%4);
+    else
+        fetch16(b+index<8>(i/8,i%8), image+(offset*8+i/8)*pitch+i%8);
     asm volatile("cp.async.commit_group;");
 }
 
 // Alternate two buffers so the next 32 input channels load while the current
 // tile runs. Swapping the operands produces pixels directly for a packed consumer.
-template<int M, int W, bool Pack> __device__ void point(const uint4 *x, const uint4 *weight,
+template<int M, int N, int W, Layout Mode>
+__device__ void point(const uint4 *x, const uint4 *weight,
         const float4 *stats, unsigned *out, int k, int pixels, int channels,
-        int grids, int inv, int act) {
-    constexpr int D = (M+64)*4, H = M/W, L = 64/(8/W);
-    static_assert(!Pack || M==64, "packed output requires a square tile");
+        int pitch, int grids, int inv, int act) {
+    constexpr bool Pack = Mode!=Planes;
+    constexpr int D = (M+N)*4, H = M/W, L = N/(8/W);
+    static_assert((Pack ? M : N)==64 && H%16==0 && L%16==0, "invalid point tile");
     __shared__ uint4 sm[2*D];
     int warp = threadIdx.x/32, lane = threadIdx.x%32;
     int row = quotient(blockIdx.x,grids,inv), col = blockIdx.x-row*grids;
     int mr = (warp%W)*H, nc = (warp/W)*L;
-    weight += (Pack ? col : row)*M*k;
-    x += (Pack ? row : col)*8;
+    weight += (Pack ? col*N : row*M)*k;
+    x += Mode==ChannelsLast ? row*M*pitch : (Pack ? row : col)*8;
     int width = Pack ? channels : pixels;
     float4 acc[H/16][L/8] = {};
-    stage<M,Pack>(sm, weight, x, k, pixels/8, 0);
+    stage<M,N,Mode>(sm, weight, x, k, pitch, 0);
     for (int t=0; t<k; t+=4) {
         int off = ((t/4)&1)*D;
         uint4 *a = sm+off, *b = a+M*4;
         asm volatile("cp.async.wait_group 0;");
         __syncthreads();
-        if (t+4<k) stage<M,Pack>(sm+D-off, weight, x, k, pixels/8, t+4);
+        if (t+4<k) stage<M,N,Mode>(sm+D-off, weight, x, k, pitch, t+4);
         #pragma unroll
         for (int j=0; j<4; j+=2) {
             uint4 left[H/16], right[L/16];
             #pragma unroll
             for (int r=0; r<H/16; ++r) {
-                if (Pack)
+                if (Mode==PackedOutput)
                     left[r] = read4<true>(a+index<8>(j*8+lane%8+lane/16*8,mr/8+2*r+lane/8%2));
                 else
                     left[r] = read4<false>(a+index<4>(mr+r*16+lane%16,j+lane/16));
@@ -179,7 +196,7 @@ template<int M, int W, bool Pack> __device__ void point(const uint4 *x, const ui
     for (int r=0; r<H/16; ++r) {
         #pragma unroll
         for (int c=0; c<L/8; ++c) {
-            int m = row*M+mr+r*16+lane/4, n = col*64+nc+c*8+(lane%4)*2;
+            int m = row*M+mr+r*16+lane/4, n = col*N+nc+c*8+(lane%4)*2;
             float4 v = acc[r][c];
             #pragma unroll
             for (int i=0; i<2; ++i) {
@@ -194,13 +211,15 @@ template<int M, int W, bool Pack> __device__ void point(const uint4 *x, const ui
     }
 }
 
-#define POINT(NAME, M, W, PACK) \
+#define POINT(NAME, M, N, W, MODE) \
 extern "C" __global__ void NAME(const uint4 *x, const uint4 *w, const float4 *s, \
-        unsigned *out, int count, int k, int pixels, int c, int g, int inv, int act) { \
-    point<M,W,PACK>(x,w,s,out,k,pixels,c,g,inv,act); \
+        unsigned *out, int count, int k, int pixels, int c, int pitch, int g, int inv, int act) { \
+    point<M,N,W,MODE>(x,w,s,out,k,pixels,c,pitch,g,inv,act); \
 }
-POINT(point_n32, 32, 2, false)
-POINT(point_n64, 64, 2, false)
-POINT(point_n128, 128, 4, false)
-POINT(point_pack, 64, 2, true)
+POINT(point_n32, 32, 64, 2, Planes)
+POINT(point_n64, 64, 64, 2, Planes)
+POINT(point_n128, 128, 64, 4, Planes)
+POINT(point_pack, 64, 64, 2, PackedOutput)
+POINT(point_c32, 64, 32, 4, ChannelsLast)
+POINT(point_c64, 64, 64, 2, ChannelsLast)
 """
