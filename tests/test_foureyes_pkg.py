@@ -220,7 +220,7 @@ def test_bundle_and_scan(tmp_path: Path, monkeypatch):
     path.write_text(json.dumps(meta))
     image = np.zeros((40, 50, 3), np.uint8)
     image[..., 0] = 255
-    with Guard(tmp_path) as guard:
+    with Guard(tmp_path, backend="coreml") as guard:
         assert guard.model_name == "v13_fable_single"
         result = guard(image)
         assert result.flagged and result.stage == "single"
@@ -230,7 +230,7 @@ def test_bundle_and_scan(tmp_path: Path, monkeypatch):
     with pytest.raises(RuntimeError):
         guard(image)
     path.write_text(json.dumps({**meta, "model": "foureyes_v1"}))
-    with Guard(tmp_path, "strict") as guard:
+    with Guard(tmp_path, "strict", backend="coreml") as guard:
         assert guard.model_name == "foureyes_v1"
         assert not guard(image).flagged
     path.write_text(json.dumps({**meta, "stages": [{"name": "../outside"}]}))
@@ -296,7 +296,7 @@ def test_cascade_uses_shared_inputs_and_refines_before_exit(tmp_path, monkeypatc
     )
     (tmp_path / "foureyes_meta.json").write_text(json.dumps(meta))
     image = np.zeros((640, 640, 3), np.uint8)
-    with Guard(tmp_path) as guard:
+    with Guard(tmp_path, backend="coreml") as guard:
         assert guard.model_name == "foureyes_v1"
         assert guard(image).stage == "cascade"
         assert calls == [("primary", "full"), ("secondary", "full")]

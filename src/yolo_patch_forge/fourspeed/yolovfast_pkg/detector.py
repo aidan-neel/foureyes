@@ -100,6 +100,8 @@ def _resolve_model(model, imgsz, backend, cache_dir=None, tanh_modules="auto", e
     options = dict(imgsz=size, tanh_modules=tanh_modules, end2end=end2end)
     if isinstance(model, (str, Path)):
         path = Path(model).expanduser()
+        if path.is_dir() and (path / ("model" + ext) / marker).is_file():
+            return (path / ("model" + ext)).resolve()
         if not path.suffix and path.name and path.parent == Path("."):
             suffixes = ("_ane.mlmodelc", ".mlmodelc") if target == "coreml" else (".torch",)
             for suffix in suffixes:

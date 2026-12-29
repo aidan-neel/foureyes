@@ -12,8 +12,11 @@ and keep `foureyes/_models` intact.
   and 45.34 ms for a clean frame at 640 pixels. Flash is retired in this release.
 - **NVIDIA CUDA / CPU (Linux, Windows, x86_64):** Runs TorchScript automatically via
   **PyTorch + NumPy only** (FP16 autocast + CUDA Graphs on CUDA, FP32 on CPU; zero
-  `ultralytics`, `timm`, `cv2`, or `.so` files). Pass `Guard(backend="coreml" | "cuda" | "cpu")`
-  to override auto.
+  `ultralytics`, `timm`, `cv2`, or `.so` files). Use a CUDA-enabled PyTorch build for NVIDIA.
+
+`Guard()` selects Core ML on Apple Silicon, CUDA when PyTorch sees an NVIDIA GPU,
+and CPU otherwise. Check `guard.backend` after loading. Pass `backend="coreml"`,
+`backend="cuda"` or `backend="cpu"` to select a backend explicitly.
 
 ```python
 import numpy as np
@@ -55,7 +58,9 @@ The margin controls feathering. SVD can be expensive on large regions.
 
 Conversion requires the Forge source and its training dependencies, Xcode and coremltools.
 Exporting `foureyes_v1` requires the frozen `v13_fable.pt` release checkpoint and the
-original `yolo11n.pt` checkpoint at conversion time. Always export into a new directory.
+original `yolo11n.pt` checkpoint at conversion time. Use a fresh directory. On Apple Silicon the default export builds Core ML
+and TorchScript together. The explicit `target="both"` setting also builds both.
+Other hosts default to TorchScript for CUDA and CPU. A release needs both formats.
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -63,15 +68,12 @@ export PYTHONPATH=src
 weights=/tmp/foureyes_weights
 models=runs/fourspeed/foureyes_models
 python -m yolo_patch_forge.defense.foureyes_pkg.export "$weights/v13_fable.pt" \
-  "$models/foureyes_v1" --model foureyes_v1 --yolo-weights "$weights/yolo11n.pt"
+  "$models/foureyes_v1" --model foureyes_v1 --yolo-weights "$weights/yolo11n.pt" --target both
 python scripts/bench_foureyes.py inputs
 python scripts/bench_foureyes.py prepare --model foureyes_v1
 python scripts/bench_foureyes.py compare --model foureyes_v1
 python scripts/bench_foureyes.py plans --model foureyes_v1
 python scripts/bench_foureyes.py benchmark --model foureyes_v1
-python -m yolo_patch_forge.defense.foureyes_pkg.export "$weights/v13_fable.pt" \
-  "$models/foureyes_v1" --model foureyes_v1 --yolo-weights "$weights/yolo11n.pt" \
-  --target torch --add-to
 bash scripts/package_foureyes.sh foureyes_v1
 ```
 

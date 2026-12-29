@@ -37,7 +37,10 @@ def _select_backend(backend, root):
         from ._torch import torch
 
         return "cuda" if torch.cuda.is_available() else "cpu"
-    return "coreml"
+    raise FileNotFoundError(
+        f"Missing {root / 'primary.ts'} for CUDA/CPU. Extract the complete Foureyes ZIP "
+        "or export with target='both' on Apple Silicon."
+    )
 
 
 @dataclass
@@ -66,7 +69,7 @@ def _predict(model):
     outputs = model.forward()
     grid = outputs["logits_s4" if "logits_s4" in outputs else "logits"][0, 0]
     if not np.isfinite(grid).all():
-        raise FloatingPointError("Nonfinite Core ML logits")
+        raise FloatingPointError("Nonfinite model logits")
     return grid
 
 

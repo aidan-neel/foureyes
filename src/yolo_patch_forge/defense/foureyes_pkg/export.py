@@ -373,7 +373,7 @@ def export_model(
     checkpoint, out_dir = Path(checkpoint), Path(out_dir)
     if target == "auto":
         is_mac_arm = sys.platform == "darwin" and platform.machine() == "arm64"
-        target = "coreml" if is_mac_arm else "torch"
+        target = "both" if is_mac_arm and not add_to else "torch"
     if target not in ("coreml", "torch", "both"):
         raise ValueError(f"Expected target auto, coreml, torch, or both; got {target!r}")
     digest = _digest(checkpoint)

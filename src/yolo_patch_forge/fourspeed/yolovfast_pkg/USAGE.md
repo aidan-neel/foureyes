@@ -246,6 +246,24 @@ the next call, which overwrites them. Release the callable to free its graph.
 
 ## Export directly
 
+On Apple Silicon, direct export without a format suffix now creates a portable
+directory with `model.mlmodelc` and `model.torch`. Use a new or empty directory.
+Copy the whole directory to either machine and open it with `speedup(path)`.
+CUDA requires a CUDA-enabled PyTorch installation. Other export hosts default
+to TorchScript. The automatic per-device cache for `speedup("custom.pt")`
+still builds only the local format.
+
+```python
+from yolovfast import export_weights, speedup
+
+path = export_weights("yolo26s.pt", "portable", target="both")
+with speedup(path) as detector:
+    print(detector.backend)
+```
+
+The equivalent command is `python3 -m yolovfast.export yolo26s.pt --out portable --target both`.
+To request a single format, use its explicit target or output suffix.
+
 ```python
 import yolovfast
 
