@@ -235,9 +235,33 @@ def export_weights(
         elif out_dir and Path(out_dir).suffix == ".mlmodelc":
             target = "coreml"
         else:
-            target = "coreml" if _is_apple_silicon() else "torch"
+            target = "both" if _is_apple_silicon() else "torch"
+    if target == "both":
+        if not _is_apple_silicon():
+            raise RuntimeError(
+                "Building both formats requires Apple Silicon, coremltools and Xcode"
+            )
+        dest = Path(out_dir).expanduser() if out_dir else weights.with_suffix(".yolovfast")
+        if dest.suffix in (".mlmodelc", ".torch"):
+            raise ValueError("Use a parent directory for both formats")
+        if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
+            raise FileExistsError(f"Use a new or empty directory for both formats: {dest}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=dest.parent) as tmp:
+            bundle = Path(tmp) / "bundle"
+            for fmt, ext in (("coreml", ".mlmodelc"), ("torch", ".torch")):
+                export_weights(
+                    model_or_pt,
+                    bundle / ("model" + ext),
+                    imgsz=imgsz,
+                    tanh_modules=tanh_modules,
+                    end2end=end2end,
+                    target=fmt,
+                )
+            bundle.replace(dest)
+        return dest
     if target not in ("coreml", "torch"):
-        raise ValueError(f"Expected target 'auto', 'coreml', or 'torch', got {target!r}")
+        raise ValueError(f"Expected target 'auto', 'both', 'coreml', or 'torch', got {target!r}")
     ext = ".mlmodelc" if target == "coreml" else ".torch"
     dest = Path(out_dir).expanduser() if out_dir else weights.with_suffix(ext)
     if dest.suffix != ext:
@@ -287,11 +311,15 @@ def export_weights(
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model_or_pt")
-    parser.add_argument("--out", dest="out_dir", help="Destination .mlmodelc or .torch directory")
+    parser.add_argument(
+        "--out",
+        dest="out_dir",
+        help="Output directory for both formats, or a .mlmodelc or .torch directory",
+    )
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--tanh-modules", nargs="*", type=int, default=None)
     parser.add_argument("--end2end", action=argparse.BooleanOptionalAction)
-    parser.add_argument("--target", default="auto", choices=("auto", "coreml", "torch"))
+    parser.add_argument("--target", default="auto", choices=("auto", "both", "coreml", "torch"))
     return parser.parse_args(argv, namespace=argparse.Namespace(tanh_modules="auto"))
 
 
