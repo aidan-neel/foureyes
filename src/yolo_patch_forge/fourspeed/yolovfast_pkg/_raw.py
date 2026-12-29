@@ -6,7 +6,9 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from ._cuda import _Fuse, _kernel, _launcher
 
 _BN = torch.ops.aten.batch_norm.default
-_ACT = {torch.ops.aten.silu_.default: 1, torch.ops.aten.relu_.default: 2}
+_CONV = torch.ops.aten.conv2d.default
+_LEAKY = torch.ops.aten.leaky_relu.default
+_ACT = (None, torch.ops.aten.silu_.default, torch.ops.aten.relu_.default)
 
 
 def _key(args):
@@ -51,6 +53,52 @@ def _normalize(x, stats, activation=0):
     return result
 
 
+def _bias_leaky(args):
+    x, w, bias, *params = args
+    before = _CONV(x, w, None, *params)
+    if (
+        not before.is_contiguous(memory_format=torch.channels_last)
+        or before.data_ptr() % 8
+        or before.dtype != torch.half
+    ):
+        raise RuntimeError("Expected aligned channels-last FP16 convolution output")
+    after = torch.empty_like(before)
+    width = bias.numel() // 4
+    _launcher(x.get_device(), b"bias_leaky")(
+        (before, bias, after), before.numel() // 4, width, (2**31 - 1) // width
+    )
+    return before, after
+
+
+def _leaky_matches(args, before, after, generator):
+    bias = args[2]
+    if (
+        before.dtype != torch.half
+        or not before.is_cuda
+        or before.ndim != 4
+        or not before.is_contiguous(memory_format=torch.channels_last)
+        or not 0 < before.numel() < 2**31
+        or bias is None
+        or bias.dtype != torch.half
+        or bias.numel() % 4
+        or not bias.is_contiguous()
+        or bias.data_ptr() % 4
+    ):
+        return False
+
+    def exact(pair, left, right):
+        return all(
+            x.stride() == y.stride() and torch.equal(x.view(torch.int16), y.view(torch.int16))
+            for x, y in zip(pair, (left, right), strict=True)
+        )
+
+    if not exact(_bias_leaky(args), before, after):
+        return False
+    probe = (torch.empty_like(args[0]).normal_(generator=generator), *args[1:])
+    expected = _CONV(*probe)
+    return exact(_bias_leaky(probe), expected, _LEAKY(expected, 0.1))
+
+
 class _Trace(TorchDispatchMode):
     def __init__(self, model, device):
         super().__init__()
@@ -62,17 +110,40 @@ class _Trace(TorchDispatchMode):
         self.generator = torch.Generator(device=device).manual_seed(34)
         self.layers = {}
         self.seen = set()
+        self.convs = {
+            (m.weight, m.bias)
+            for m in model.modules()
+            if isinstance(m, torch.nn.Conv2d) and m.bias is not None
+        }
+        self.leaky = set()
+        self.conv = None
         self.last = None
         self.activations = {}
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         out = func(*args, **(kwargs or {}))
+        conv, self.conv = self.conv, None
+        if func is _CONV and not kwargs and args[1:3] in self.convs:
+            if args[1:3] in self.seen:
+                self.leaky.discard(args[1:3])
+            else:
+                self.seen.add(args[1:3])
+                self.conv = args, out
+        elif (
+            conv
+            and func is _LEAKY
+            and not kwargs
+            and args[1:] == (0.1,)
+            and args[0] is conv[1]
+            and _leaky_matches(*conv, out, self.generator)
+        ):
+            self.leaky.add(conv[0][1:3])
         # Only in-place activations replace the normalization result for every
         # consumer. An out-of-place call may also return the unactivated tensor.
         if self.last and func in _ACT and not kwargs and args[0] is self.last[0]:
             _, key, probe = self.last
             stats = self.layers[key]
-            act = _ACT[func]
+            act = _ACT.index(func)
             if probe.dtype == torch.half or torch.equal(
                 _normalize(probe, stats, act), func(_normalize(probe, stats))
             ):
@@ -87,41 +158,58 @@ class _Trace(TorchDispatchMode):
             self.layers.pop(key, None)
             return out
         self.seen.add(key)
+        self._check_norm(args, key, out)
+        return out
+
+    def _check_norm(self, args, key, out):
         w, b, mean, var, eps = key
         x = args[0]
         if any(t is None or t.dtype != x.dtype or t.ndim != 1 for t in key[:4]):
-            return out
+            return
         stats = torch.stack((mean.float(), w.float(), (var.float() + eps).rsqrt(), b.float()), 1)
         # Compare before activation so saturation cannot hide a rounding change.
         trial = _normalize(x, stats)
         if trial is not None and torch.equal(trial, out):
             probe = torch.empty_like(x).normal_(generator=self.generator)
-            if torch.equal(_normalize(probe, stats), func(probe, *args[1:])):
+            if torch.equal(_normalize(probe, stats), _BN(probe, *args[1:])):
                 self.layers[key] = stats
                 self.last = out, key, probe
-        return out
 
 
 class RawMode(_Fuse):
     def __init__(self, model, image):
         super().__init__(set(), None)
         trace = _Trace(model, image.device)
-        if trace.registered:
+        if trace.registered or any(isinstance(m, torch.nn.LeakyReLU) for m in model.modules()):
             with trace:
                 model(image)
+        self.leaky = trace.leaky
         self.layers = trace.layers
         self.activations = trace.activations
         self.expected = None
-        if image.dtype == torch.half and self.activations and not _kernel(image.get_device())[1]:
+        if (
+            any(k[0].dtype == torch.half for k in self.activations)
+            and not _kernel(image.get_device())[1]
+        ):
             self.activations.clear()
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         if self.expected:
-            x, activation = self.expected
+            x, op, out = self.expected
             self.expected = None
-            if _ACT.get(func) != activation or args[0] is not x or kwargs:
-                raise RuntimeError("Unexpected operation after batch normalization")
-            return x
+            if (
+                func is not op
+                or args[0] is not x
+                or kwargs
+                or (op is _LEAKY and args[1:] != (0.1,))
+            ):
+                raise RuntimeError("Unexpected operation after a fused layer")
+            return out
+        if func is _CONV and not kwargs and args[1:3] in self.leaky:
+            before, after = _bias_leaky(args)
+            self.expected = before, _LEAKY, after
+            self.used = True
+            return before
         if func is _BN and not kwargs:
             key = _key(args)
             stats = self.layers.get(key)
@@ -130,7 +218,7 @@ class RawMode(_Fuse):
                 out = _normalize(args[0], stats, activation)
                 if out is not None:
                     if activation:
-                        self.expected = out, activation
+                        self.expected = out, _ACT[activation], out
                     self.used = True
                     return out
         return super().__torch_dispatch__(func, types, args, kwargs)

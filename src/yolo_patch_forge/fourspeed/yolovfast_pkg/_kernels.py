@@ -83,6 +83,25 @@ __device__ int quotient(unsigned i, int width, int inv) {
     return q + (i - q*width >= width);
 }
 
+__device__ unsigned leaky(unsigned short bits) {
+    float x = as_float(bits);
+    return as_half(x > 0.f ? x : x * .1f);
+}
+
+extern "C" __global__ void bias_leaky(uint2 *src, const unsigned *bias, uint2 *out,
+        int n, int width, int inv) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int ch = (i - quotient(i, width, inv)*width)*2;
+    uint2 v = src[i];
+    v.x = add_bias(v.x, bias[ch]);
+    v.y = add_bias(v.y, bias[ch+1]);
+    // Out-of-place LeakyReLU can leave the preactivation visible to a skip connection.
+    src[i] = v;
+    out[i] = make_uint2(leaky(v.x) | (leaky(v.x >> 16) << 16),
+                        leaky(v.y) | (leaky(v.y >> 16) << 16));
+}
+
 __device__ unsigned normalize(unsigned short bits, float4 p, int activation) {
     float value = __fmul_rn(__fsub_rn(as_float(bits), p.x), p.y);
     // PyTorch materializes the normalized half before the activation.
