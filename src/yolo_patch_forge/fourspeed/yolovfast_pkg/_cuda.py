@@ -237,6 +237,7 @@ class _Fuse(TorchDispatchMode):
         super().__init__()
         self.pairs, self.launch = pairs, launch
         self.pending = None
+        self.used = False
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         if self.pending:
@@ -245,6 +246,7 @@ class _Fuse(TorchDispatchMode):
             if func is not _SILU or args[0] is not x:
                 raise RuntimeError("Unexpected operation after convolution")
             self.launch(x, bias)
+            self.used = True
             return x
         if func is _CONV and args[1] in self.pairs:
             x, weight, bias, *rest = args
@@ -256,6 +258,7 @@ class _Fuse(TorchDispatchMode):
         if not kwargs:
             out = _spatial(func, args)
             if out is not None:
+                self.used = True
                 return out
         return func(*args, **(kwargs or {}))
 
@@ -288,6 +291,6 @@ def prepare(model, image, reference):
     mode = _Fuse(profile.pairs, _kernel(image.get_device()) if profile.pairs else None)
     with mode:
         outputs = model(image)
-    if mode.pending or not matches(outputs):
+    if not mode.used or mode.pending or not matches(outputs):
         return None
     return mode

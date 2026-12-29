@@ -65,7 +65,7 @@ class Captured:
                         self._input.copy_(example)
                         with _Fuse(set(), None) as trial:
                             candidate = model(self._input)
-                        if matches(candidate):
+                        if trial.used and matches(candidate):
                             mode = trial
                         del candidate
             self._graph = torch.cuda.CUDAGraph()
