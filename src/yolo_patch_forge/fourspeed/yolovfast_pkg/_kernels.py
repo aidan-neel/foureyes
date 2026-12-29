@@ -83,6 +83,29 @@ __device__ int quotient(unsigned i, int width, int inv) {
     return q + (i - q*width >= width);
 }
 
+__device__ unsigned normalize(unsigned short bits, float4 p) {
+    float value = __fmul_rn(__fsub_rn(as_float(bits), p.x), p.y);
+    return as_half(__fmaf_rn(value, p.z, p.w));
+}
+
+extern "C" __global__ void norm_plane(const unsigned *src, const float4 *stats,
+        unsigned *dst, int n, int width, int inv) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    float4 p = stats[quotient(i, width, inv)];
+    unsigned v = src[i];
+    dst[i] = normalize(v, p) | (normalize(v >> 16, p) << 16);
+}
+
+extern "C" __global__ void norm_pixel(const unsigned *src, const float4 *stats,
+        unsigned *dst, int n, int width, int inv) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int ch = (i - quotient(i, width, inv)*width)*2;
+    unsigned v = src[i];
+    dst[i] = normalize(v, stats[ch]) | (normalize(v >> 16, stats[ch+1]) << 16);
+}
+
 extern "C" __global__ void direct(unsigned *x, const unsigned *bias, int n, int c, int inv) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) x[i] = pair(x[i], bias[i - quotient(i, c, inv)*c]);
