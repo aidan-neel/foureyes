@@ -21,10 +21,59 @@ __device__ unsigned silu(unsigned short bits) {
     return bits == 0xc173 ? 0xb15d : bits == 0xc4ec ? 0xa88f : y;
 }
 
-__device__ unsigned pair(unsigned x, unsigned bias) {
+__device__ unsigned add_bias(unsigned x, unsigned bias) {
     unsigned val;
     asm("add.rn.f16x2 %0,%1,%2;" : "=r"(val) : "r"(x), "r"(bias));
+    return val;
+}
+
+__device__ unsigned pair(unsigned x, unsigned bias) {
+    unsigned val = add_bias(x, bias);
     return (silu(val >> 16) << 16) | silu(val & 65535);
+}
+
+// Four adjacent pixels share the filter and most of the input window.
+// Keep two FP32 sums per pixel and round before adding the FP16 bias.
+template<int K> __device__ void depthwise(const unsigned *x, const unsigned *w,
+        const unsigned *bias, unsigned *out, int n, int c, int h, int fuse) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int ch = i%c, x0 = ((i/c)%(h/4))*4-K/2, y0 = i/(c*(h/4))-K/2;
+    float low[4] = {0}, high[4] = {0};
+    #pragma unroll
+    for (int dy = 0; dy < K; ++dy) {
+        unsigned vals[K+3];
+        #pragma unroll
+        for (int dx = 0; dx < K+3; ++dx) {
+            bool valid = unsigned(x0+dx) < h && unsigned(y0+dy) < h;
+            vals[dx] = valid ? x[((y0+dy)*h+x0+dx)*c+ch] : 0;
+        }
+        #pragma unroll
+        for (int dx = 0; dx < K; ++dx) {
+            unsigned f = w[(dy*K+dx)*c+ch];
+            #pragma unroll
+            for (int t = 0; t < 4; ++t) {
+                unsigned v = vals[dx+t];
+                low[t] += as_float(v)*as_float(f);
+                high[t] += as_float(v>>16)*as_float(f>>16);
+            }
+        }
+    }
+    #pragma unroll
+    for (int t = 0; t < 4; ++t) {
+        unsigned y = as_half(low[t]) | (as_half(high[t])<<16);
+        out[4*(i-ch)+ch+t*c] = fuse ? pair(y,bias[ch]) : add_bias(y,bias[ch]);
+    }
+}
+
+extern "C" __global__ void depth3(const unsigned *x, const unsigned *w,
+        const unsigned *bias, unsigned *out, int n, int c, int h, int fuse) {
+    depthwise<3>(x,w,bias,out,n,c,h,fuse);
+}
+
+extern "C" __global__ void depth7(const unsigned *x, const unsigned *w,
+        const unsigned *bias, unsigned *out, int n, int c, int h, int fuse) {
+    depthwise<7>(x,w,bias,out,n,c,h,fuse);
 }
 
 // inv = floor((2^31-1)/width). For i < 2^31 the estimate can

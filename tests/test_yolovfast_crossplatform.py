@@ -193,7 +193,7 @@ def test_cuda_bias_silu_matches_torch_half_rounding():
     pytest.importorskip("cuda.bindings")
     bits = torch.arange(65536, device="cuda", dtype=torch.int32)
     x = bits.short().view(torch.float16).reshape(256, 256)
-    activate = _kernel(x.get_device())
+    activate, _ = _kernel(x.get_device())
     for bias in (torch.zeros_like(x[0]), torch.linspace(-2, 2, 256, device="cuda").half()):
         actual = x.clone()
         activate(actual, bias)
@@ -217,7 +217,7 @@ def test_cuda_activation_rejects_inexact_math(monkeypatch):
     x = torch.randn(16, 16, dtype=torch.half, device="cuda")
     bias = x[0].clone()
     ref = torch.nn.functional.silu(x + bias)
-    _cuda._kernel(x.get_device())(x, bias)
+    _cuda._kernel(x.get_device())[0](x, bias)
     assert torch.equal(x, ref)
 
 
