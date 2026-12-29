@@ -8,10 +8,12 @@ from yolo_patch_forge.fourspeed.yolovfast_pkg import _raw, _spatial, capture_cud
 
 
 @pytest.fixture
-def device():
+def device(monkeypatch):
     if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("requires SM80 or newer")
     pytest.importorskip("cuda.bindings")
+    # The image API enables autotuning, which can select a different reduction order.
+    monkeypatch.setattr(torch.backends.cudnn, "benchmark", False)
     return torch.cuda.current_device()
 
 
