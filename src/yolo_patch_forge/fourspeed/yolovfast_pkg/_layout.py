@@ -105,7 +105,17 @@ _DEPTH = {
     (80, 192, 192),
     (160, 64, 64),
 }
-_HEIGHT = {(56, 16, 8), (56, 16, 16), (80, 16, 16), (80, 160, 160), (80, 256, 256), (160, 16, 8)}
+_HEIGHT = {
+    (20, 120, 120),
+    (20, 240, 240),
+    (80, 80, 80),
+    (56, 16, 8),
+    (56, 16, 16),
+    (80, 16, 16),
+    (80, 160, 160),
+    (80, 256, 256),
+    (160, 16, 8),
+}
 
 
 _DOWN_DEPTH = {
@@ -134,13 +144,14 @@ def _axis(x, w, params):
     ):
         return None
     key = (x.size(2), w.size(1), w.size(0))
-    if params[1] == [1, 1]:
-        depth, height = _DEPTH, _HEIGHT
+    if key == (160, 64, 64) and x.is_contiguous(memory_format=torch.channels_last):
+        axis = 3 if params[1] == [1, 1] else 2 if params[1] == [2, 2] else None
+    elif params[1] == [1, 1]:
+        axis = 2 if key in _DEPTH else 3 if key in _HEIGHT else None
     elif params[1] == [2, 2]:
-        depth, height = _DOWN_DEPTH, _DOWN_HEIGHT
+        axis = 2 if key in _DOWN_DEPTH else 3 if key in _DOWN_HEIGHT else None
     else:
         return None
-    axis = 2 if key in depth else 3 if key in height else None
     if (
         axis is None
         or torch.cuda.get_device_capability(x.device) != (8, 6)
@@ -155,7 +166,8 @@ def _axis(x, w, params):
 def _spatial(x, weight, stride):
     axis = 2 if weight.size(2) == 1 else 3
     step, pad = list(stride), [1, 1]
-    step.insert(axis - 2, 1)
+    # With a single tap on the new axis, stride two still reads element zero.
+    step.insert(axis - 2, 2 if weight.size(0) == weight.size(1) == 80 else 1)
     pad.insert(axis - 2, 0)
     result = torch.ops.aten.conv3d.default(x.unsqueeze(axis), weight, None, step, pad)
     return result.squeeze(axis)
