@@ -345,7 +345,9 @@ def test_join_point_keeps_observable_storage(device, case):
 
 
 @torch.inference_mode()
-@pytest.mark.parametrize("side,channels,out", [(40, 64, 32), (80, 64, 128), (80, 96, 128)])
+@pytest.mark.parametrize(
+    "side,channels,out", [(40, 64, 32), (80, 64, 128), (80, 96, 128), (40, 384, 512)]
+)
 @pytest.mark.parametrize("reuse", [True, False])
 def test_resize_join_projection(device, side, channels, out, reuse):
     class Block(nn.Module):
@@ -425,6 +427,7 @@ def test_join_pixels_with_independent_strides(device, sizes, out, split):
         (20, 20, 128, 256),
         (16, 24, 256, 512),
         (20, 20, 1536, 768),
+        (40, 40, 768, 512),
     ],
 )
 @pytest.mark.parametrize("joined", [True, False])

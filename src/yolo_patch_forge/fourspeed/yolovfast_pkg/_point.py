@@ -65,6 +65,14 @@ class Pointwise:
             return False
         pixels = not x.is_contiguous()
         small = area < 1600
+        wide = (
+            area == 1600
+            and k > 384
+            and c % 64 == 0
+            and not self.pack
+            and not pixels
+            and (parts is not None or (c >= 512 and k < 2 * c) or (c == 128 and k >= 768))
+        )
         span, threads = 64, 256
         if small:
             choice = _small_tile(c, k, parts is not None)
@@ -89,6 +97,8 @@ class Pointwise:
             tile = 64
         elif area >= 6400 and c % 128 == 0 and k >= 160:
             tile = 128
+        elif wide:
+            tile, threads = 64, 128
         elif k > 384 or (c % 64 and k > 192):
             return False
         elif c % 64 or (area <= 1600 and c <= 128) or (area <= 6400 and c <= 64):
@@ -133,6 +143,8 @@ class Pointwise:
         if small:
             prefix = "sj" if parts else "s"
             name = f"point_{prefix}{tile}x{span}".encode()
+        elif wide:
+            name = b"point_wup64" if self.expand else b"point_wj64" if parts else b"point_w64"
         self.launch = _launcher(x.get_device(), name, threads)
         # cuDNN may use a different reduction order. Inspect the convolution
         # before any normalization, activation or downstream clipping.
@@ -218,16 +230,20 @@ __device__ void stage(uint4 *sm, const uint4 *weights,
     } else if (Mode==ChannelsLast)
         fetch16(b+index<4>(i/4,i%4), image+i/4*pitch+offset+i%4);
     else if (Join==Expanded) {
-        int ch=offset*8+i/8, p=parts.base+i%8;
-        uint4 *dst=b+index<8>(i/8,i%8);
-        if (ch<parts.i) {
-            // The low-resolution row advances on alternate output rows.
-            int row=quotient(p,parts.j,parts.k);
-            uint2 v=((const uint2*)image)[ch*(pitch/2)+p-((row+1)/2)*parts.j];
-            *dst=make_uint4((v.x&65535)*65537u,(v.x>>16)*65537u,
-                            (v.y&65535)*65537u,(v.y>>16)*65537u);
-        } else fetch16(dst, parts.b+(ch-parts.i)*pitch+p);
-    } else if (Edge) {
+        #pragma unroll
+        for (int slot=0;slot<256/Threads;++slot) {
+            int t=i+slot*Threads;
+            int ch=offset*8+t/8, p=parts.base+t%8;
+            uint4 *dst=b+index<8>(t/8,t%8);
+            if (ch<parts.i) {
+                // The low-resolution row advances on alternate output rows.
+                int row=quotient(p,parts.j,parts.k);
+                uint2 v=((const uint2*)image)[ch*(pitch/2)+p-((row+1)/2)*parts.j];
+                *dst=make_uint4((v.x&65535)*65537u,(v.x>>16)*65537u,
+                                (v.y&65535)*65537u,(v.y>>16)*65537u);
+            } else fetch16(dst, parts.b+(ch-parts.i)*pitch+p);
+        }
+    } else if (Edge || Threads<256) {
         constexpr int V=N/8;
         #pragma unroll
         for(int t=i; t<32*V; t+=Threads) {
@@ -239,7 +255,7 @@ __device__ void stage(uint4 *sm, const uint4 *weights,
             // Inactive columns still participate in the warp MMA. Read a
             // valid vector from this tile and suppress the final store.
             int vi=t%V;
-            if(parts.base+vi>=pitch) vi=0;
+            if(Edge && parts.base+vi>=pitch) vi=0;
             fetch16(b+index<V>(t/V,t%V),p+vi);
         }
     // Keep the unguarded loads separate. Sharing the tail loop changes
@@ -359,6 +375,9 @@ JOINED(point_sj32x64,32,64,2,Planes,256,true)
 JOINED(point_sj64x32,64,32,4,Planes,256,true)
 JOINED(point_sj64x64,64,64,2,Planes,128,true)
 
+POINT(point_w64,64,64,2,Planes,128,false)
+JOINED(point_wj64,64,64,2,Planes,128,false)
+
 #define PIXELS(NAME, N, W) \
 extern "C" __global__ void NAME(const uint4 *a,const uint4 *b,const uint4 *c,const uint4 *d, \
         const uint4 *w,const float4 *s,unsigned *out,int count,int k,int pixels, \
@@ -370,14 +389,15 @@ extern "C" __global__ void NAME(const uint4 *a,const uint4 *b,const uint4 *c,con
 PIXELS(point_pixel32,32,4)
 PIXELS(point_pixel64,64,2)
 
-#define EXPANDED(NAME, M, W) \
+#define EXPANDED(NAME, M, W, T) \
 extern "C" __global__ void NAME(const uint4 *a,const uint4 *b, \
         const uint4 *w,const float4 *s,unsigned *out,int count,int k,int pixels, \
         int c,int pitch,int g,int inv,int low,int width,int iw,int act) { \
     Sources parts={b,nullptr,nullptr,low,width,iw,0}; \
-    point<M,64,W,Planes,Expanded>(a,w,s,out,k,pixels,c,pitch,g,inv,act,parts); \
+    point<M,64,W,Planes,Expanded,T>(a,w,s,out,k,pixels,c,pitch,g,inv,act,parts); \
 }
-EXPANDED(point_up32,32,2)
-EXPANDED(point_up64,64,2)
-EXPANDED(point_up128,128,4)
+EXPANDED(point_up32,32,2,256)
+EXPANDED(point_up64,64,2,256)
+EXPANDED(point_up128,128,4,256)
+EXPANDED(point_wup64,64,2,128)
 """
