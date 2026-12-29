@@ -9,6 +9,26 @@ from torch.utils._pytree import tree_leaves
 from ._cuda import _POOL, _packed
 
 _CONV = torch.ops.aten.conv2d.default
+_ADD = torch.ops.aten.add.Tensor
+
+
+def residual_input(args, x):
+    if len(args) != 2 or (args[0] is x) == (args[1] is x):
+        return None
+    side = int(args[0] is x)
+    other = args[side]
+    if (
+        not isinstance(other, torch.Tensor)
+        or x.shape != other.shape
+        or x.dtype != torch.half
+        or other.dtype != x.dtype
+        or x.device != other.device
+        or not other.is_contiguous()
+        or not x.is_contiguous()
+        or other.data_ptr() % 8
+    ):
+        return None
+    return side
 
 
 def _planes(parts):
@@ -38,7 +58,13 @@ class Consumers:
         self.watched = {}
         self.cat = None
         self.sites = []
-        self.pooled = set()
+        self.pooled = {}
+        self.skips = {}
+
+    def residual(self, args, key, x):
+        side = residual_input(args, x)
+        if side is not None:
+            self.watched[StorageWeakRef(x.untyped_storage())] = self.skips, key, side
 
     def record(self, args, kwargs, out):
         self.sites.append(None)
@@ -48,11 +74,8 @@ class Consumers:
     def release(self):
         for ref in tuple(self.watched):
             if ref.expired():
-                site, key = self.watched.pop(ref)
-                if site is None:
-                    self.pooled.add(key)
-                else:
-                    self.sites[site] = key
+                table, site, value = self.watched.pop(ref)
+                table[site] = value
 
     def before(self, func, args, kwargs):
         # An extra consumer (including a view) disqualifies the activation.
@@ -65,7 +88,11 @@ class Consumers:
         if self.cat is not None:
             x, self.cat = self.cat, None
             if func is _CONV and not kwargs and len(args) == 2 and args[0] is x:
-                self.watched[StorageWeakRef(x.untyped_storage())] = (len(self.sites) - 1, args[1])
+                self.watched[StorageWeakRef(x.untyped_storage())] = (
+                    self.sites,
+                    len(self.sites) - 1,
+                    args[1],
+                )
         if self.last is None:
             return
         key, x = self.last
@@ -82,7 +109,7 @@ class Consumers:
             and not key[1].data_ptr() % 16
             and torch.cuda.get_device_capability(x.device)[0] >= 8
         ):
-            self.watched[StorageWeakRef(x.untyped_storage())] = None, key
+            self.watched[StorageWeakRef(x.untyped_storage())] = self.pooled, key, True
 
 
 class Joins:

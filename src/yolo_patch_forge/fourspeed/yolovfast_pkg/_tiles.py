@@ -86,7 +86,8 @@ __device__ uint2 norm4_tile(uint2 v, float4 p, int act) {
 // Each thread transposes a 4x4 block in registers. Padding the shared rows
 // keeps neighboring lanes on different banks when reading across the tile.
 template<int Norm> __device__ void transpose_tile(const uint2 *src, uint2 *dst,
-        int rows, int cols, int width, int inv, const float4 *stats, int act) {
+        int rows, int cols, int width, int inv, const float4 *stats, int act,
+        const uint2 *skip = nullptr) {
     __shared__ uint2 tile[64][17];
     int by = quotient(blockIdx.x, width, inv), bx = blockIdx.x - by*width;
     int x = threadIdx.x % 16, y = threadIdx.x / 16;
@@ -115,10 +116,21 @@ template<int Norm> __device__ void transpose_tile(const uint2 *src, uint2 *dst,
         #pragma unroll
         for (int j = 0; j < 4; ++j) {
             uint2 v = tile[4*y+j][x];
-            if (Norm == 1) v = norm4_tile(v, stats[4*row+j], act);
-            dst[(4*row+j)*rows + col] = v;
+            int index=(4*row+j)*rows+col;
+            if (Norm == 1 || Norm == 3) v = norm4_tile(v, stats[4*row+j], act);
+            if (Norm == 3) {
+                uint2 residual=skip[index];
+                v.x=add_bias(v.x,residual.x);
+                v.y=add_bias(v.y,residual.y);
+            }
+            dst[index] = v;
         }
     }
+}
+
+extern "C" __global__ void transpose_add(const uint2 *src,uint2 *dst,const float4 *stats,
+        const uint2 *skip,int n,int rows,int cols,int width,int inv,int act) {
+    transpose_tile<3>(src,dst,rows,cols,width,inv,stats,act,skip);
 }
 
 extern "C" __global__ void transpose64(const uint2 *src, uint2 *dst,

@@ -128,3 +128,48 @@ def test_depthwise_half_fuses_only_private_inputs(device, case):
         for actual, ref in zip(cap(x), model(x), strict=True):
             assert actual.stride() == ref.stride()
             assert torch.equal(actual.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize(
+    "case", ["left", "right", "alpha", "retained", "reuse", "alias", "broadcast"]
+)
+@pytest.mark.parametrize("side", [20, 80])
+def test_residual_transpose_checks_every_consumer(device, case, side):
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(32, 32, 3, 1, 1, bias=False)
+            self.conv.weight.zero_()
+            self.conv.weight[:, 0, 1, 1] = 1
+            self.norm = nn.BatchNorm2d(32)
+            self.act = nn.SiLU(inplace=True)
+
+        def forward(self, x):
+            y = self.act(self.norm(self.conv(x)))
+            if case == "alpha":
+                return (torch.add(x, y, alpha=2),)
+            if case == "broadcast":
+                return (x[:, :1] + y,)
+            if case == "retained":
+                return x + y, y
+            if case == "reuse":
+                return ((x + y) + y,)
+            if case == "alias":
+                return x + y, y.view_as(y)
+            return (x + y if case == "left" else y + x,)
+
+    model = Block().eval().to(device=device, dtype=torch.half)
+    x = torch.zeros(1, 32, side, side, device=device, dtype=torch.half)
+    mode = _raw.RawMode(model, x)
+    assert len(mode.skips) == int(case in ("left", "right"))
+    cap = capture_cuda(model, x)
+    for scale in (0.0, 1.0, 16.0, 1e-4):
+        x.normal_(std=scale)
+        with mode:
+            trial = model(x)
+        assert mode.residual is None
+        for direct, actual, ref in zip(trial, cap(x), model(x), strict=True):
+            assert ref.stride() == actual.stride() == direct.stride()
+            assert torch.equal(direct.view(torch.short), ref.view(torch.short))
+            assert torch.equal(actual.view(torch.short), ref.view(torch.short))

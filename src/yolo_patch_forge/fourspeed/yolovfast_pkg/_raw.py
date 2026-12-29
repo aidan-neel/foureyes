@@ -4,7 +4,8 @@ import torch
 from torch.multiprocessing.reductions import StorageWeakRef
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from ._cuda import _AVG, _CAT, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher, _plane_conv
+from ._cuda import _AVG, _CAT, _POOL, _UPSAMPLE, _Fuse, _kernel, _plane_conv
+from ._layout import _convolve, _normalize, _pack, _transpose
 from ._leaky import _bias_leaky, _leaky_matches
 from ._point import Pointwise
 from ._spatial import (
@@ -16,7 +17,7 @@ from ._spatial import (
     _pool,
     _rgb,
 )
-from ._uses import Consumers, Joins
+from ._uses import _ADD, Consumers, Joins, residual_input
 
 _BN = torch.ops.aten.batch_norm.default
 _CONV = torch.ops.aten.conv2d.default
@@ -28,122 +29,6 @@ def _key(args):
     if len(args) == 9 and not args[5]:
         return (*args[1:5], args[7])
     return None
-
-
-def _normalize(x, stats, activation=0):
-    if x.ndim != 4 or x.size(0) != 1 or not x.is_cuda or x.dtype not in (torch.half, torch.float):
-        return None
-    if not 0 < x.numel() < 2**31 or x.size(1) != len(stats) or stats.device != x.device:
-        return None
-    if x.dtype == torch.float:
-        # The channels-last FP32 cuDNN path uses a different affine evaluation.
-        area = x.size(2) * x.size(3)
-        if (
-            not x.is_contiguous()
-            or x.is_contiguous(memory_format=torch.channels_last)
-            or area % 4
-            or x.data_ptr() % 16
-        ):
-            return None
-        name, width, k = b"norm_float", area // 4, 4
-    elif x.is_contiguous():
-        # Keep every vector within one channel, including odd classification grids.
-        area = x.size(2) * x.size(3)
-        k = next(k for k in (8, 4, 2, 1) if area % k == 0 and x.data_ptr() % (2 * k) == 0)
-        name, width = f"norm{k}".encode(), area // k
-    elif (
-        x.is_contiguous(memory_format=torch.channels_last)
-        and x.size(1) % 2 == 0
-        and x.data_ptr() % 4 == 0
-    ):
-        name, width, k = b"norm_pixel", x.size(1) // 2, 2
-    else:
-        return None
-    result = torch.empty_like(x)
-    _launcher(x.get_device(), name)(
-        (x, stats, result), x.numel() // k, width, (2**31 - 1) // width, activation
-    )
-    return result
-
-
-def _transpose(x, to_pixels, norm=None):
-    _, c, h, w = x.shape
-    rows, cols = (c, h * w) if to_pixels else (h * w, c)
-    fmt = torch.channels_last if to_pixels else torch.contiguous_format
-    out = torch.empty_like(x, memory_format=fmt)
-    width = (cols + 63) // 64
-    tiles = width * ((rows + 63) // 64)
-    params = tiles * 256, rows // 4, cols // 4, width, (2**31 - 1) // width
-    if norm is None:
-        _launcher(x.get_device(), b"transpose64")((x, out), *params)
-    else:
-        stats, act = norm
-        kernel = b"norm_transpose" if to_pixels else b"transpose_norm"
-        _launcher(x.get_device(), kernel)((x, out, stats), *params, act)
-    return out
-
-
-def _convolve(args, plan, norm=None, keep=False):
-    x, _, *params = args
-    weight, pixels = plan
-    if not pixels and not x.is_contiguous(memory_format=torch.channels_last):
-        x = _transpose(x, True)
-    result = _CONV(x, weight, *params)
-    if not result.is_contiguous(memory_format=torch.channels_last):
-        raise RuntimeError("Unexpected convolution layout")
-    if keep:
-        normalized = _normalize(result, *norm)
-        if normalized is None:
-            raise RuntimeError("Expected a supported channels-last layout")
-        return normalized
-    return result if pixels else _transpose(result, False, norm)
-
-
-def _pack(args, out, generator):
-    x, w, *params = args
-    if (
-        x.ndim != 4
-        or x.size(0) != 1
-        or x.dtype != torch.half
-        or not x.is_cuda
-        or w.dtype != torch.half
-        or w.size(1) % 8
-        or w.size(0) % 8
-        or w.size(2) < 3
-        or w.size(3) < 3
-        or not w.is_contiguous()
-        or out.dtype != torch.half
-    ):
-        return None
-    pixels = x.is_contiguous(memory_format=torch.channels_last) and out.is_contiguous(
-        memory_format=torch.channels_last
-    )
-    if not pixels and any(
-        not a.is_contiguous()
-        or a.size(2) * a.size(3) % 4
-        or a.data_ptr() % 8
-        or not 0 < a.numel() < 2**31
-        for a in (x, out)
-    ):
-        return None
-    # Changing layout may change cuDNN's reduction order. Check preactivation
-    # bits with the real weights before committing a private packed copy.
-    plan = w.contiguous(memory_format=torch.channels_last), pixels
-
-    def exact(image, ref):
-        y = _convolve((image, w, *params), plan)
-        return y.stride() == ref.stride() and torch.equal(
-            y.view(torch.int16), ref.view(torch.int16)
-        )
-
-    if not exact(x, out):
-        return None
-    probe = torch.empty_like(x)
-    for scale in (1.0, 16.0):
-        probe.normal_(std=scale, generator=generator)
-        if not exact(probe, _CONV(probe, w, *params)):
-            return None
-    return plan
 
 
 class _Trace(TorchDispatchMode):
@@ -228,6 +113,8 @@ class _Trace(TorchDispatchMode):
         pair, self.pending_conv = self.pending_conv, None
         self.resize.before(func, args, kwargs)
         self.uses.before(func, args, kwargs)
+        if func is _ADD and active is not None and not kwargs:
+            self.uses.residual(args, *active)
         out = func(*args, **(kwargs or {}))
         if func is _CAT:
             self.uses.record(args, kwargs, out)
@@ -348,7 +235,7 @@ class RawMode(_Fuse):
         self.leaky = trace.leaky
         self.disposable = trace.disposable & self.leaky
         trace.uses.release()
-        self.pooled = trace.uses.pooled & self.disposable
+        self.pooled = trace.uses.pooled.keys() & self.disposable
         self.joins = Joins(trace.uses.sites)
         del outputs
         self.layers = trace.layers
@@ -359,11 +246,18 @@ class RawMode(_Fuse):
         }
         self.activations = trace.activations
         self.expected = None
+        self.residual = None
+        self.skips = {
+            k: trace.uses.skips[k]
+            for w, k in self.joined.items()
+            if w in self.packed and not self.packed[w][1] and k in trace.uses.skips
+        }
         if (
             any(k[0].dtype == torch.half for k in self.activations)
             and not _kernel(image.get_device())[1]
         ):
             self.activations.clear()
+            self.skips.clear()
         self.links = {
             k: w
             for k, w in trace.links.items()
@@ -414,6 +308,12 @@ class RawMode(_Fuse):
                 return x
             if args[1] is not out:
                 raise RuntimeError("Unexpected convolution filter")
+        if self.residual is not None:
+            x, side, src, norm = self.residual
+            self.residual = None
+            if func is not _ADD or kwargs or residual_input(args, x) != side:
+                raise RuntimeError("Unexpected residual connection")
+            return _transpose(src, False, norm, args[side])
         parts = self.joins.take(func, args, kwargs)
         if func is _CAT:
             if self.resize.pending is not None:
@@ -471,7 +371,13 @@ class RawMode(_Fuse):
             if key is None:
                 return _convolve(args, plan)
             norm = self.layers[key], self.activations.get(key, 0)
-            out = _convolve(args, plan, norm, key in self.links)
+            if key in self.skips:
+                # Keep the packed pixels until the shortcut input is available.
+                src = _convolve(args, plan, defer=True)
+                out = torch.empty_like(src, memory_format=torch.contiguous_format)
+                self.residual = out, self.skips[key], src, norm
+            else:
+                out = _convolve(args, plan, norm, key in self.links)
             self.expected = out, _BN, key
             return out
         if func is _CONV and not kwargs and args[1:3] in self.leaky:
