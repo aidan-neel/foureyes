@@ -294,7 +294,11 @@ def test_transpose_norm_preserves_planes(device, shape, activation):
     x = torch.randn(1, h, w, channels, device=device, dtype=torch.half).permute(0, 3, 1, 2)
     stats = torch.randn(channels, 4, device=device)
     out = _raw._transpose(x, False, (stats, activation))
-    ref = _raw._normalize(x.contiguous(), stats, activation)
+    planes = x.contiguous()
+    ref = _raw._normalize(planes, stats, activation)
+    packed = _raw._transpose(planes, True, (stats, activation))
+    assert packed.is_contiguous(memory_format=torch.channels_last)
+    assert torch.equal(_bits(packed), _bits(ref))
     assert out.stride() == ref.stride()
     assert torch.equal(_bits(out), _bits(ref))
 
@@ -326,5 +330,38 @@ def test_transpose_norm_only_replaces_dead_storage(device, skip):
     for _ in range(8):
         x.normal_()
         for observed, ref in zip(cap(x), model(x), strict=True):
+            assert ref.stride() == observed.stride()
+            assert torch.equal(_bits(ref), _bits(observed))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("skip", [False, True])
+def test_norm_to_packed_conv_preserves_live_input(device, skip):
+    def block(k):
+        conv = nn.Conv2d(32, 32, k, padding=k // 2, bias=False)
+        conv.weight.zero_()
+        conv.weight[:, 0, k // 2, k // 2] = 1
+        return nn.Sequential(conv, nn.BatchNorm2d(32), nn.SiLU(inplace=True))
+
+    class Chain(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.first = block(1)
+            self.second = block(3)
+
+        def forward(self, x):
+            if skip:
+                a = self.first(x)
+                return self.second(a) + 1, a
+            return (self.second(self.first(x)) + 1,)
+
+    model = Chain().eval().to(device=device, dtype=torch.half)
+    x = torch.zeros(1, 32, 20, 20, device=device, dtype=torch.half)
+    mode = _raw.RawMode(model, x)
+    assert len(mode.links) == int(not skip)
+    cap = capture_cuda(model, x)
+    for scale in (0, 1, 16):
+        frame = torch.randn_like(x) * scale
+        for observed, ref in zip(cap(frame), model(frame), strict=True):
             assert ref.stride() == observed.stride()
             assert torch.equal(_bits(ref), _bits(observed))
