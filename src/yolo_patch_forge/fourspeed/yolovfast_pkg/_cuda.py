@@ -11,17 +11,26 @@ _CONV = torch.ops.aten._convolution.default
 _SILU = torch.ops.aten.silu_.default
 _UPSAMPLE = torch.ops.aten.upsample_nearest2d.vec
 _POOL = torch.ops.aten.max_pool2d.default
+_AVG = torch.ops.aten.avg_pool2d.default
 _CAT = torch.ops.aten.cat.default
 _MAX = torch.ops.aten.amax.default
 
 _SOURCE = b"""
-__device__ unsigned silu(unsigned short bits) {
+__device__ float as_float(unsigned short bits) {
     float x;
     asm("cvt.f32.f16 %0,%1;" : "=f"(x) : "h"(bits));
-    float y = x / (1.f + expf(-x));
+    return x;
+}
+
+__device__ unsigned as_half(float y) {
     unsigned short result;
     asm("cvt.rn.f16.f32 %0,%1;" : "=h"(result) : "f"(y));
     return result;
+}
+
+__device__ unsigned silu(unsigned short bits) {
+    float x = as_float(bits);
+    return as_half(x / (1.f + expf(-x)));
 }
 
 __device__ unsigned pair(unsigned x, unsigned bias) {
@@ -65,6 +74,18 @@ extern "C" __global__ void expand2(const uint4 *src, uint4 *dst, int n, int row,
     int pos = 2*i - i%channels + 2*(i/row)*row;
     dst[pos] = dst[pos + channels] = value;
     dst[pos + 2*row] = dst[pos + 2*row + channels] = value;
+}
+
+__device__ unsigned avg(unsigned short a, unsigned short b, unsigned short c, unsigned short d) {
+    return as_half((as_float(a) + as_float(b) + as_float(c) + as_float(d)) * 0.25f);
+}
+
+extern "C" __global__ void average(const unsigned *x, unsigned *y, int n, int c, int w) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int j = i + (i / ((w-1)*c))*c;
+    unsigned a = x[j], b = x[j+c], d = x[j+w*c], e = x[j+(w+1)*c];
+    y[i] = (avg(a>>16, b>>16, d>>16, e>>16) << 16) | avg(a, b, d, e);
 }
 
 #if __CUDA_ARCH__ >= 800
@@ -150,9 +171,7 @@ extern "C" __global__ void resize(const unsigned char *src, unsigned short *dst,
     int top = mix(src[u+a[x]], src[u+b[x]], frac[x]);
     int bot = mix(src[v+a[x]], src[v+b[x]], frac[x]);
     float pixel = mix(top, bot, t[row]) * (1.f / 255.f);
-    unsigned short value;
-    asm("cvt.rn.f16.f32 %0, %1;" : "=h"(value) : "f"(pixel));
-    dst[row * stride + col] = value;
+    dst[row * stride + col] = as_half(pixel);
 }
 """
 
@@ -311,6 +330,13 @@ def _pool(x, kernel, stride, padding):
 
 
 def _spatial(func, args):
+    if func is _AVG and args[1:] == ([2, 2], [1, 1]):
+        x = args[0]
+        if _packed(x) and x.stride(3) == x.size(1) and min(x.shape[2:]) >= 2:
+            _, c, h, w = x.shape
+            out = x.new_empty((1, h - 1, w - 1, c)).permute(0, 3, 1, 2)
+            _launcher(x.get_device(), b"average")((x, out), out.numel() // 2, c // 2, w)
+            return out
     if func is _MAX and args[1:] == ([1], True):
         x = args[0]
         if (
