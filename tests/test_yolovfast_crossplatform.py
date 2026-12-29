@@ -390,14 +390,14 @@ def test_spatial_kernels_match_torch_with_splits_and_padding():
         for parts in ([c, b], [a, x, b], [a, b, c, x]):
             exact(_cuda._join(parts), torch.cat(parts, 1))
         if torch.cuda.get_device_capability()[0] >= 8:
-            for k, p in (([1, 5], [0, 2]), ([5, 1], [2, 0])):
+            for k, p in (([1, 5], [0, 2]), ([5, 1], [2, 0]), ([5, 5], [2, 2])):
                 exact(_cuda._pool(x, k, [1, 1], p), F.max_pool2d(x, k, 1, p))
 
     assert _cuda._expand(x.float()) is None
     assert _cuda._join([x[:, 1:9], x]) is None
     assert _cuda._join([x, x[..., :-1]]) is None
     assert _cuda._join([x] * 5) is None
-    assert _cuda._pool(x, [5, 5], [1, 1], [2, 2]) is None
+    assert _cuda._pool(x, [7, 7], [1, 1], [3, 3]) is None
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA GPU")
