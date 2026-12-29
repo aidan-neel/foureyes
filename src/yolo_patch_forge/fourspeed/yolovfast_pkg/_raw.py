@@ -6,7 +6,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from ._cuda import _AVG, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher, _plane_conv
 from ._point import Pointwise
-from ._spatial import _expand2, _matches_plane_conv, _pool
+from ._spatial import ResizeJoin, ResizeTrace, _expand2, _matches_plane_conv, _pool
 
 _BN = torch.ops.aten.batch_norm.default
 _CONV = torch.ops.aten.conv2d.default
@@ -198,6 +198,7 @@ class _Trace(TorchDispatchMode):
         }
         self.generator = torch.Generator(device=device).manual_seed(34)
         self.layers = {}
+        self.resize = ResizeTrace()
         self.seen = set()
         self.convs = {
             (m.weight, m.bias)
@@ -265,7 +266,10 @@ class _Trace(TorchDispatchMode):
             self.pending_norm = None
         active, self.activated = self.activated, None
         pair, self.pending_conv = self.pending_conv, None
+        self.resize.before(func, args, kwargs)
         out = func(*args, **(kwargs or {}))
+        if func is _UPSAMPLE:
+            self.resize.record(args, kwargs, out)
         conv, self.conv = self.conv, None
         if func is _CONV and not kwargs and args[1] in self.filters:
             w = args[1]
@@ -364,10 +368,11 @@ class RawMode(_Fuse):
             trace.registered
             or trace.filters
             or trace.planes
-            or any(isinstance(m, torch.nn.LeakyReLU) for m in model.modules())
+            or any(isinstance(m, (torch.nn.LeakyReLU, torch.nn.Upsample)) for m in model.modules())
         ):
             with trace:
                 model(image)
+        self.resize = ResizeJoin(trace.resize.sites)
         self.depthwise = trace.depthwise
         self.packed = trace.packed
         self.leaky = trace.leaky
@@ -426,6 +431,13 @@ class RawMode(_Fuse):
                 return x
             if args[1] is not out:
                 raise RuntimeError("Unexpected convolution filter")
+        if self.resize.pending is not None:
+            self.used = True
+            return self.resize.finish(func, args, kwargs)
+        if func is _UPSAMPLE:
+            placeholder = self.resize.defer(args, kwargs)
+            if placeholder is not None:
+                return placeholder
         if func in (_AVG, _POOL) and not kwargs:
             out = _pool(func, args[0], args[1:])
             if out is not None:

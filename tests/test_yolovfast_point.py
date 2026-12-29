@@ -164,3 +164,45 @@ def test_channels_last_wide_pool(device, channels, h, w):
         assert torch.equal(result.view(torch.short), ref.view(torch.short))
     assert _raw._pool(_raw._POOL, x[:, : channels // 2], args) is None
     assert _raw._pool(_raw._POOL, x[:, :, :-1], args) is None
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("skip", [True, False])
+@pytest.mark.parametrize("dtype", [torch.half, torch.float])
+@pytest.mark.parametrize("layout", [torch.contiguous_format, torch.channels_last])
+def test_resize_join_private_use(device, layout, dtype, skip):
+    class Merge(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up = nn.Upsample(scale_factor=2, mode="nearest")
+            self.register_buffer("high", torch.randn(1, 24, 40, 40))
+
+        def forward(self, x):
+            if skip:
+                y = self.up(x)
+                return torch.cat((y, self.high), 1).clone(), y
+            return (torch.cat((self.up(x), self.high), 1).clone(),)
+
+    model = Merge().eval().to(device=device, dtype=dtype, memory_format=layout)
+    x = torch.randn(1, 16, 20, 20, device=device, dtype=dtype).to(memory_format=layout)
+    trace = _raw._Trace(model, x.device)
+    with trace:
+        model(x)
+    assert trace.resize.sites == [not skip]
+    cap = capture_cuda(model, x)
+    for _ in range(5):
+        x.normal_()
+        for actual, ref in zip(cap(x), model(x), strict=True):
+            assert actual.stride() == ref.stride()
+            bits = torch.int32 if dtype == torch.float else torch.short
+            assert torch.equal(actual.view(bits), ref.view(bits))
+
+
+def test_resize_join_rejects_mixed_layout(device):
+    x = torch.randn(1, 16, 1, 1, device=device, dtype=torch.half)
+    high = torch.randn(1, 2, 2, 8, device=device, dtype=x.dtype).permute(0, 3, 1, 2)
+    trace = _raw.ResizeTrace()
+    up = _raw._UPSAMPLE(x, None, [2.0, 2.0])
+    trace.record((x, None, [2.0, 2.0]), {}, up)
+    trace.before(torch.ops.aten.cat.default, ([up, high], 1), {})
+    assert trace.ref is None

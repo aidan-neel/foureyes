@@ -1,8 +1,11 @@
-"""Contiguous plane pooling and interpolation for CUDA graphs."""
+"""Pooling, interpolation and feature concatenation for CUDA graphs."""
+
+from itertools import cycle
 
 import torch
+from torch.multiprocessing.reductions import StorageWeakRef
 
-from ._cuda import _AVG, _POOL, _launcher, _packed, _plane_conv
+from ._cuda import _AVG, _CAT, _POOL, _launcher, _packed, _plane_conv
 
 
 def _plane(x):
@@ -116,3 +119,99 @@ def _matches_plane_conv(args, expected, generator):
         _plane_conv(probe).view(torch.short),
         torch.ops.aten.conv2d.default(*probe).view(torch.short),
     )
+
+
+def _can_join(x, y):
+    if (
+        x.ndim != 4
+        or y.ndim != 4
+        or x.size(0) != 1
+        or y.size(0) != 1
+        or y.shape[2:] != (2 * x.size(2), 2 * x.size(3))
+        or x.dtype not in (torch.float, torch.half)
+        or not x.is_cuda
+        or x.device != y.device
+        or y.dtype != x.dtype
+        or any(t.data_ptr() % 16 or t.size(1) % 8 or not 0 < t.numel() < 2**28 for t in (x, y))
+    ):
+        return False
+    if x.is_contiguous():
+        return y.is_contiguous() and x.size(3) * x.element_size() % 8 == 0
+    return all(t.is_contiguous(memory_format=torch.channels_last) for t in (x, y))
+
+
+def _same_cat(func, args, kwargs, expanded):
+    return (
+        func is _CAT
+        and not kwargs
+        and args[1:] == (1,)
+        and len(args[0]) == 2
+        and args[0][0] is expanded
+        and args[0][1] is not expanded
+    )
+
+
+class ResizeTrace:
+    def __init__(self):
+        self.sites = []
+        self.last = None
+        self.ref = None
+
+    def before(self, func, args, kwargs):
+        if self.ref is not None:
+            self.sites[-1] = self.ref.expired()
+            self.ref = None
+        if self.last is not None:
+            x, expanded = self.last
+            self.last = None
+            if _same_cat(func, args, kwargs, expanded) and _can_join(x, args[0][1]):
+                self.ref = StorageWeakRef(expanded.untyped_storage())
+
+    def record(self, args, kwargs, out):
+        self.sites.append(False)
+        if not kwargs and args[1:] == (None, [2.0, 2.0]):
+            self.last = args[0], out
+
+
+class ResizeJoin:
+    def __init__(self, sites):
+        # Capture repeats the same static sequence as the trial run.
+        self.sites = cycle(sites)
+        self.pending = None
+
+    def defer(self, args, kwargs):
+        if not next(self.sites, False):
+            return None
+        if kwargs or args[1:] != (None, [2.0, 2.0]):
+            raise RuntimeError("Unexpected upsampling parameters")
+        x = args[0]
+        fmt = torch.contiguous_format if x.is_contiguous() else torch.channels_last
+        shape = (1, x.size(1), 2 * x.size(2), 2 * x.size(3))
+        # The next cat is the only consumer. Preserve shape and strides until
+        # both sources are available, without writing out a temporary image.
+        placeholder = torch.empty(shape, device=x.device, dtype=x.dtype, memory_format=fmt)
+        self.pending = x, placeholder, fmt
+        return placeholder
+
+    def finish(self, func, args, kwargs):
+        x, expanded, fmt = self.pending
+        self.pending = None
+        if not _same_cat(func, args, kwargs, expanded) or not _can_join(x, args[0][1]):
+            raise RuntimeError("Unexpected consumer after 2x upsampling")
+        y = args[0][1]
+        _, c, h, w = x.shape
+        out = torch.empty(
+            (1, c + y.size(1), 2 * h, 2 * w), dtype=x.dtype, device=x.device, memory_format=fmt
+        )
+        if fmt == torch.channels_last:
+            a, b = c * x.element_size() // 16, y.size(1) * x.element_size() // 16
+            limit = x.nbytes // 16
+            name = b"pixel_join"
+            params = (limit, a, b, w, (2**31 - 1) // a, (2**31 - 1) // b, (2**31 - 1) // w)
+        else:
+            limit = x.nbytes // 8
+            pitch = w * x.element_size() // 8
+            name = b"expand_join"
+            params = (limit, pitch, (2**31 - 1) // pitch, int(x.dtype == torch.float))
+        _launcher(x.get_device(), name)((x, y, out), limit + y.nbytes // 16, *params)
+        return out

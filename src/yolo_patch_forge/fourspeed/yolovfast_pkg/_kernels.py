@@ -225,16 +225,43 @@ extern "C" __global__ void activate(unsigned *x, const unsigned *bias,
     x[i] = (unsigned(table[val >> 16]) << 16) | table[val & 65535];
 }
 
-extern "C" __global__ void plane2(const uint2 *src, uint4 *out,
-        int n, int pitch, int inv, int fp32) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
+__device__ void expand_plane(const uint2 *src, uint4 *out, int i, int pitch, int inv, int fp32) {
     uint2 v = src[i];
     uint4 p = fp32 ? make_uint4(v.x, v.x, v.y, v.y)
                    : make_uint4(__byte_perm(v.x,0,0x1010), __byte_perm(v.x,0,0x3232),
                                 __byte_perm(v.y,0,0x1010), __byte_perm(v.y,0,0x3232));
     int j = i + quotient(i, pitch, inv)*pitch;
     out[j] = out[j+pitch] = p;
+}
+
+extern "C" __global__ void plane2(const uint2 *src, uint4 *out,
+        int n, int pitch, int inv, int fp32) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    expand_plane(src, out, i, pitch, inv, fp32);
+}
+
+extern "C" __global__ void expand_join(const uint2 *low, const uint4 *high, uint4 *out,
+        int n, int limit, int pitch, int inv, int fp32) {
+    int i = blockIdx.x*blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    if (i < limit) expand_plane(low, out, i, pitch, inv, fp32);
+    else out[i+limit] = high[i-limit];
+}
+
+extern "C" __global__ void pixel_join(const uint4 *low, const uint4 *high, uint4 *out,
+        int n, int limit, int a, int b, int w, int ia, int ib, int iw) {
+    int i = blockIdx.x*blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    if (i >= limit) {
+        int j = i-limit;
+        out[j+(quotient(j,b,ib)+1)*a] = high[j];
+        return;
+    }
+    int pixel = quotient(i,a,ia), stride = a+b;
+    int j = 2*(pixel+quotient(pixel,w,iw)*w)*stride+i-pixel*a;
+    uint4 v = low[i];
+    out[j] = out[j+stride] = out[j+2*w*stride] = out[j+(2*w+1)*stride] = v;
 }
 
 extern "C" __global__ void expand2(const uint4 *src, uint4 *dst, int n, int row, int channels) {
