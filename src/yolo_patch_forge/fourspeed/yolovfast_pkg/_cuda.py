@@ -136,10 +136,10 @@ extern "C" __global__ void pool5(const unsigned *src, unsigned *dst, int n, int 
 #endif
 
 extern "C" __global__ void join(const uint4 *a, const uint4 *b, const uint4 *c, const uint4 *d,
-        uint4 *dst, int n, int width, int ca, int cb, int cc, int sa, int sb, int sc, int sd) {
+        uint4 *dst, int n, int width, int ca, int cb, int cc, int sa, int sb, int sc, int sd, int inv) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    int pixel = i / width, ch = i % width;
+    int pixel = quotient(i, width, inv), ch = i - pixel*width;
     const uint4 *src;
     if (ch < ca) src = a + pixel*sa + ch;
     else if (ch < ca+cb) src = b + pixel*sb + (ch-ca);
@@ -315,7 +315,8 @@ def _join(parts):
     widths = [t.size(1) // 8 for t in sources[:3]]
     steps = [t.stride(3) // 8 for t in sources]
     launch = _launcher(first.get_device(), b"join")
-    launch((*sources, out), out.numel() // 8, channels // 8, *widths, *steps)
+    width = channels // 8
+    launch((*sources, out), out.numel() // 8, width, *widths, *steps, (2**31 - 1) // width)
     return out
 
 
