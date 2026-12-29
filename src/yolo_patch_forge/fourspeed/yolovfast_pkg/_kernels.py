@@ -86,36 +86,6 @@ __device__ int quotient(unsigned i, int width, int inv) {
     return q + (i - q*width >= width);
 }
 
-// Each thread transposes a 4x4 block in registers. Padding the shared rows
-// keeps neighboring lanes on different banks when reading across the tile.
-extern "C" __global__ void transpose64(const uint2 *src, uint2 *dst,
-        int n, int rows, int cols, int width, int inv) {
-    __shared__ uint2 tile[64][17];
-    int by = quotient(blockIdx.x, width, inv), bx = blockIdx.x - by*width;
-    int x = threadIdx.x % 16, y = threadIdx.x / 16;
-    int col = bx*16 + x, row = by*16 + y;
-    if (col < cols && row < rows) {
-        uint2 input[4];
-        #pragma unroll
-        for (int j = 0; j < 4; ++j) input[j] = src[(4*row+j)*cols + col];
-        #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            uint2 word;
-            #pragma unroll
-            for (int k = 0; k < 4; ++k)
-                ((unsigned short*)&word)[k] = ((unsigned short*)&input[k])[j];
-            tile[4*x+j][y] = word;
-        }
-    }
-    __syncthreads();
-    col = by*16 + x;
-    row = bx*16 + y;
-    if (col < rows && row < cols) {
-        #pragma unroll
-        for (int j = 0; j < 4; ++j) dst[(4*row+j)*rows + col] = tile[4*y+j][x];
-    }
-}
-
 __device__ unsigned leaky(unsigned short bits) {
     float x = as_float(bits);
     return as_half(x > 0.f ? x : x * .1f);
