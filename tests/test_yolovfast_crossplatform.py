@@ -83,36 +83,49 @@ def test_block_nms_preserves_greedy_order_across_blocks(agnostic):
         assert kept == expected[:limit]
 
 
-@pytest.mark.parametrize("scale", [2, 3])
+@pytest.mark.parametrize("scale", [2, 3, 4, 5, 6, 7, 8])
 def test_integer_resize_matches_rounded_pairs_and_center_samples(scale):
     from yolo_patch_forge.fourspeed.yolovfast_pkg._coreml import _resize
 
     image = np.random.default_rng(123).integers(
         256, size=(67 * scale, 89 * scale, 3), dtype=np.uint8
     )
-    if scale == 2:
-        x = (image[:, ::2].astype(np.uint16) + image[:, 1::2] + 1) // 2
-        expected = ((x[::2] + x[1::2] + 1) // 2).astype(np.uint8)
+    mid = scale // 2
+    if scale % 2 == 0:
+        a, b = slice(mid - 1, None, scale), slice(mid, None, scale)
+        x = (image[:, a].astype(np.uint16) + image[:, b] + 1) // 2
+        expected = ((x[a] + x[b] + 1) // 2).astype(np.uint8)
     else:
-        expected = image[1::3, 1::3]
+        expected = image[mid::scale, mid::scale]
     np.testing.assert_array_equal(_resize(image, 89, 67), expected)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="requires Accelerate")
-def test_apple_half_planes_match_portable_resize_with_padding():
-    from yolo_patch_forge.fourspeed.yolovfast_pkg._coreml import Buffer, _half_planes, _resize
+@pytest.mark.parametrize("scale", [2, 3])
+def test_apple_planes_match_portable_resize_with_padding(scale):
+    from yolo_patch_forge.fourspeed.yolovfast_pkg._coreml import (
+        Buffer,
+        _half_planes,
+        _resize,
+        _sample_planes,
+    )
 
     rng = np.random.default_rng(21)
     for h, w in [(1, 1), (31, 17), (360, 640), (640, 360)]:
-        image = rng.integers(256, size=(2 * h, 2 * w, 3), dtype=np.uint8)
+        image = rng.integers(256, size=(scale * h, scale * w, 3), dtype=np.uint8)
         out = np.full((3, h, w + 16), 127, dtype=np.uint8)
-        _half_planes(image, [Buffer(p.ctypes.data, h, w, w + 16) for p in out])
+        buffers = [Buffer(p.ctypes.data, h, w, w + 16) for p in out]
+        if scale == 2:
+            _half_planes(image, buffers)
+        else:
+            _sample_planes(image.ctypes.data + 9 * w + 3, buffers, 27 * w, 9)
         np.testing.assert_array_equal(out[:, :, :w], _resize(image, w, h).transpose(2, 0, 1))
         assert (out[:, :, w:] == 127).all()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA GPU")
-def test_cuda_exact_letterbox_changing_shapes():
+@pytest.mark.parametrize("layout", [torch.contiguous_format, torch.channels_last])
+def test_cuda_exact_letterbox_changing_shapes(layout):
     from types import SimpleNamespace
 
     from yolo_patch_forge.fourspeed.yolovfast_pkg._coreml import _resize
@@ -120,9 +133,10 @@ def test_cuda_exact_letterbox_changing_shapes():
 
     size = 96
     transform = Letterbox(size, True)
-    model = SimpleNamespace(input=torch.empty(1, 3, size, size, device="cuda", dtype=torch.float16))
+    tensor = torch.empty(1, 3, size, size, device="cuda", dtype=torch.float16, memory_format=layout)
+    model = SimpleNamespace(input=tensor)
     rng = np.random.default_rng(123)
-    for h, w in [(61, 80), (79, 55), (144, 192), (216, 288), (73, 96), (410, 600)]:
+    for h, w in [(61, 80), (79, 55), (144, 192), (216, 288), (73, 96), (410, 600), (324, 576)]:
         nh, nw = (round(v * size / max(h, w)) for v in (h, w))
         top, left = (size - nh) // 2, (size - nw) // 2
         for bgr in (True, False):
@@ -166,3 +180,97 @@ def test_cuda_dynamic_fallback_without_static_nonzero(tmp_path, monkeypatch):
         np.testing.assert_array_equal(det(rgb), expected)
     with speedup(raw, backend="cuda", imgsz=64, conf=1, fast=False, cache_dir=tmp_path) as det:
         assert det(rgb).shape == (0, 6)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA GPU")
+def test_cuda_bias_silu_matches_torch_half_rounding():
+    from yolo_patch_forge.fourspeed.yolovfast_pkg._cuda import _kernel
+
+    pytest.importorskip("cuda.bindings")
+    bits = torch.arange(65536, device="cuda", dtype=torch.int32)
+    x = bits.short().view(torch.float16).reshape(256, 256)
+    activate = _kernel(x.get_device())
+    for bias in (torch.zeros_like(x[0]), torch.linspace(-2, 2, 256, device="cuda").half()):
+        actual = x.clone()
+        activate(actual, bias)
+        expected = torch.nn.functional.silu(x + bias)
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0, equal_nan=True)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA GPU")
+def test_cuda_graph_and_optional_kernel_fallback_match_original(tmp_path, monkeypatch):
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import _cuda
+
+    raw = _tiny_model()
+    image = np.random.default_rng(30).integers(256, size=(85, 117, 3), dtype=np.uint8)
+    options = dict(imgsz=64, backend="cuda", cache_dir=tmp_path, conf=0)
+    with speedup(raw, fast=False, **options) as det:
+        expected = det(image)
+        heads = det._ctx.forward()
+    with speedup(raw, **options) as det:
+        np.testing.assert_array_equal(det(image), expected)
+        for out, ref in zip(det._ctx.forward(), heads, strict=True):
+            np.testing.assert_array_equal(out, ref)
+
+    def missing(*args):
+        raise ImportError("CUDA bindings unavailable")
+
+    monkeypatch.setattr(_cuda, "_launcher", missing)
+    with speedup(raw, **options) as det:
+        assert det._ctx._fusion is None
+        assert det._letterbox._resize_kernel is None
+        np.testing.assert_array_equal(det(image), expected)
+        for out, ref in zip(det._ctx.forward(), heads, strict=True):
+            np.testing.assert_array_equal(out, ref)
+
+
+@torch.inference_mode()
+def test_layout_mismatch_rolls_back_before_capture():
+    from yolo_patch_forge.fourspeed.yolovfast_pkg._cuda import prepare
+
+    layer = torch.nn.Conv2d(3, 8, 3)
+    image = torch.ones((1, 3, 8, 8)).contiguous(memory_format=torch.channels_last)
+    model = torch.jit.trace(layer.eval(), image)
+    original = model.weight.data_ptr(), model.weight.stride()
+    layouts = []
+
+    def forward(x):
+        layouts.append(model.weight.is_contiguous(memory_format=torch.channels_last))
+        return (model(x),)
+
+    assert prepare(forward, image, (model(image) + 1,)) is None
+    assert layouts == [False, True]
+    assert (model.weight.data_ptr(), model.weight.stride()) == original
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires Core ML and Metal")
+def test_apple_metal_matches_portable_pixels_and_resets_padding():
+    import ctypes as c
+    from pathlib import Path
+
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import _coreml as bridge
+
+    bundle = Path("runs/fourspeed/models/yolo11s_ane.mlmodelc")
+    if not bundle.is_dir():
+        pytest.skip("needs M2 bundle")
+    rng = np.random.default_rng(219)
+    with speedup(bundle) as det:
+        model, size = det._ctx, det.imgsz
+        for h, w in [(480, 640), (720, 1280), (480, 640), (935, 600), (1080, 1920), (1, 2)]:
+            image = rng.integers(256, size=(h, w, 3), dtype=np.uint8)
+            nh, nw = (round(d * (size / max(w, h))) for d in (h, w))
+            top, left = (size - nh) // 2, (size - nw) // 2
+            canvas = np.full((size, size, 3), 114, np.uint8)
+            canvas[top : top + nh, left : left + nw] = bridge._resize(image, nw, nh)
+            for swap in (False, True):
+                (det.detect_bgr if swap else det.detect_rgb)(image)
+                if w == 1280:
+                    assert det._letterbox.metal
+                bridge.check(bridge.lock(model.pixel, 0))
+                try:
+                    data = c.string_at(bridge.base(model.pixel), 3 * size * model.row)
+                finally:
+                    bridge.check(bridge.unlock(model.pixel, 0))
+                actual = np.frombuffer(data, np.float16).reshape(3, size, -1)[:, :, :size]
+                expected = bridge.table[canvas].transpose(2, 0, 1)
+                np.testing.assert_array_equal(actual, expected[::-1] if swap else expected)
