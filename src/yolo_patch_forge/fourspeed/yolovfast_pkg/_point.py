@@ -3,6 +3,7 @@
 import torch
 
 from ._cuda import _launcher, _packed
+from ._projection import partial
 from ._uses import pitches
 
 
@@ -25,11 +26,14 @@ class Pointwise:
         self.pack = pack
         self.key, self.stats, self.act = key, stats, act
         self.launch = None
+        self.partial = None
 
     def __call__(self, x, w, parts=None):
         if self.launch is None and not self._prepare(x, w, parts):
             self.launch = None
             return None
+        if self.partial is not None:
+            return self.partial(x, self.act)
         return self._run(parts or x, w, self.act)
 
     def _run(self, x, w, act):
@@ -55,6 +59,12 @@ class Pointwise:
             return False
         c, k = w.shape[:2]
         area = x.size(2) * x.size(3)
+        if parts is None and not self.pack and (k % 32 or c % 32):
+            self.partial = partial(x, w, self.stats)
+            if self.partial is None:
+                return False
+            self.launch = self.partial.launch
+            return True
         if (
             w.shape != (c, x.size(1), 1, 1)
             or c % 32
@@ -204,7 +214,7 @@ __device__ void fetch16(uint4 *dst, const uint4 *src) {
 
 enum Layout { Planes, PackedOutput, ChannelsLast };
 
-enum Input { Dense, Joined, Expanded, Head };
+enum Input { Dense, Joined, Expanded, Head, Tail };
 struct Sources {
     const uint4 *b,*c,*d;
     int i,j,k,base,sa,sb,sc,sd;
@@ -213,6 +223,8 @@ struct Sources {
 template<int M, int N, Layout Mode, Input Join, int Threads, bool Edge>
 __device__ void stage(uint4 *sm, const uint4 *weights,
         const uint4 *image, int k, int pitch, int offset, Sources parts) {
+    // Some cuDNN kernels accumulate the incomplete K tile first.
+    if (Join==Tail && parts.j) offset = offset ? offset-4 : k-4;
     constexpr bool pack = Mode!=Planes;
     uint4 *a = pack ? sm+M*4 : sm;
     uint4 *b = pack ? sm : sm+M*4;
@@ -257,7 +269,7 @@ __device__ void stage(uint4 *sm, const uint4 *weights,
             int vi=t%V;
             if(Edge && parts.base+vi>=pitch) vi=0;
             auto dst=b+index<V>(t/V,t%V);
-            if (Join==Head && ch>=parts.i) *dst=make_uint4(0,0,0,0);
+            if ((Join==Head || Join==Tail) && ch>=parts.i) *dst=make_uint4(0,0,0,0);
             else fetch16(dst,p+vi);
         }
     // Keep the unguarded loads separate. Sharing the tail loop changes
@@ -336,7 +348,7 @@ __device__ void point(const uint4 *x, const uint4 *weight,
             float4 v = acc[r][c];
             #pragma unroll
             for (int i=0; i<2; ++i) {
-                if (Join==Head && m+i*8>=channels) continue;
+                if ((Join==Head || Join==Tail) && m+i*8>=channels) continue;
                 unsigned lo = as_half(i?v.z:v.x), hi = as_half(i?v.w:v.y);
                 if (Join==Head && act>=0) {
                     // The native path rounds to half before adding the bias.
@@ -411,11 +423,14 @@ EXPANDED(point_wup64,64,2,128)
 
 #define PARTIAL(NAME,M,N,W,T,TYPE) \
 extern "C" __global__ void NAME(const uint4*x,const uint4*w,const float4*s,unsigned*y, \
-        int count,int k,int pixels,int c,int pitch,int g,int inv,int actual,int act) { \
+        int count,int k,int pixels,int c,int pitch,int g,int inv,int actual,int rotate,int act) { \
     point<M,N,W,Planes,TYPE,T,true>(x,w,s,y,k,pixels,c,pitch,g,inv,act, \
-            {nullptr,nullptr,nullptr,actual}); \
+            {nullptr,nullptr,nullptr,actual,rotate}); \
 }
 PARTIAL(point_head32,32,64,2,256,Head)
 PARTIAL(point_head64,64,64,2,256,Head)
 PARTIAL(point_head128,32,128,2,256,Head)
+PARTIAL(point_tail16,16,64,1,128,Tail)
+PARTIAL(point_tail32,32,64,2,256,Tail)
+PARTIAL(point_tail64,64,64,2,256,Tail)
 """

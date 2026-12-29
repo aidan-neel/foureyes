@@ -89,3 +89,59 @@ def test_projection_fallback(device, case, monkeypatch):
         # Replay copies into an aligned clone. cuDNN can change algorithms for an offset view.
         for actual, expected in zip(cap(x), model(x.clone()), strict=True):
             assert _projection.exact(actual, expected)
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize(
+    "k,c,side",
+    [
+        (16, 16, 80),
+        (32, 16, 160),
+        (96, 48, 160),
+        (48, 48, 80),
+        (80, 80, 80),
+        (120, 60, 80),
+        (120, 120, 20),
+    ],
+)
+@pytest.mark.parametrize("act", [nn.Identity, nn.ReLU, nn.SiLU])
+def test_partial_normalized_projection(device, k, c, side, act):
+    conv = nn.Conv2d(k, c, 1, bias=False)
+    model = nn.Sequential(conv, nn.BatchNorm2d(c), act(inplace=True)).eval().to(device).half()
+    x = torch.randn(1, k, side, side, device=device, dtype=torch.half)
+    saved = conv.weight.clone()
+    rng = torch.cuda.get_rng_state(device)
+    mode = _raw.RawMode(model, x)
+    with mode:
+        y = model(x)
+    op = mode.points[conv.weight].partial
+    assert op is not None and _projection.exact(y, model(x))
+    cap = capture_cuda(model, x)
+    assert (conv.weight in cap._packed) == (op.weight is not conv.weight)
+    assert torch.equal(conv.weight, saved) and torch.equal(torch.cuda.get_rng_state(device), rng)
+    for scale in (0.0, 0.001, 1.0, 16.0):
+        x.normal_(std=scale)
+        assert _projection.exact(op(x, -1), conv(x))
+        assert _projection.exact(cap(x), model(x))
+
+
+@torch.inference_mode()
+def test_partial_rejects_mismatch_before_activation(device, monkeypatch):
+    conv = nn.Conv2d(48, 48, 1, bias=False)
+    norm = nn.BatchNorm2d(48)
+    norm.weight.zero_()
+    model = nn.Sequential(conv, norm, nn.ReLU(inplace=True)).eval().to(device).half()
+    x = torch.zeros(1, 48, 80, 80, device=device, dtype=torch.half)
+    original = _projection.Projection.__call__
+    calls = []
+
+    def fault(self, x, act=0):
+        calls.append(self.rotate)
+        return original(self, x, act).zero_()
+
+    monkeypatch.setattr(_projection.Projection, "__call__", fault)
+    mode = _raw.RawMode(model, x)
+    with mode:
+        y = model(x)
+    assert _projection.exact(y, model(x))
+    assert calls == [False, True] and not mode.points

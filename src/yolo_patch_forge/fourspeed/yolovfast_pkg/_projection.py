@@ -8,20 +8,21 @@ _CONV = torch.ops.aten.conv2d.default
 
 
 class Projection:
-    def __init__(self, x, w, params, kernel, tile, span):
+    def __init__(self, x, w, params, kernel, tile, span, threads=256):
         c, k = w.shape[:2]
         area = x.size(2) * x.size(3)
         rows = (c + tile - 1) // tile
         grids = (area + span - 1) // span
-        self.launch = _launcher(x.get_device(), kernel)
+        self.launch = _launcher(x.get_device(), kernel, threads)
         self.weight = w
         # The same padded rows can be reused throughout the graph lifetime.
         if c % tile or k % 32:
             self.weight = torch.nn.functional.pad(w.view(c, k), (0, -k % 32, 0, -c % tile))
         self.shape = (1, c, *x.shape[2:])
         self.params = params
+        self.rotate = False
         self.args = (
-            256 * grids * rows,
+            threads * grids * rows,
             self.weight.size(1) // 8,
             area,
             c,
@@ -33,7 +34,7 @@ class Projection:
 
     def __call__(self, x, act=0):
         y = x.new_empty(self.shape)
-        self.launch((x, self.weight, self.params, y), *self.args, act)
+        self.launch((x, self.weight, self.params, y), *self.args, int(self.rotate), act)
         return y
 
 
@@ -87,3 +88,28 @@ def head(args, out):
         ):
             return None
     return op
+
+
+def partial(x, w, stats):
+    c, k = w.shape[:2]
+    if not compatible(x, w) or k % 8 or c < 16 or c % 4:
+        return None
+    area = x.size(2) * x.size(3)
+    if c == 16 and k <= 32:
+        op = Projection(x, w, stats, b"point_tail16", 16, 64, 128)
+    elif 32 < c <= 128 and area >= 6400 and k <= 192:
+        op = Projection(x, w, stats, b"point_tail64", 64, 64)
+    elif k <= 256:
+        op = Projection(x, w, stats, b"point_tail32", 32, 64)
+    else:
+        return None
+    gen = torch.Generator(device=x.device).manual_seed(70)
+    for rotate in (False, True) if k > 32 and k % 32 else (False,):
+        op.rotate = rotate
+        for scale in (1.0, 16.0, None):
+            image = x if scale is None else torch.empty_like(x).normal_(std=scale, generator=gen)
+            if not exact(op(image, -1), _CONV(image, w)):
+                break
+        else:
+            return op
+    return None
