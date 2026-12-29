@@ -362,21 +362,6 @@ extern "C" __global__ void horizontal5(const unsigned short *src, unsigned short
     out[i] = select_max(select_max(a,b), select_max(c, select_max(d,e)));
 }
 
-extern "C" __global__ void pool2_wide(const uint4 *src, uint4 *dst,
-        int n, int channels, int pitch, int inv, int row_inv) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    int pos = i + quotient(i, channels, inv)*channels + quotient(i, pitch/2, row_inv)*pitch;
-    uint4 a = src[pos], b = src[pos+channels];
-    uint4 c = src[pos+pitch], d = src[pos+pitch+channels], result;
-    #pragma unroll
-    for (int j=0; j<4; ++j)
-        ((unsigned*)&result)[j] = select_max(
-            select_max(((unsigned*)&a)[j], ((unsigned*)&b)[j]),
-            select_max(((unsigned*)&c)[j], ((unsigned*)&d)[j]));
-    dst[i] = result;
-}
-
 extern "C" __global__ void pool2(const unsigned *src, unsigned *dst,
         int n, int channels, int pitch) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;

@@ -206,3 +206,50 @@ def test_resize_join_rejects_mixed_layout(device):
     trace.record((x, None, [2.0, 2.0]), {}, up)
     trace.before(torch.ops.aten.cat.default, ([up, high], 1), {})
     assert trace.ref is None
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("skip", ["none", "returned", "used", "view", "pre", "other_window"])
+def test_pool_rejects_observable_intermediates(device, skip):
+    class Tiny(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(8, 16, 3, padding=1)
+            self.act = nn.LeakyReLU(0.1)
+            self.pool = nn.MaxPool2d(3, 2, 1) if skip == "other_window" else nn.MaxPool2d(2, 2)
+
+        def forward(self, x):
+            if skip == "pre":
+                z = self.conv(x)
+                return self.pool(self.act(z)), z
+            y = self.act(self.conv(x))
+            pooled = self.pool(y)
+            if skip == "returned":
+                return pooled, y
+            if skip == "used":
+                return (pooled + y[:, :, ::2, ::2],)
+            if skip == "view":
+                return pooled, y.view_as(y)
+            return (pooled,)
+
+    model = Tiny().eval().to(device=device, dtype=torch.half, memory_format=torch.channels_last)
+    x = torch.zeros(1, 40, 40, 8, device=device, dtype=torch.half).permute(0, 3, 1, 2)
+    mode = _raw.RawMode(model, x)
+    assert len(mode.pooled) == int(skip == "none")
+    cap = capture_cuda(model, x)
+    for _ in range(4):
+        x.normal_()
+        for actual, ref in zip(cap(x), model(x), strict=True):
+            assert actual.stride() == ref.stride()
+            assert torch.equal(actual.view(torch.short), ref.view(torch.short))
+
+
+def test_bias_leaky_pool_half_patterns(device):
+    data = torch.arange(65536, device=device, dtype=torch.int32).short().view(torch.half)
+    x = data.reshape(1, 64, 64, 16).permute(0, 3, 1, 2)
+    args = ([2, 2], [2, 2])
+    for bias in (x.new_full((16,), -0.0), x.new_empty(16).normal_()):
+        ref = _raw._POOL(nn.functional.leaky_relu(x + bias[None, :, None, None], 0.1), *args)
+        result = _raw._pool(_raw._POOL, x, args, bias)
+        assert result.stride() == ref.stride()
+        assert torch.equal(result.view(torch.short), ref.view(torch.short))

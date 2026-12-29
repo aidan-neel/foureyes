@@ -5,6 +5,7 @@ from torch.multiprocessing.reductions import StorageWeakRef
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from ._cuda import _AVG, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher, _plane_conv
+from ._leaky import PoolTrace, _bias_leaky, _leaky_matches
 from ._point import Pointwise
 from ._spatial import ResizeJoin, ResizeTrace, _expand2, _matches_plane_conv, _pool
 
@@ -136,58 +137,6 @@ def _pack(args, out, generator):
     return plan
 
 
-def _bias_leaky(args, reuse=False):
-    x, w, bias, *params = args
-    before = _CONV(x, w, None, *params)
-    if (
-        not before.is_contiguous(memory_format=torch.channels_last)
-        or before.data_ptr() % 8
-        or before.dtype != torch.half
-    ):
-        raise RuntimeError("Expected aligned channels-last FP16 convolution output")
-    after = before if reuse else torch.empty_like(before)
-    wide = (
-        before.numel() >= 131072
-        and bias.numel() % 8 == 0
-        and before.data_ptr() % 16 == bias.data_ptr() % 16 == 0
-    )
-    kernel, k = (b"bias_leaky8", 8) if wide else (b"bias_leaky", 4)
-    width = bias.numel() // k
-    _launcher(x.get_device(), kernel)(
-        (before, bias, after), before.numel() // k, width, (2**31 - 1) // width
-    )
-    return before, after
-
-
-def _leaky_matches(args, before, after, generator):
-    bias = args[2]
-    if (
-        before.dtype != torch.half
-        or not before.is_cuda
-        or before.ndim != 4
-        or not before.is_contiguous(memory_format=torch.channels_last)
-        or not 0 < before.numel() < 2**31
-        or bias is None
-        or bias.dtype != torch.half
-        or bias.numel() % 4
-        or not bias.is_contiguous()
-        or bias.data_ptr() % 4
-    ):
-        return False
-
-    def exact(pair, left, right):
-        return all(
-            x.stride() == y.stride() and torch.equal(x.view(torch.int16), y.view(torch.int16))
-            for x, y in zip(pair, (left, right), strict=True)
-        )
-
-    if not exact(_bias_leaky(args), before, after):
-        return False
-    probe = (torch.empty_like(args[0]).normal_(generator=generator), *args[1:])
-    expected = _CONV(*probe)
-    return exact(_bias_leaky(probe), expected, _LEAKY(expected, 0.1))
-
-
 class _Trace(TorchDispatchMode):
     def __init__(self, model, device):
         super().__init__()
@@ -199,6 +148,7 @@ class _Trace(TorchDispatchMode):
         self.generator = torch.Generator(device=device).manual_seed(34)
         self.layers = {}
         self.resize = ResizeTrace()
+        self.pool = PoolTrace()
         self.seen = set()
         self.convs = {
             (m.weight, m.bias)
@@ -267,6 +217,7 @@ class _Trace(TorchDispatchMode):
         active, self.activated = self.activated, None
         pair, self.pending_conv = self.pending_conv, None
         self.resize.before(func, args, kwargs)
+        self.pool.before(func, args, kwargs)
         out = func(*args, **(kwargs or {}))
         if func is _UPSAMPLE:
             self.resize.record(args, kwargs, out)
@@ -317,6 +268,7 @@ class _Trace(TorchDispatchMode):
         ):
             key = conv[0][1:3]
             self.leaky.add(key)
+            self.pool.last = key, out
             self.leaky_ref = key, StorageWeakRef(conv[1].untyped_storage())
         # Only in-place activations replace the normalization result for every
         # consumer. An out-of-place call may also return the unactivated tensor.
@@ -364,6 +316,7 @@ class RawMode(_Fuse):
     def __init__(self, model, image):
         super().__init__(set(), None)
         trace = _Trace(model, image.device)
+        outputs = None
         if (
             trace.registered
             or trace.filters
@@ -371,12 +324,14 @@ class RawMode(_Fuse):
             or any(isinstance(m, (torch.nn.LeakyReLU, torch.nn.Upsample)) for m in model.modules())
         ):
             with trace:
-                model(image)
+                outputs = model(image)
         self.resize = ResizeJoin(trace.resize.sites)
         self.depthwise = trace.depthwise
         self.packed = trace.packed
         self.leaky = trace.leaky
         self.disposable = trace.disposable & self.leaky
+        self.pooled = trace.pool.private() & self.disposable
+        del outputs
         self.layers = trace.layers
         self.joined = {
             w: k
@@ -424,7 +379,15 @@ class RawMode(_Fuse):
                     raise RuntimeError("Unexpected normalization parameters")
                 return self._activated(out, x)
             if op is _LEAKY:
-                return out
+                value, bias = out
+                if bias is not None:
+                    self.expected = x, _POOL, bias
+                return value
+            if op is _POOL:
+                pooled = _pool(func, x, args[1:], out)
+                if pooled is None:
+                    raise RuntimeError("Unexpected pooling parameters")
+                return pooled
             if op in _ACT:
                 if out is not None:
                     self.expected = x, _CONV, out
@@ -476,8 +439,13 @@ class RawMode(_Fuse):
             self.expected = out, _BN, key
             return out
         if func is _CONV and not kwargs and args[1:3] in self.leaky:
-            before, after = _bias_leaky(args, args[1:3] in self.disposable)
-            self.expected = before, _LEAKY, after
+            if args[1:3] in self.pooled:
+                before = _CONV(args[0], args[1], None, *args[3:])
+                after, bias = before, args[2]
+            else:
+                before, after = _bias_leaky(args, args[1:3] in self.disposable)
+                bias = None
+            self.expected = before, _LEAKY, (after, bias)
             self.used = True
             return before
         if func is _BN and not kwargs:

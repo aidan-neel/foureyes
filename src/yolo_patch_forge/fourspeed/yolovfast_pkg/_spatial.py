@@ -46,7 +46,7 @@ def _pool5(x):
     return out
 
 
-def _pool(func, x, args):
+def _pool(func, x, args, bias=None):
     if (
         x.dtype != torch.half
         or not x.is_cuda
@@ -70,8 +70,10 @@ def _pool(func, x, args):
             return None
         out = x.new_empty((1, h // 2, w // 2, c)).permute(0, 3, 1, 2)
         width, pitch = c // 8, w * c // 8
-        _launcher(x.get_device(), b"pool2_wide")(
-            (x, out),
+        name = b"pool2_wide" if bias is None else b"pool2_leaky"
+        tensors = (x, out) if bias is None else (x, out, bias)
+        _launcher(x.get_device(), name)(
+            tensors,
             out.numel() // 8,
             width,
             pitch,
@@ -79,6 +81,8 @@ def _pool(func, x, args):
             (2**31 - 1) // (pitch // 2),
         )
         return out
+    if bias is not None:
+        return None
     if func is _POOL and args == ([3, 3], [2, 2], [1, 1]) and h % 2 == w % 2 == 1:
         # ADown max-pools the odd grid produced by an unpadded moving average.
         oh, ow = (h + 1) // 2, (w + 1) // 2
