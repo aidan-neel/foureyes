@@ -16,6 +16,7 @@ from ._spatial import (
     _matches_rgb,
     _pool,
     _rgb,
+    _rgb_pool,
 )
 from ._uses import _ADD, Consumers, Joins, residual_input
 
@@ -72,6 +73,7 @@ class _Trace(TorchDispatchMode):
             and m.weight.dtype == torch.half
         }
         self.rgb = set()
+        self.rgb_pool = set()
         self.depthwise = set()
         self.packed = {}
         self.leaky = set()
@@ -118,6 +120,8 @@ class _Trace(TorchDispatchMode):
         self.uses.before(func, args, kwargs)
         if func is _ADD and active is not None and not kwargs:
             self.uses.residual(args, *active)
+        if func is _POOL and active is not None and not kwargs:
+            self.uses.pool_activation(args, *active)
         out = func(*args, **(kwargs or {}))
         if func is _CAT:
             self.uses.record(args, kwargs, out)
@@ -129,9 +133,13 @@ class _Trace(TorchDispatchMode):
             if w in self.seen:
                 self.packed.pop(w, None)
                 self.rgb.discard(w)
+                self.rgb_pool.discard(w)
             elif w.size(1) == 3 and _matches_rgb(args, out):
                 self.seen.add(w)
-                self.rgb.add(w)
+                if args[3] == [1, 1]:
+                    self.rgb_pool.add(w)
+                else:
+                    self.rgb.add(w)
                 self.pending_conv = w, out, None
             else:
                 self.seen.add(w)
@@ -270,6 +278,15 @@ class RawMode(_Fuse):
         }
 
         self.rgb = {w: k for w, k in trace.joined.items() if w in trace.rgb and k in self.layers}
+        self.rgb_pool = {
+            w: k
+            for w, k in trace.joined.items()
+            if w in trace.rgb_pool
+            and k in self.layers
+            and k in self.activations
+            and k in trace.uses.pooled
+        }
+        self.ready_pool = None
         self.points = {
             w: Pointwise(k, self.layers[k], self.activations.get(k, 0), k in self.links)
             for w, k in trace.joined.items()
@@ -313,7 +330,10 @@ class RawMode(_Fuse):
                     raise RuntimeError("Unexpected pooling parameters")
                 return pooled
             if op in _ACT:
-                if out is not None:
+                if self.ready_pool is not None:
+                    self.expected = x, _POOL, (None, self.ready_pool)
+                    self.ready_pool = None
+                elif out is not None:
                     self.expected = x, _CONV, out
                 return x
             if args[1] is not out:
@@ -346,6 +366,14 @@ class RawMode(_Fuse):
             if out is not None:
                 self.used = True
                 return out
+        if func is _CONV and not kwargs and args[1] in self.rgb_pool:
+            x, w = args[:2]
+            k = self.rgb_pool[w]
+            self.ready_pool = _rgb_pool(x, w, self.layers[k], self.activations[k])
+            out = x.new_empty((1, 16, *x.shape[2:]))
+            self.expected = out, _BN, k
+            self.used = True
+            return out
         if func is _CONV and not kwargs and args[1] in self.rgb:
             k = self.rgb[args[1]]
             out = _rgb(

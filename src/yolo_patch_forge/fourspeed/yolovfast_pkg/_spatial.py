@@ -248,10 +248,29 @@ def _rgb(x, w, stats=None, act=-1, pack=False):
     return out
 
 
+def _rgb_pool(x, w, stats=None, act=-1):
+    h, width = x.size(2) // 2, x.size(3) // 2
+    out = x.new_empty((1, 16, 2 * h, 2 * width) if act < 0 else (1, 16, h, width))
+    _launcher(x.get_device(), b"pool_rgb64")(
+        (x, w, w if stats is None else stats, out),
+        4 * h * width,
+        width,
+        4 * h * width,
+        x.stride(3),
+        x.stride(1),
+        (2**31 - 1) // width,
+        act,
+    )
+    return out
+
+
 def _matches_rgb(args, expected):
     x, w = args[:2]
+    pooled = args[2:] == (None, [1, 1], [1, 1])
+    if pooled and (w.size(0) != 16 or torch.cuda.get_device_capability(x.device)[0] < 8):
+        return False
     if (
-        args[2:] != (None, [2, 2], [1, 1])
+        (not pooled and args[2:] != (None, [2, 2], [1, 1]))
         or w.shape[1:] != (3, 3, 3)
         or w.size(0) % 16
         or not w.is_contiguous()
@@ -259,7 +278,7 @@ def _matches_rgb(args, expected):
         or x.shape[:2] != (1, 3)
         or x.size(2) % 2
         or x.size(3) % 2
-        or x.size(2) * x.size(3) % 1024
+        or x.size(2) * x.size(3) % (256 if pooled else 1024)
         or not (x.is_contiguous() or x.is_contiguous(memory_format=torch.channels_last))
         or not expected.is_contiguous()
         or any(
@@ -269,13 +288,14 @@ def _matches_rgb(args, expected):
     ):
         return False
     # An implicit GEMM can accumulate the same taps in a different order.
-    if not torch.equal(_rgb(x, w).view(torch.short), expected.view(torch.short)):
+    conv = _rgb_pool if pooled else _rgb
+    if not torch.equal(conv(x, w).view(torch.short), expected.view(torch.short)):
         return False
     probe = torch.empty_like(x)
     generator = torch.Generator(device=x.device).manual_seed(58)
     for scale in (1.0, 16.0):
         probe.normal_(std=scale, generator=generator)
         y = torch.ops.aten.conv2d.default(probe, *args[1:])
-        if not torch.equal(_rgb(probe, w).view(torch.short), y.view(torch.short)):
+        if not torch.equal(conv(probe, w).view(torch.short), y.view(torch.short)):
             return False
     return True
