@@ -63,14 +63,17 @@ class Captured:
                 mode = nullcontext()
                 if example.dtype == torch.float16:
                     with suppress(*_OPTIONAL_CUDA_ERRORS):
-                        from ._cuda import _Fuse
+                        from ._raw import RawMode
 
-                        # Only spatial copies and pooling. Never repack caller-owned weights.
                         self._input.copy_(example)
-                        with _Fuse(set(), None) as trial:
+                        trial = RawMode(model, self._input)
+                        self._input.copy_(example)
+                        with trial:
                             candidate = model(self._input)
                         if trial.used and matches(candidate):
                             mode = trial
+                            # Graph replay reads the packed statistics at fixed addresses.
+                            self._norms = trial.layers
                         del candidate
             self._graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(self._graph, stream=stream), mode:
