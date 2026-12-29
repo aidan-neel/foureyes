@@ -260,6 +260,11 @@ class RawMode(_Fuse):
         self.activations = trace.activations
         self.expected = None
         self.residual = None
+        self.float_skips = {
+            k: side
+            for k, side in trace.uses.skips.items()
+            if k in self.layers and k in self.activations and k[0].dtype == torch.float
+        }
         self.skips = {
             k: trace.uses.skips[k]
             for w, k in self.joined.items()
@@ -343,6 +348,11 @@ class RawMode(_Fuse):
             self.residual = None
             if func is not _ADD or kwargs or residual_input(args, x) != side:
                 raise RuntimeError("Unexpected residual connection")
+            if src.dtype == torch.float:
+                value = _normalize(src, *norm, skip=args[side])
+                if value is None:
+                    raise RuntimeError("Unexpected FP32 residual layout")
+                return value
             return _transpose(src, False, norm, args[side])
         parts = self.joins.take(func, args, kwargs)
         if func is _CAT:
@@ -442,7 +452,10 @@ class RawMode(_Fuse):
             if stats is not None:
                 activation = self.activations.get(key, 0)
                 x = args[0]
-                if key in self.links and x.is_contiguous() and x.data_ptr() % 8 == 0:
+                if key in self.float_skips:
+                    out = torch.empty_like(x)
+                    self.residual = out, self.float_skips[key], x, (stats, activation)
+                elif key in self.links and x.is_contiguous() and x.data_ptr() % 8 == 0:
                     out = _transpose(x, True, (stats, activation))
                 else:
                     out = _normalize(x, stats, activation)
