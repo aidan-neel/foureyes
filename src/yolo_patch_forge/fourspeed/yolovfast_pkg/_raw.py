@@ -21,7 +21,7 @@ from ._spatial import (
     _stem,
     _stem_weights,
 )
-from ._uses import _ADD, Consumers, Joins, residual_input
+from ._uses import _ADD, _SIGMOID, Consumers, Joins, residual_input
 
 _BN = torch.ops.aten.batch_norm.default
 _CONV = torch.ops.aten.conv2d.default
@@ -132,8 +132,8 @@ class _Trace(TorchDispatchMode):
         if func is _POOL and active is not None and not kwargs:
             self.uses.pool_activation(args, *active)
         out = func(*args, **(kwargs or {}))
-        if func is _CAT:
-            self.uses.record(args, kwargs, out)
+        if func in (_CAT, _SIGMOID):
+            self.uses.record(func, args, kwargs, out)
         if func is _UPSAMPLE:
             self.resize.record(args, kwargs, out)
         conv, self.conv = self.conv, None
@@ -274,7 +274,7 @@ class RawMode(_Fuse):
         self.disposable = trace.disposable & self.leaky
         trace.uses.release()
         self.pooled = trace.uses.pooled.keys() & self.disposable
-        self.joins = Joins(trace.uses.sites)
+        self.joins = Joins(trace.uses)
         del outputs
         self.layers = trace.layers
         self.joined = {
@@ -381,6 +381,8 @@ class RawMode(_Fuse):
                 return value
             return _transpose(src, False, norm, args[side])
         parts = self.joins.take(func, args, kwargs)
+        if func is _SIGMOID:
+            return self.joins.sigmoid(args, kwargs)
         if func is _CAT:
             joined = self.joins.begin(args, kwargs, self.points, self.resize)
             if joined is not None:

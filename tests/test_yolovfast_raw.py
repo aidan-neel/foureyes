@@ -450,3 +450,35 @@ def test_depthwise_float_norm_respects_consumers(device, skip, activation):
         for observed, ref in zip(cap(frame), model(frame), strict=True):
             assert observed.stride() == ref.stride()
             assert torch.equal(_bits(observed), _bits(ref))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("case", ["join", "shared", "alias", "other", "small"])
+def test_sigmoid_joins_only_private_scores(device, dtype, case):
+    class Decoder(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layer = nn.BatchNorm2d(84)
+
+        def forward(self, x):
+            boxes, logits = self.layer(x).flatten(2).split((4, 80), 1)
+            prob = logits.sigmoid()
+            if case == "other":
+                return (torch.cat((prob, boxes), 1),)
+            joined = torch.cat((boxes, prob), 1)
+            if case == "alias":
+                return joined, prob[..., :5]
+            return (joined, prob) if case == "shared" else (joined,)
+
+    model = Decoder().eval().to(device=device, dtype=dtype)
+    side = 20 if case == "small" else 80
+    x = torch.zeros(1, 84, side, side, device=device, dtype=dtype)
+    mode = _raw.RawMode(model, x)
+    assert next(mode.joins.scores) == (4 if case == "join" else None)
+    cap = capture_cuda(model, x)
+    for scale in (1.0, 16.0):
+        x.normal_(std=scale)
+        for y, ref in zip(cap(x, copy=False), model(x), strict=True):
+            assert y.stride() == ref.stride()
+            assert torch.equal(_bits(y), _bits(ref))
