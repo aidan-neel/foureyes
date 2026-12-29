@@ -1,5 +1,7 @@
 # yolovfast 1.9 benchmark
 
+[See the v1.10 CUDA benchmark](YOLOVFAST_V1_10.md) for rounds 39–43, per-model setup costs and the longer comparisons.
+
 Steady-state inference with `capture_cuda` ran faster on **87 of 87 pretrained models** on an RTX 3060. The median throughput gain over [v1.8](YOLOVFAST_V1_8.md) was **+20.60%**. A repeat with reversed capture order and reversed inputs measured **+20.66%**. All 81,024 tensors from 11,136 model and image pairs matched eager PyTorch and v1.8 exactly.
 
 These are steady-state results for preprocessed tensors on the GPU, including independent output copies. The [87-model CSV](yolovfast_v19_measurements.csv) gives per-call times, graph timings for every round, setup costs and profiling data. The [supplemental CSV](yolovfast_v19_supplemental.csv) covers 12 initialized configurations and 24 more input layout tests.
