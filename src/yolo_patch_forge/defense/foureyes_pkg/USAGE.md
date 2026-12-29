@@ -7,9 +7,9 @@ and keep `foureyes/_models` intact.
 
 - **Apple Silicon (macOS 15+, arm64):** Runs Core ML automatically via pure-Python `ctypes`
   and **NumPy only** (zero `torch`, `ultralytics`, `timm`, `cv2`, or `.dylib` files).
-  Uses heterogeneous ANE + Metal GPU concurrency and Accelerate/AMX host ops automatically
-  with zero configuration, outperforming the retired Flash tier across every workload while
-  preserving full cascade accuracy.
+  The flagship runs the Neural Engine and Metal GPU concurrently and uses Accelerate
+  for CPU operations. On an M2, median scan time was 30.22 ms for a primary hit
+  and 45.34 ms for a clean frame at 640 pixels. Flash is retired in this release.
 - **NVIDIA CUDA / CPU (Linux, Windows, x86_64):** Runs TorchScript automatically via
   **PyTorch + NumPy only** (FP16 autocast + CUDA Graphs on CUDA, FP32 on CPU; zero
   `ultralytics`, `timm`, `cv2`, or `.so` files). Pass `Guard(backend="coreml" | "cuda" | "cpu")`
