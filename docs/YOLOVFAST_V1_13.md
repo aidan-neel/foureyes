@@ -1,5 +1,7 @@
 # yolovfast 1.13 benchmark
 
+[See rounds 63–68 and the v1.14 comparison](YOLOVFAST_V1_14.md).
+
 Six rounds of CUDA optimization increased median throughput by **5.48%** over [v1.12](YOLOVFAST_V1_12.md) across 87 pretrained YOLO models on an RTX 3060. Fresh captures with the images in reverse order gave a **5.57%** gain. Throughput increased for 84 of 87 models on the first pass and 81 on repeat. Median throughput relative to eager PyTorch was **2.45×**.
 
 The new package matched eager PyTorch and v1.12 on every checked raw output. The [full CSV](yolovfast_v113_measurements.csv) lists every model, stage timing, profile, setup cost and retest. The [supplemental CSV](yolovfast_v113_supplemental.csv) covers 36 more configurations and input layouts.
