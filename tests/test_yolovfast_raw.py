@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch import nn
 
-from yolo_patch_forge.fourspeed.yolovfast_pkg import _leaky, _raw, capture_cuda
+from yolo_patch_forge.fourspeed.yolovfast_pkg import _layout, _leaky, _raw, capture_cuda
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 
@@ -111,7 +111,7 @@ def test_raw_normalization_rejects_bad_kernel_on_zero_warmup(fault, device, monk
             raise ImportError
         return lambda tensors, *args: tensors[-1].zero_()
 
-    monkeypatch.setattr(_raw, "_launcher", broken)
+    monkeypatch.setattr(_layout, "_launcher", broken)
     m = (
         nn.Sequential(nn.BatchNorm2d(16), nn.SiLU(inplace=True))
         .eval()
@@ -154,7 +154,7 @@ def test_packed_filters_preserve_model_and_graph_outputs(device, layout, monkeyp
         def zero(args, plan):
             return original(args, plan).zero_()
 
-        monkeypatch.setattr(_raw, "_convolve", zero)
+        monkeypatch.setattr(_layout, "_convolve", zero)
     m = Layer().eval().to(device=device, dtype=torch.half)
     # A single nonzero coefficient makes even a different reduction order exact.
     w = m.conv.weight
