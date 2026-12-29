@@ -105,7 +105,7 @@ _DEPTH = {
     (80, 192, 192),
     (160, 64, 64),
 }
-_HEIGHT = {(56, 16, 8), (56, 16, 16), (80, 16, 16), (80, 256, 256), (160, 16, 8)}
+_HEIGHT = {(56, 16, 8), (56, 16, 16), (80, 16, 16), (80, 160, 160), (80, 256, 256), (160, 16, 8)}
 
 
 _DOWN_DEPTH = {
@@ -163,8 +163,10 @@ def _spatial(x, weight, stride):
 
 def _convolve(args, plan, norm=None, keep=False, defer=False):
     x, _, *params = args
-    weight, pixels = plan
-    if not pixels and not x.is_contiguous(memory_format=torch.channels_last):
+    weight, direct = plan
+    if weight.ndim == 5 and weight.is_contiguous():
+        return _spatial(x, weight, params[1])
+    if not direct and not x.is_contiguous(memory_format=torch.channels_last):
         x = _transpose(x, True)
     result = _spatial(x, weight, params[1]) if weight.ndim == 5 else _CONV(x, weight, *params)
     if not result.is_contiguous(memory_format=torch.channels_last):
@@ -176,7 +178,7 @@ def _convolve(args, plan, norm=None, keep=False, defer=False):
         if normalized is None:
             raise RuntimeError("Expected a supported channels-last layout")
         return normalized
-    return result if pixels else _transpose(result, False, norm)
+    return result if direct else _transpose(result, False, norm)
 
 
 def _pack(args, out, generator):
@@ -208,16 +210,19 @@ def _pack(args, out, generator):
         return None
     # Changing layout may change cuDNN's reduction order. Check preactivation
     # bits with the real weights before committing a private packed copy.
-    weight = w.contiguous(memory_format=torch.channels_last)
     axis = _axis(x, w, params)
+    native = axis is not None and w.size(0) == w.size(1) == 160 and not pixels
+    weight = w if native else w.contiguous(memory_format=torch.channels_last)
     if axis is not None:
-        candidate = weight.unsqueeze(axis), pixels
+        # The 160-channel kernel consumes and returns planes directly. Exclude
+        # it from the transpose, normalization and residual layout rewrites.
+        candidate = weight.unsqueeze(axis), native or pixels
         try:
             if _matches(args, out, generator, candidate):
                 return candidate
         except RuntimeError:
             pass
-    plan = weight, pixels
+    plan = w.contiguous(memory_format=torch.channels_last) if native else weight, pixels
     return plan if _matches(args, out, generator, plan) else None
 
 
