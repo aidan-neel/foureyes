@@ -182,3 +182,29 @@ def test_joined_partial_tiles(device, sizes, c, side, share):
         x.normal_(std=scale)
         for actual, expected in zip(cap(x), model(x), strict=True):
             assert _projection.exact(actual, expected)
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize(
+    "h,w,c",
+    [(80, 80, 96), (160, 160, 32), (40, 40, 320), (40, 40, 512), (76, 80, 114), (81, 81, 96)],
+)
+@pytest.mark.parametrize("act", [0, 1, 2])
+def test_packed_normalization_rows(device, h, w, c, act, monkeypatch):
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import _layout
+
+    seen = []
+    original = _layout._launcher
+
+    def record(index, name):
+        seen.append(name)
+        return original(index, name)
+
+    monkeypatch.setattr(_layout, "_launcher", record)
+    x = torch.randn(1, h, w, c, dtype=torch.half, device=device).permute(0, 3, 1, 2)
+    stats = torch.randn(c, 4, device=device)
+    y = _layout._normalize(x, stats, act)
+    assert seen == [b"norm_rows" if h * w % 4 == 0 else b"norm_pixel"]
+    expected = _layout._normalize(x.contiguous(), stats, act)
+    assert y.stride() == x.stride()
+    assert torch.equal(y.view(torch.short), expected.view(torch.short))

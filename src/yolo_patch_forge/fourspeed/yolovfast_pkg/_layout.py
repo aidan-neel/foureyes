@@ -43,9 +43,17 @@ def _normalize(x, stats, activation=0, skip=None):
             return None
         tensors += (skip,)
         name = b"norm_add"
-    _launcher(x.get_device(), name)(
-        tensors, x.numel() // k, width, (2**31 - 1) // width, activation
-    )
+    if name == b"norm_pixel" and x.numel() >= 327680 and (x.size(2) * x.size(3)) % 4 == 0:
+        span = width * max(1, 256 // width)
+        if (x.numel() // 8) % span:
+            span = width
+        _launcher(x.get_device(), b"norm_rows")(
+            tensors, x.numel() // 8, width, span, (2**31 - 1) // span, activation
+        )
+    else:
+        _launcher(x.get_device(), name)(
+            tensors, x.numel() // k, width, (2**31 - 1) // width, activation
+        )
     return result
 
 
