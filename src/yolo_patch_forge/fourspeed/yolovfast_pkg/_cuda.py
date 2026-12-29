@@ -13,9 +13,24 @@ _UPSAMPLE = torch.ops.aten.upsample_nearest2d.vec
 _POOL = torch.ops.aten.max_pool2d.default
 _CAT = torch.ops.aten.cat.default
 
-# The add rounds to half before SiLU. Index PyTorch's own FP16 results by bit
-# pattern so even borderline scores get exactly the same activation.
 _SOURCE = b"""
+__device__ unsigned silu(unsigned short bits) {
+    float x;
+    asm("cvt.f32.f16 %0,%1;" : "=f"(x) : "h"(bits));
+    float y = x / (1.f + expf(-x));
+    unsigned short result;
+    asm("cvt.rn.f16.f32 %0,%1;" : "=h"(result) : "f"(y));
+    return result;
+}
+
+extern "C" __global__ void direct(unsigned *x, const unsigned *bias, int n, int c) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    unsigned val;
+    asm("add.rn.f16x2 %0,%1,%2;" : "=r"(val) : "r"(x[i]), "r"(bias[i%c]));
+    x[i] = (silu(val >> 16) << 16) | silu(val & 65535);
+}
+
 extern "C" __global__ void activate(unsigned *x, const unsigned *bias,
                                     const unsigned short *table, int n, int c) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -130,9 +145,18 @@ def _launcher(device, name):
 
 
 def _kernel(device):
-    launch = _launcher(device, b"activate")
+    # Check every possible rounded input. NVRTC and PyTorch can use different
+    # exp implementations, so retain the exact lookup path on a mismatch.
+    direct = _launcher(device, b"direct")
     bits = torch.arange(65536, device=device, dtype=torch.int32).short()
-    table = torch.nn.functional.silu(bits.view(torch.float16))
+    values = bits.view(torch.float16)
+    table = torch.nn.functional.silu(values)
+    bias = values.new_full((2,), -0.0)
+    direct((values, bias), values.numel() // 2, 1)
+    same = (bits == table.view(torch.int16)) | (values.isnan() & table.isnan())
+    if same.all().item():
+        return lambda x, b: direct((x, b), x.numel() // 2, b.numel() // 2)
+    launch = _launcher(device, b"activate")
     return lambda x, b: launch((x, b, table), x.numel() // 2, b.numel() // 2)
 
 
