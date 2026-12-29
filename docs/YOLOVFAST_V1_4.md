@@ -1,5 +1,7 @@
 # yolovfast 1.4 benchmark
 
+[Continue to rounds 13–17 in v1.5](YOLOVFAST_V1_5.md) for the 59-model 4K comparison and raw CUDA results for other YOLO architectures.
+
 These six rounds build on [v1.3](YOLOVFAST_BENCHMARKS.md). The same 44 pretrained detectors ran at all three input sizes on each machine. Both runtimes consumed the same compiled bundles. The [measurements](yolovfast_v14_measurements.csv) include individual results, slower comparisons, retests and raw graph timings.
 
 | Hardware | Source frame | Median FPS gain | Faster | Range of FPS changes |
