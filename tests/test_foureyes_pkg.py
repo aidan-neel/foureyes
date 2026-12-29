@@ -175,7 +175,6 @@ def test_strict_gate_and_time_limit():
     "name,source",
     [
         ("foureyes_v1", "v13_fable"),
-        ("foureyes_flash_v1", "v13_opus"),
         ("foureyes_nano_v1", "v6_haiku"),
     ],
 )
@@ -184,9 +183,7 @@ def test_model_aliases(name, source):
     assert MODEL_NAMES[source] == name
 
 
-@pytest.mark.parametrize(
-    "source,name", [("v8_fable", "foureyes_v1"), ("v6_opus", "foureyes_flash_v1")]
-)
+@pytest.mark.parametrize("source,name", [("v8_fable", "foureyes_v1")])
 def test_legacy_export_names(source, name):
     assert MODEL_NAMES[source_tier(source)] == name
 
@@ -209,7 +206,7 @@ def test_bundle_and_scan(tmp_path: Path, monkeypatch):
         SimpleNamespace(Model=FakeModel),
     )
     meta = dict(
-        label="v13_opus",
+        label="v13_fable_single",
         weights=[1],
         input_size=32,
         stages=[{"name": "primary"}],
@@ -224,7 +221,7 @@ def test_bundle_and_scan(tmp_path: Path, monkeypatch):
     image = np.zeros((40, 50, 3), np.uint8)
     image[..., 0] = 255
     with Guard(tmp_path) as guard:
-        assert guard.model_name == "v13_opus"
+        assert guard.model_name == "v13_fable_single"
         result = guard(image)
         assert result.flagged and result.stage == "single"
         assert result.mask.shape == (40, 50) and result.boxes.shape == (1, 7)
@@ -232,9 +229,9 @@ def test_bundle_and_scan(tmp_path: Path, monkeypatch):
         assert np.all(guard.mitigate(image, result) == 114)
     with pytest.raises(RuntimeError):
         guard(image)
-    path.write_text(json.dumps({**meta, "model": "foureyes_flash_v1"}))
+    path.write_text(json.dumps({**meta, "model": "foureyes_v1"}))
     with Guard(tmp_path, "strict") as guard:
-        assert guard.model_name == "foureyes_flash_v1"
+        assert guard.model_name == "foureyes_v1"
         assert not guard(image).flagged
     path.write_text(json.dumps({**meta, "stages": [{"name": "../outside"}]}))
     with pytest.raises(ValueError):
@@ -375,3 +372,75 @@ def test_torch_backend_cascade_and_single(tmp_path):
         assert not r_clean.flagged and r_clean.stage == "cascade"
         assert r_hit.flagged and r_hit.stage == "primary" and r_hit.mask.shape == (48, 64)
         np.testing.assert_array_equal(r_hit.mask, guard.scan_bgr(hit[..., ::-1]).mask)
+
+
+def test_split_hetero_defaults_concurrent_and_gpu_backbone(tmp_path, monkeypatch):
+    monkeypatch.delenv("FOUREYES_CONCURRENT", raising=False)
+    monkeypatch.delenv("FOUREYES_UNITS", raising=False)
+    loaded = {}
+
+    class FakeModel:
+        def __init__(self, path, function, fast, shared=None, *, gpu=False, compute_units=None):
+            loaded[path.stem] = (function, gpu, compute_units)
+            self.inputs = {"rgb": np.empty((1, 3, 64, 64), np.float16)}
+
+        def forward(self):
+            return {"logits_s4": np.full((1, 1, 16, 16), -8.0, np.float32)}
+
+        def close(self):
+            pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        Guard.__module__.rsplit(".", 1)[0] + "._coreml",
+        SimpleNamespace(Model=FakeModel),
+    )
+    meta = dict(
+        model="foureyes_v1",
+        input_size=64,
+        compression="fp16",
+        weights=[0.55, 0.45],
+        fusion_mode="prob",
+        cascade_gray_zone=[None, 4.0],
+        cascade_fade_width=1.5,
+        thr_at_5=-0.8,
+        thr_at_1=6.5,
+        flagged_pixel_threshold=0.15,
+        dilation_px=12,
+        stages=[
+            {
+                "name": "primary",
+                "layout": "standalone",
+                "files": {"full": "primary_full.mlmodelc", "roi": "primary_roi.mlmodelc"},
+            },
+            {
+                "name": "secondary",
+                "layout": "standalone",
+                "files": {"roi": "secondary_roi.mlmodelc"},
+                "split_files": {
+                    "backbone": "secondary_backbone_full.mlmodelc",
+                    "head": "secondary_head_full.mlmodelc",
+                },
+            },
+        ],
+        roi=dict(
+            trigger_prob=0.06,
+            max_rois=2,
+            crop_size=160,
+            roi_input_size=32,
+            blend_alpha=0.3,
+            skip_above_logit=4.0,
+        ),
+    )
+    (tmp_path / "foureyes_meta.json").write_text(json.dumps(meta))
+    with Guard(tmp_path, backend="coreml") as guard:
+        assert guard._concurrent is True and guard._pool is not None
+        assert loaded == {
+            "primary_full": (None, False, None),
+            "primary_roi": (None, False, None),
+            "secondary_backbone_full": (None, True, None),
+            "secondary_head_full": (None, False, None),
+            "secondary_roi": (None, False, None),
+        }
+        res = guard(np.zeros((64, 64, 3), np.uint8))
+        assert not res.flagged and res.stage == "cascade"

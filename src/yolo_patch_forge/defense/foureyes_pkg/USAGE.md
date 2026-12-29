@@ -1,16 +1,19 @@
 # Foureyes (Apple Silicon + NVIDIA CUDA / CPU)
 
-Choose `foureyes_v1.zip` for the flagship cascade or `foureyes_flash_v1.zip` for the
-faster single model. Both archives ship FP16 weights for **both** Apple Silicon Core ML
-(`.mlmodelc`) and NVIDIA CUDA / CPU TorchScript (`.ts`) with the YOLO evidence extractor
-baked in. Unzip one archive next to your application and keep `foureyes/_models` intact.
-Both archives extract to `foureyes/`, so use separate directories to try both.
+`foureyes_v1.zip` (also copied as `foureyes.zip`) ships the flagship Foureyes cascade
+for **both** Apple Silicon Core ML (`.mlmodelc`) and NVIDIA CUDA / CPU TorchScript (`.ts`)
+with the YOLO11n evidence extractor baked in. Unzip the archive next to your application
+and keep `foureyes/_models` intact.
 
 - **Apple Silicon (macOS 15+, arm64):** Runs Core ML automatically via pure-Python `ctypes`
   and **NumPy only** (zero `torch`, `ultralytics`, `timm`, `cv2`, or `.dylib` files).
+  Uses heterogeneous ANE + Metal GPU concurrency and Accelerate/AMX host ops automatically
+  with zero configuration, outperforming the retired Flash tier across every workload while
+  preserving full cascade accuracy.
 - **NVIDIA CUDA / CPU (Linux, Windows, x86_64):** Runs TorchScript automatically via
-  **PyTorch + NumPy only** (FP16 autocast on CUDA, FP32 on CPU; zero `ultralytics`, `timm`,
-  `cv2`, or `.so` files). Pass `Guard(backend="coreml" | "cuda" | "cpu")` to override auto.
+  **PyTorch + NumPy only** (FP16 autocast + CUDA Graphs on CUDA, FP32 on CPU; zero
+  `ultralytics`, `timm`, `cv2`, or `.so` files). Pass `Guard(backend="coreml" | "cuda" | "cpu")`
+  to override auto.
 
 ```python
 import numpy as np
@@ -34,8 +37,7 @@ is a pooled logit. Compare it with `result.threshold`, not a probability.
 `gate="recall"` uses the frozen 5% operating point. `gate="strict"` selects the 1% point.
 `roi=False` disables the catalog's zoom refinement and can change results. `fast=False`
 disables specialization hints. Use `Guard(model_dir=path)` to open another bundle directory
-containing `foureyes_meta.json`. Some macOS versions require CPU/GPU execution for Swin.
-The runtime tries that configuration if Core ML rejects a model with all devices enabled.
+containing `foureyes_meta.json`.
 
 For video, use one guard per stream. Calls reuse model buffers and must be serialized.
 Use `Guard(stabilize=True)` and `guard.scan(rgb, source_seq=sequence, capture_ms=timestamp)`.
@@ -52,33 +54,30 @@ The margin controls feathering. SVD can be expensive on large regions.
 ## Export and verification in a Forge checkout
 
 Conversion requires the Forge source and its training dependencies, Xcode and coremltools.
-Both models require the release checkpoint and the
-original YOLO11n checkpoint at conversion time. Always export into a new directory.
+Exporting `foureyes_v1` requires the frozen `v13_fable.pt` release checkpoint and the
+original `yolo11n.pt` checkpoint at conversion time. Always export into a new directory.
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 export PYTHONPATH=src
 weights=/tmp/foureyes_weights
 models=runs/fourspeed/foureyes_models
-for model in foureyes_v1 foureyes_flash_v1; do
-  checkpoint=v13_fable.pt
-  if [ "$model" = foureyes_flash_v1 ]; then checkpoint=v13_opus.pt; fi
-  python -m yolo_patch_forge.defense.foureyes_pkg.export "$weights/$checkpoint" \
-    "$models/$model" --model "$model" --yolo-weights "$weights/yolo11n.pt"
-  python scripts/bench_foureyes.py inputs
-  python scripts/bench_foureyes.py prepare --model "$model"
-  python scripts/bench_foureyes.py compare --model "$model"
-  python scripts/bench_foureyes.py plans --model "$model"
-  python scripts/bench_foureyes.py benchmark --model "$model"
-  bash scripts/package_foureyes.sh "$model"
-done
+python -m yolo_patch_forge.defense.foureyes_pkg.export "$weights/v13_fable.pt" \
+  "$models/foureyes_v1" --model foureyes_v1 --yolo-weights "$weights/yolo11n.pt"
+python scripts/bench_foureyes.py inputs
+python scripts/bench_foureyes.py prepare --model foureyes_v1
+python scripts/bench_foureyes.py compare --model foureyes_v1
+python scripts/bench_foureyes.py plans --model foureyes_v1
+python scripts/bench_foureyes.py benchmark --model foureyes_v1
+python -m yolo_patch_forge.defense.foureyes_pkg.export "$weights/v13_fable.pt" \
+  "$models/foureyes_v1" --model foureyes_v1 --yolo-weights "$weights/yolo11n.pt" \
+  --target torch --add-to
+bash scripts/package_foureyes.sh foureyes_v1
 ```
 
 The benchmark defaults to `/tmp/fourspeed-coco/val2017` and `/tmp/foureyes_weights`.
 Override them with `--coco` and `--weights`. Use the same images for preparation and comparison.
 Run each timing in a fresh process. Use `--precision mps` for the PyTorch baseline.
 The benchmark folds the FPN on CPU because MPS lacks float64, then runs inference on MPS.
-The packager defaults to `foureyes_v1` and writes archives under `runs/fourspeed/`.
-Only the two verified FP16 models above are packaged. The lightweight ResNet18
-`foureyes_nano_v1` is available for export. For experimental `--compress w8` runs,
-append `_w8` to the output directory name and use `--precision w8` for comparison.
+The packager writes `runs/fourspeed/foureyes_v1.zip` and `runs/fourspeed/foureyes.zip`.
+The lightweight ResNet18 `foureyes_nano_v1` remains available for export.

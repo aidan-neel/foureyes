@@ -2,6 +2,7 @@
 
 import ctypes as ffi
 import math
+import os
 import platform
 from functools import cache
 
@@ -52,18 +53,110 @@ def dimensions(array):
     return tuple(method("integerValue", Integer)(item) for item in items(array))
 
 
+def _unit_choices(compute_units, gpu):
+    if compute_units is None:
+        return (1,) if gpu else (2, 1)
+    names = {"cpu": 0, "gpu": 1, "cpu_and_gpu": 1, "all": 2, "ne": 3, "cpu_and_ne": 3}
+    if isinstance(compute_units, str):
+        compute_units = names.get(compute_units.lower())
+    if type(compute_units) is not int or compute_units not in range(4):
+        raise ValueError("Expected compute units cpu, gpu, all, ne, or an integer from 0 to 3")
+    return (compute_units,)
+
+
+@cache
+def _corevideo():
+    try:
+        lib = ffi.CDLL("/System/Library/Frameworks/CoreVideo.framework/CoreVideo")
+        key = Pointer.in_dll(lib, "kCVPixelBufferIOSurfacePropertiesKey")
+        lib.CVPixelBufferCreate.argtypes = (
+            Pointer,
+            ffi.c_size_t,
+            ffi.c_size_t,
+            ffi.c_uint32,
+            Pointer,
+            ffi.POINTER(Pointer),
+        )
+        lib.CVPixelBufferCreate.restype = ffi.c_int32
+        for func in (lib.CVPixelBufferLockBaseAddress, lib.CVPixelBufferUnlockBaseAddress):
+            func.argtypes = (Pointer, ffi.c_uint64)
+            func.restype = ffi.c_int32
+        lib.CVPixelBufferRelease.argtypes = (Pointer,)
+        lib.CVPixelBufferRelease.restype = None
+    except (OSError, AttributeError, ValueError):
+        return None
+    return lib, key
+
+
+def _pixel_array(shape, dims, buffers):
+    video = _corevideo()
+    if video is None:
+        return None
+    lib, key = video
+    dictionary = get_class(b"NSDictionary")
+    attrs = send(dictionary, "dictionaryWithObject:forKey:", send(dictionary, "dictionary"), key)
+    pb = Pointer()
+    _, channels, height, width = dims
+    # L00h stores NCHW planes stacked vertically. Core Video may align every row.
+    status = lib.CVPixelBufferCreate(
+        None, width, channels * height, 0x4C303068, attrs, ffi.byref(pb)
+    )
+    if status or not pb:
+        return None
+    locked = False
+    array = None
+    try:
+        locked = lib.CVPixelBufferLockBaseAddress(pb, 0) == 0
+        if not locked:
+            return None
+        array = send(
+            send(get_class(b"MLMultiArray"), "alloc"), "initWithPixelBuffer:shape:", pb, shape
+        )
+        if array:
+            buffers.append((lib, pb))
+        return array
+    finally:
+        if not array:
+            if locked:
+                lib.CVPixelBufferUnlockBaseAddress(pb, 0)
+            lib.CVPixelBufferRelease(pb)
+
+
+def _resolve_shared(shared, name):
+    if shared is None:
+        return None
+    if isinstance(shared, (list, tuple)):
+        for source in shared:
+            if name in source.arrays:
+                return source.arrays[name]
+        return None
+    return shared.arrays.get(name)
+
+
 class Model:
     """One function per instance. Reuse a primary's RGB and output arrays as secondary inputs."""
 
-    def __init__(self, path, function="full", fast=True, shared=None, *, gpu=False):
+    def __init__(
+        self,
+        path,
+        function="full",
+        fast=True,
+        shared=None,
+        *,
+        gpu=False,
+        compute_units=None,
+        iosurface=False,
+    ):
         if int(platform.mac_ver()[0].split(".")[0]) < 15:
             raise OSError("Foureyes requires macOS 15 or newer")
         self.owned = []
+        self.pixel_buffers = []
+        self.iosurface = iosurface or os.environ.get("FOUREYES_IOSURFACE") == "1"
         self.arrays = {}
         self.verify = True
         pool = push_pool()
         try:
-            self._load(path.resolve(), function, fast, shared, gpu)
+            self._load(path.resolve(), function, fast, shared, _unit_choices(compute_units, gpu))
         except BaseException:
             self.close()
             raise
@@ -76,9 +169,10 @@ class Model:
         self.owned.append(value)
         return value
 
-    def _load(self, path, function, fast, shared, gpu):
+    def _load(self, path, function, fast, shared, units):
         config = self._own(send(get_class(b"MLModelConfiguration"), "new"))
-        method("setFunctionName:", None, Pointer)(config, string(function))
+        if function is not None:
+            method("setFunctionName:", None, Pointer)(config, string(function))
         if fast:
             hints = self._own(send(get_class(b"MLOptimizationHints"), "new"))
             method("setSpecializationStrategy:", None, Integer)(hints, 1)
@@ -86,7 +180,7 @@ class Model:
             method("setOptimizationHints:", None, Pointer)(config, hints)
         url = send(get_class(b"NSURL"), "fileURLWithPath:", string(str(path)))
         # macOS 15.0 can reject Swin multi-function programs with ANE enabled.
-        for self.units in (1,) if gpu else (2, 1):
+        for self.units in units:
             method("setComputeUnits:", None, Integer)(config, self.units)
             error = Pointer()
             loaded = send(
@@ -109,6 +203,16 @@ class Model:
         self.options = self._own(send(get_class(b"MLPredictionOptions"), "new"))
         method("setOutputBackings:", None, Pointer)(self.options, outputs)
 
+    def _allocate(self, shape, dims, kind):
+        if self.iosurface and kind == 65552 and len(dims) == 4 and dims[0] == 1:
+            array = _pixel_array(shape, dims, self.pixel_buffers)
+            if array:
+                return self._own(array)
+        error = Pointer()
+        allocate = method("initWithShape:dataType:error:", Pointer, Pointer, Integer, Pointer)
+        array = allocate(send(get_class(b"MLMultiArray"), "alloc"), shape, kind, ffi.byref(error))
+        return self._own(checked(array, error))
+
     def _buffers(self, descriptions, inputs, shared):
         buffers = send(get_class(b"NSMutableDictionary"), "dictionary")
         views = {}
@@ -121,22 +225,15 @@ class Model:
             if not dims or min(dims) < 1 or kind not in (65552, 65568):
                 raise ValueError(f"Expected static float16/32 array for {name}")
             dtype = np.dtype(np.float16 if kind == 65552 else np.float32)
-            if shared is not None:
-                array = shared.arrays[name]
+            if (shared_arr := _resolve_shared(shared, name)) is not None:
+                array = shared_arr
                 if (
                     dimensions(send(array, "shape")) != dims
                     or method("dataType", Integer)(array) != kind
                 ):
                     raise ValueError(f"Incompatible shared input {name}")
             else:
-                error = Pointer()
-                allocate = method(
-                    "initWithShape:dataType:error:", Pointer, Pointer, Integer, Pointer
-                )
-                array = allocate(
-                    send(get_class(b"MLMultiArray"), "alloc"), shape, kind, ffi.byref(error)
-                )
-                self._own(checked(array, error))
+                array = self._allocate(shape, dims, kind)
             strides = dimensions(send(array, "strides"))
             length = 1 + sum((dim - 1) * step for dim, step in zip(dims, strides, strict=True))
             address = send(array, "dataPointer")
@@ -182,3 +279,7 @@ class Model:
     def close(self):
         while self.owned:
             method("release", None)(self.owned.pop())
+        while self.pixel_buffers:
+            lib, pb = self.pixel_buffers.pop()
+            lib.CVPixelBufferUnlockBaseAddress(pb, 0)
+            lib.CVPixelBufferRelease(pb)

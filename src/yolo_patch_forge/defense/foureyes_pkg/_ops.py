@@ -5,6 +5,9 @@ from math import sqrt
 
 import numpy as np
 
+from . import _accelerate as accel
+from ._accelerate import LEVEL, buffer
+
 
 @lru_cache(64)
 def _axis(source, target):
@@ -33,15 +36,108 @@ def resize_bilinear(arr, out_h, out_w):
     return result
 
 
+def prepare_feed(canvas, target_size, dst_chw, active_rect=None, scratch=None):
+    """Interpolate each channel in float32, casting only the normalized result."""
+    scale = np.float32(1 / 255)
+    if LEVEL < 2:
+        dst_chw[:] = (resize_bilinear(canvas, target_size, target_size) * scale).transpose(2, 0, 1)
+        return
+    if LEVEL >= 5 and accel.feed_amx(canvas, target_size, dst_chw, active_rect, scratch):
+        return
+    h, w = canvas.shape[:2]
+    y0, y1, fy = _axis(h, target_size)
+    if (h, w, target_size) == (640, 640, 576) and active_rect == (0, 140, 640, 360):
+        dst_chw[:, :126] = dst_chw[:, 450:] = np.float32(114) * scale
+        dst_chw = dst_chw[:, 126:450]
+        canvas = canvas[140:500]
+        y0, y1, fy = y0[126:450] - 140, y1[126:450] - 140, fy[126:450]
+    x0, x1, fx = _axis(w, target_size)
+    shape = len(canvas), target_size
+    row = buffer(scratch, "row", shape)
+    delta = buffer(scratch, "delta", (max(len(canvas), len(fy)), target_size))
+    for plane, dst in zip(accel.planes(canvas, scratch), dst_chw, strict=True):
+        if h == w == target_size:
+            np.multiply(plane, scale, out=dst, dtype=np.float32)
+            continue
+        src = buffer(scratch, "channel", plane.shape)
+        src[:] = plane
+        _lerp(src, x0, x1, fx, 1, row, delta[: len(canvas)])
+        result = dst if dst.dtype == np.float32 else buffer(scratch, "result", dst.shape)
+        _lerp(row, y0, y1, fy[:, None], 0, result, delta[: len(fy)])
+        np.multiply(result, scale, out=dst)
+
+
+def _lerp(src, lower, upper, frac, axis, out, tmp):
+    np.take(src, lower, axis, out=out, mode="clip")
+    np.take(src, upper, axis, out=tmp, mode="clip")
+    tmp -= out
+    tmp *= frac
+    out += tmp
+
+
+@lru_cache(64)
+def _composed_axis(src, mid, dst):
+    """Combine duplicate taps of B @ A, retaining the original half-pixel coordinates."""
+    a0, a1, fa = _axis(src, mid)
+    b0, b1, fb = _axis(mid, dst)
+    taps = []
+    for b, wb in ((b0, 1 - fb), (b1, fb)):
+        for a, wa in ((a0, 1 - fa), (a1, fa)):
+            idx, weight = a[b], wa[b].astype(np.float64) * wb
+            for prev, total in taps:
+                same = prev == idx
+                total[same] += weight[same]
+                weight[same] = 0
+            taps.append((idx, weight))
+    # Compact each column independently. Upsampling A needs at most three lanes.
+    indices, weights = map(np.stack, zip(*taps, strict=True))
+    order = np.argsort(weights, axis=0)[::-1]
+    return tuple(
+        (indices[i, np.arange(dst)], w.astype(np.float32))
+        for i, w in zip(order, np.take_along_axis(weights, order, axis=0), strict=True)
+        if w.any()
+    )
+
+
+def resize_composed(grid, mid, dst, scratch, key):
+    if LEVEL < 3 or grid.shape[0] != grid.shape[1]:
+        return resize_bilinear(resize_bilinear(grid, mid, mid), dst, dst)
+    n = len(grid)
+    out = buffer(scratch, key, (dst, dst))
+    if n == mid or mid == dst:
+        out[:] = resize_bilinear(grid, dst, dst)
+        return out
+    taps = _composed_axis(n, mid, dst)
+    if LEVEL >= 5 and (fast := accel.upsample_amx(grid, mid, dst, taps, scratch, key)) is not None:
+        return fast
+    horizontal = buffer(scratch, "horizontal", (n, dst))
+    tmp = buffer(scratch, "delta", (max(n, dst), dst))
+    for src, axis, result in (
+        (grid.astype(np.float32, copy=False), 1, horizontal),
+        (horizontal, 0, out),
+    ):
+        part = tmp[: len(result)]
+        for index, (indices, weight) in enumerate(taps):
+            target = part if index else result
+            np.take(src, indices, axis, out=target, mode="clip")
+            target *= weight if axis else weight[:, None]
+            if index:
+                result += target
+    return out
+
+
 def _area(arr, height, width):
     """Sum exact pixel overlaps, including fractional end pixels."""
-    if arr.dtype == np.uint8 and arr.shape[:2] == (2 * height, 2 * width):
-        rows = np.add(arr[::2], arr[1::2], dtype=np.uint16)
-        return ((rows[:, ::2] + rows[:, 1::2] + 2) // 4).astype(np.uint8)
-    if arr.dtype == np.uint8 and arr.shape[:2] == (3 * height, 3 * width):
-        rows = np.add(arr[::3], arr[1::3], dtype=np.uint16)
-        rows += arr[2::3]
-        return ((rows[:, ::3] + rows[:, 1::3] + rows[:, 2::3] + 4) // 9).astype(np.uint8)
+    if arr.dtype == np.uint8 and arr.shape[2:] == (3,):
+        for k in (2, 3):
+            if arr.shape[:2] == (k * height, k * width):
+                if LEVEL >= 1:
+                    return accel.reduce_rgb(arr, height, width, k)
+                rows = np.add(arr[::k], arr[1::k], dtype=np.uint16)
+                if k == 3:
+                    rows += arr[2::3]
+                cols = rows[:, ::k] + rows[:, 1::k] + (rows[:, 2::3] if k == 3 else 0)
+                return ((cols + k * k // 2) // (k * k)).astype(np.uint8)
     if arr.dtype == np.uint8 and arr.shape[:2] == (640, 640) and (height, width) == (512, 512):
         # Each group of five source pixels contributes four area-weighted samples.
         data = arr.astype(np.uint16)
@@ -108,7 +204,8 @@ def _linear_u8(image, height, width):
 def letterbox_rgb(image, size=640, bgr=False):
     if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
         raise ValueError("Expected a nonempty H×W×3 uint8 image")
-    rgb = image[:, :, ::-1] if bgr else image
+    delayed = LEVEL >= 1 and bgr and max(image.shape[:2]) > size
+    rgb = image[:, :, ::-1] if bgr and not delayed else image
     height, width = rgb.shape[:2]
     if height == width == size:
         return rgb, (0, 0, size, size)
@@ -118,13 +215,26 @@ def letterbox_rgb(image, size=640, bgr=False):
     if scale > 1:
         rgb = _linear_u8(rgb, new_h, new_w)
     elif scale < 1:
-        rgb = np.rint(_area(rgb, new_h, new_w))
+        rgb = _area(rgb, new_h, new_w)
+        if LEVEL == 0 or rgb.dtype != np.uint8:
+            rgb = np.rint(rgb)
     canvas = np.full((size, size, 3), 114, np.uint8)
-    canvas[top : top + new_h, left : left + new_w] = rgb
+    active = canvas[top : top + new_h, left : left + new_w]
+    if delayed:
+        for c in range(3):
+            active[:, :, c] = rgb[:, :, 2 - c]
+    else:
+        active[:] = rgb
     return canvas, (left, top, new_w, new_h)
 
 
 def pool12_score(logits):
+    return _pool12_score(logits, None)
+
+
+def _pool12_score(logits, scratch):
+    if LEVEL >= 3 and min(logits.shape) >= 12:
+        return accel.pool12(logits, scratch)
     width = min(12, *logits.shape)
     integral = np.pad(logits.astype(np.float64), ((1, 0), (1, 0)))
     integral.cumsum(1, out=integral)
@@ -134,6 +244,16 @@ def pool12_score(logits):
 
 
 def sigmoid(logits):
+    return _sigmoid(logits, None)
+
+
+def _sigmoid(logits, out):
+    if LEVEL >= 4 and isinstance(logits, np.ndarray) and logits.dtype == np.float32:
+        return accel.sigmoid(logits, np.empty_like(logits) if out is None else out)
+    return _sigmoid_numpy(logits)
+
+
+def _sigmoid_numpy(logits):
     return 1 / (1 + np.exp(-np.clip(logits, -80, 80)))
 
 
@@ -143,10 +263,16 @@ def logit(prob):
 
 
 def fuse_logits(logits0, logits1, weights, mode):
+    return _fuse_logits(logits0, logits1, weights, mode, None)
+
+
+def _fuse_logits(logits0, logits1, weights, mode, scratch):
+    if LEVEL >= 4 and mode in ("prob", "logit") and logits0.dtype == logits1.dtype == np.float32:
+        return accel.fuse(logits0, logits1, weights, mode, scratch)
     primary, secondary = weights
     if mode == "logit":
         return primary * logits0 + secondary * logits1
-    first, second = sigmoid(logits0), sigmoid(logits1)
+    first, second = (_sigmoid_numpy(x) for x in (logits0, logits1))
     if mode == "prob":
         return logit(primary * first + secondary * second)
     if mode != "soft_or":
@@ -164,7 +290,15 @@ def apply_cascade_fade(logits0, fused, score0, hi, fade_width):
 
 def extract_boxes(mask, prob_map):
     """Union touching horizontal runs on adjacent rows (8-connectivity)."""
+    if LEVEL >= 4:
+        region = _bounds(mask, 0)
+        mask = mask[region]
+        if not mask.size:
+            return np.empty((0, 7), np.float32)
     rows, edges = np.nonzero(np.diff(mask, axis=1, prepend=False, append=False))
+    if LEVEL >= 4:
+        rows += region[0].start
+        edges += region[1].start
     runs = list(zip(rows[::2].tolist(), edges[::2].tolist(), edges[1::2].tolist(), strict=True))
     parents = list(range(len(runs)))
 
@@ -198,8 +332,13 @@ def extract_boxes(mask, prob_map):
 
 
 def roi_proposals(logits_640, trigger_prob=0.06, max_rois=2, crop_size=160):
+    return _roi_proposals(logits_640, trigger_prob, max_rois, crop_size, None)
+
+
+def _roi_proposals(logits_640, trigger_prob, max_rois, crop_size, scratch):
     height, width = logits_640.shape
-    pooled = sigmoid(logits_640).reshape(height // 4, 4, width // 4, 4).mean((1, 3))
+    out = buffer(scratch, "prob", logits_640.shape) if LEVEL >= 4 else None
+    pooled = _sigmoid(logits_640, out).reshape(height // 4, 4, width // 4, 4).mean((1, 3))
     boxes = extract_boxes(pooled > trigger_prob, pooled)
     windows = []
     for box in boxes[np.argsort(-boxes[:, 4])]:
@@ -227,26 +366,41 @@ def flat_top_window(size):
     return np.outer(axis, axis)
 
 
+@lru_cache(16)
+def _scaled_window(size, alpha):
+    return flat_top_window(size) * alpha
+
+
 def blend_roi(logits, refined, window, blend_alpha):
     top, left, size = window
     region = logits[top : top + size, left : left + size]
-    region += (resize_bilinear(refined, size, size) - region) * (
-        flat_top_window(size) * blend_alpha
+    weight = (
+        _scaled_window(size, blend_alpha) if LEVEL >= 4 else flat_top_window(size) * blend_alpha
     )
+    region += (resize_bilinear(refined, size, size) - region) * weight
+
+
+@lru_cache(32)
+def _reaches(radius):
+    return tuple(round(sqrt(radius**2 - i**2)) for i in range(-radius, radius + 1))
 
 
 def dilate_ellipse(mask, radius):
-    if radius <= 0 or not mask.any():
+    if radius <= 0 or (LEVEL < 4 and not mask.any()):
         return mask.copy()
+    output = np.zeros_like(mask)
+    region = _bounds(mask, radius) if LEVEL >= 4 else np.s_[:, :]
+    mask, result = mask[region], output[region]
+    if not mask.size:
+        return output
     padded = np.pad(mask, radius)
     prefix = np.pad(padded, ((0, 0), (1, 0))).cumsum(1, dtype=np.int32)
-    result = np.zeros_like(mask)
-    for offset in range(-radius, radius + 1):
-        reach = round(sqrt(radius**2 - offset**2))
-        rows = prefix[radius + offset : radius + offset + len(mask)]
+    reaches = _reaches(radius) if LEVEL >= 4 else _reaches.__wrapped__(radius)
+    for index, reach in enumerate(reaches):
+        rows = prefix[index : index + len(mask)]
         start, end = radius - reach, radius + reach + 1
         result |= rows[:, end : end + mask.shape[1]] != rows[:, start : start + mask.shape[1]]
-    return result
+    return output
 
 
 def _pull_push(color, weight):

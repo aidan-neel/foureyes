@@ -123,7 +123,7 @@ def prepare(tier, weights, coco):
 def fingerprints(root):
     result = {}
     for path in sorted(root.rglob("*")):
-        if path.is_file():
+        if path.is_file() and path.suffix != ".ts":
             with path.open("rb") as stream:
                 result[str(path.relative_to(root))] = hashlib.file_digest(
                     stream, "sha256"
@@ -345,13 +345,29 @@ def plans(tier, precision):
 
     folder = CACHE / MODEL_NAMES[tier]
     units = json.loads((folder / f"{precision}.json").read_text())["units"]
+    root = bundle_path(tier, precision)
+    meta = json.loads((root / "foureyes_meta.json").read_text())
+    cu_names = {0: "CPU_ONLY", 1: "CPU_AND_GPU", 2: "ALL", 3: "CPU_AND_NE"}
     program = {}
-    for index, name in enumerate(("primary", "secondary")):
-        path = bundle_path(tier, precision) / f"{name}.mlmodelc"
-        if not path.exists():
-            continue
-        config = "ALL" if units[f"{index}_full"] == 2 else "CPU_AND_GPU"
-        program[name] = dict(config=config, preferred=placement(path, config))
+    for index, stage in enumerate(meta["stages"]):
+        name = stage["name"]
+        if stage.get("layout") == "standalone":
+            entries = [
+                *((fn, file) for fn, file in stage.get("split_files", {}).items()),
+                *((fn, file) for fn, file in stage.get("files", {}).items()),
+            ]
+            for fn, file in entries:
+                path = root / file
+                if not path.exists():
+                    continue
+                config = cu_names[units[f"{index}_{fn}"]]
+                program[path.stem] = dict(config=config, preferred=placement(path, config))
+        else:
+            path = root / f"{name}.mlmodelc"
+            if not path.exists():
+                continue
+            config = cu_names[units[f"{index}_full"]]
+            program[name] = dict(config=config, preferred=placement(path, config))
     (folder / f"plan_{precision}.json").write_text(json.dumps(program, indent=2))
     print(MODEL_NAMES[tier], precision, program, flush=True)
 
