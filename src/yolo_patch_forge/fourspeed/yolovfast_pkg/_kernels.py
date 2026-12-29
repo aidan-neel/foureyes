@@ -100,7 +100,7 @@ extern "C" __global__ void bias_leaky(uint2 *src, const unsigned *bias, uint2 *o
     v.x = add_bias(v.x, bias[ch]);
     v.y = add_bias(v.y, bias[ch+1]);
     // Out-of-place LeakyReLU can leave the preactivation visible to a skip connection.
-    src[i] = v;
+    if (src != out) src[i] = v;
     out[i] = make_uint2(leaky(v.x) | (leaky(v.x >> 16) << 16),
                         leaky(v.y) | (leaky(v.y >> 16) << 16));
 }
@@ -116,7 +116,7 @@ extern "C" __global__ void bias_leaky8(uint4 *src, const uint4 *bias, uint4 *out
         ((unsigned*)&a)[j] = v;
         ((unsigned*)&result)[j] = leaky(v) | (leaky(v >> 16) << 16);
     }
-    src[i] = a;
+    if (src != out) src[i] = a;
     out[i] = result;
 }
 

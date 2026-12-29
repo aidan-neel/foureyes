@@ -367,3 +367,32 @@ def test_norm_to_packed_conv_preserves_live_input(device, skip, first):
         for observed, ref in zip(cap(frame), model(frame), strict=True):
             assert ref.stride() == observed.stride()
             assert torch.equal(_bits(ref), _bits(observed))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("side", [20, 64])
+@pytest.mark.parametrize("skip", [False, True])
+def test_leaky_only_reuses_dead_input(device, side, skip):
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(8, 32, 1)
+            self.act = nn.LeakyReLU(0.1)
+
+        def forward(self, x):
+            if skip:
+                before = self.conv(x)
+                return self.act(before) + 1, before
+            return (self.act(self.conv(x)) + 1,)
+
+    model = Block().eval().to(device=device, dtype=torch.half, memory_format=torch.channels_last)
+    x = torch.randn(1, side, side, 8, device=device, dtype=torch.half).permute(0, 3, 1, 2)
+    mode = _raw.RawMode(model, x)
+    assert len(mode.leaky) == 1
+    assert len(mode.disposable) == int(not skip)
+    cap = capture_cuda(model, x)
+    for _ in range(4):
+        x.normal_()
+        for observed, ref in zip(cap(x), model(x), strict=True):
+            assert ref.stride() == observed.stride()
+            assert torch.equal(_bits(ref), _bits(observed))
