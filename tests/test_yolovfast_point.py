@@ -377,3 +377,40 @@ def test_resize_join_projection(device, side, channels, out, reuse):
         for actual, ref in zip(cap(x), model(x), strict=True):
             assert actual.stride() == ref.stride()
             assert torch.equal(actual.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("sizes,out", [((8, 56), 32), ((32, 16, 48), 64), ((8, 16, 32, 40), 128)])
+@pytest.mark.parametrize("split", [True, False])
+def test_join_pixels_with_independent_strides(device, sizes, out, split):
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layer = point_layer(sum(sizes), out, device, nn.SiLU(inplace=True))
+            self.layer[0].weight.zero_()
+            for i in range(out):
+                self.layer[0].weight[i, (29 * i + 3) % sum(sizes)] = 1
+
+        def forward(self, x):
+            parts = list(x.split(sizes, 1))
+            for i in range(len(parts)):
+                if not split or i % 2:
+                    parts[i] = parts[i].contiguous(memory_format=torch.channels_last)
+            return self.layer(torch.cat(parts, 1)).clone()
+
+    model = Block().eval()
+    x = torch.randn(1, 40, 40, sum(sizes), device=device, dtype=torch.half).permute(0, 3, 1, 2)
+    mode = _raw.RawMode(model, x)
+    with mode:
+        model(x)
+    op = mode.points[model.layer[0].weight]
+    assert op.sizes == sizes
+    assert op.strides == tuple(
+        (sum(sizes) if split and i % 2 == 0 else s) // 8 for i, s in enumerate(sizes)
+    )
+    cap = capture_cuda(model, x)
+    for _ in range(4):
+        x.normal_()
+        actual, ref = cap(x), model(x)
+        assert actual.stride() == ref.stride()
+        assert torch.equal(actual.view(torch.short), ref.view(torch.short))
