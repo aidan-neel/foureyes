@@ -55,8 +55,12 @@ PyTorch builds can use dynamic filtering, and `fast=False` disables graph captur
 On CUDA, the runtime checks convolution weight layouts during warmup. If the
 environment already provides NVIDIA's `cuda.bindings` and NVRTC, it also
 compiles kernels in memory for resizing, fused bias plus SiLU, nearest-neighbor
-upsampling, pooling and channel concatenation. The spatial kernels require
-aligned FP16 channels. The pooling kernel requires compute capability 8.0 or later.
+upsampling, pooling, channel copies and class-score reduction. It checks all
+65,536 FP16 input patterns at each SiLU vector width before selecting direct
+evaluation. A mismatch keeps the lookup table. The spatial kernels require
+aligned FP16 channels. Packed max pooling and class maxima require compute
+capability 8.0 or later. Compatible feature-map sums run in storage order
+and restore the expected layout before the next convolution.
 The graph optimizations compare every raw output against the original warmup
 pass before capture. A mismatch disables the corresponding optimization.
 Missing compiler support leaves the standard PyTorch operations available.
