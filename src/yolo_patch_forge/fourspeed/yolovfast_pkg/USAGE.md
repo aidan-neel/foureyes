@@ -83,6 +83,34 @@ with speedup("custom.pt", imgsz=416, conf=0.25, iou=0.45) as det:
     det.benchmark()
 ```
 
+## Sequences of images
+
+Use `detect_many` for throughput when several frames are available together.
+Pass a finite iterable of RGB arrays, or set `bgr=True` for OpenCV. The list
+contains one independent detection array per image, in input order. Shapes
+can change between frames. For a live feed, pass short chunks or keep using
+`detect_rgb` and `detect_bgr` for the lowest time to the first result.
+
+```python
+with speedup("yolo26s.pt") as det:
+    detections = det.detect_many(frames, bgr=True)
+```
+
+The inference batch size stays at one. All paths preserve the single-frame
+thresholds, suppression and original image coordinates.
+
+- CUDA overlaps frame transfers and decoding with graph replay. Without
+  static candidate buffers it runs the single-frame path in order.
+- Core ML prepares a second input surface while the model processes the
+  first. Its extra surface and upload buffer live until the detector closes.
+- CPU can run two frames concurrently with shared weights and separate
+  inputs. This requires at least four available logical CPUs per configured
+  PyTorch intra-op thread. The runtime leaves thread settings unchanged.
+
+Use the detector from one caller at a time. Keep the model and its settings
+fixed until the call finishes. A frame iterator may reuse a camera buffer
+when advancing to the next frame.
+
 ## Raw PyTorch detectors on CUDA
 
 Use `capture_cuda` when a model has its own head or decoder, including older
