@@ -3,7 +3,7 @@
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from ._cuda import _Fuse, _kernel, _launcher
+from ._cuda import _POOL, _Fuse, _kernel, _launcher
 
 _BN = torch.ops.aten.batch_norm.default
 _CONV = torch.ops.aten.conv2d.default
@@ -51,6 +51,30 @@ def _normalize(x, stats, activation=0):
         (x, stats, result), x.numel() // k, width, (2**31 - 1) // width, activation
     )
     return result
+
+
+def _plane(x):
+    return (
+        x.ndim == 4
+        and x.size(0) == 1
+        and x.is_cuda
+        and x.dtype == torch.half
+        and x.is_contiguous()
+        and x.stride(3) == 1
+        and x.size(3) % 2 == 0
+        and 0 < x.numel() < 2**31
+        and x.data_ptr() % 4 == 0
+    )
+
+
+def _pool5(x):
+    h, w = x.shape[2:]
+    tmp = torch.empty_like(x)
+    out = torch.empty_like(x)
+    # Adjacent values share the vertical window, but not the horizontal one.
+    _launcher(x.get_device(), b"horizontal5")((x, tmp), x.numel(), w, (2**31 - 1) // w)
+    _launcher(x.get_device(), b"pool5")((tmp, out), x.numel() // 2, h, w // 2)
+    return out
 
 
 def _transpose(x, to_pixels):
@@ -299,6 +323,15 @@ class RawMode(_Fuse):
             ):
                 raise RuntimeError("Unexpected operation after a fused layer")
             return out
+        if (
+            func is _POOL
+            and not kwargs
+            and args[1:] == ([5, 5], [1, 1], [2, 2])
+            and _plane(args[0])
+            and torch.cuda.get_device_capability(args[0].device)[0] >= 8
+        ):
+            self.used = True
+            return _pool5(args[0])
         if func is _CONV and not kwargs and args[1] in self.packed:
             self.used = True
             return _convolve(args, self.packed[args[1]])
