@@ -7,6 +7,34 @@ from ._cuda import _launcher
 _CONV = torch.ops.aten.conv2d.default
 
 
+def small_tile(c, k, joined):
+    # Many layers run on distinct data. Cache-hot timings overstate the
+    # gains from narrow output tiles on long reductions.
+    if (k <= 192 and c < 256) or (joined and k == 256 and c == 128):
+        return 32, 64, 256
+    if c % 64:
+        return None
+    if (c >= 640 and k >= 1152) or (c == 512 and k >= 768 and not joined):
+        return 64, 64, 128
+    if c == 256 and k <= (512 if joined else 256):
+        return 64, 32, 256
+    if (320 <= c <= 512 and k <= 2 * c) or (joined and c == 512):
+        return 64, 32, 256
+    return None
+
+
+def wide_tile(c, k, joined):
+    if k <= 384 or c % 64:
+        return False
+    return (
+        joined
+        or (c >= 512 and k < 2 * c)
+        or (c >= 640 and k >= 1600)
+        or (c == 320 and k == 640)
+        or (c == 128 and k >= 512)
+    )
+
+
 class Projection:
     def __init__(self, x, w, params, kernel, tile, span, threads=256):
         c, k = w.shape[:2]
