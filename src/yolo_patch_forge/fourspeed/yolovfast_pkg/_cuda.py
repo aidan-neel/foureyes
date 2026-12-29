@@ -12,6 +12,7 @@ _SILU = torch.ops.aten.silu_.default
 _UPSAMPLE = torch.ops.aten.upsample_nearest2d.vec
 _POOL = torch.ops.aten.max_pool2d.default
 _CAT = torch.ops.aten.cat.default
+_MAX = torch.ops.aten.amax.default
 
 _SOURCE = b"""
 __device__ unsigned silu(unsigned short bits) {
@@ -67,6 +68,26 @@ extern "C" __global__ void expand2(const uint4 *src, uint4 *dst, int n, int row,
 }
 
 #if __CUDA_ARCH__ >= 800
+__device__ unsigned greater(unsigned a, unsigned b) {
+    unsigned v;
+    asm("max.NaN.f16x2 %0,%1,%2;" : "=r"(v) : "r"(a), "r"(b));
+    return v;
+}
+
+extern "C" __global__ void maximum(const uint4 *x, unsigned short *out, int n, int c) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int row = i / 8, lane = i % 8;
+    unsigned v = 0xfc00fc00;  // Two negative infinities.
+    for (int ch = lane; ch < c; ch += 8) {
+        uint4 a = x[row*c + ch];
+        v = greater(v, greater(greater(a.x, a.y), greater(a.z, a.w)));
+    }
+    #pragma unroll
+    for (int k = 4; k > 0; k >>= 1) v = greater(v, __shfl_xor_sync(0xffffffff, v, k));
+    if (!lane) out[row] = greater(v, v >> 16);
+}
+
 extern "C" __global__ void pool5(const unsigned *src, unsigned *dst, int n, int size, int step) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -76,8 +97,7 @@ extern "C" __global__ void pool5(const unsigned *src, unsigned *dst, int n, int 
     for (int d = 1; d <= 2; ++d) {
         unsigned a = src[pos >= d ? i - d*step : i];
         unsigned b = src[pos + d < size ? i + d*step : i];
-        asm("max.NaN.f16x2 %0,%1,%2;" : "=r"(value) : "r"(value), "r"(a));
-        asm("max.NaN.f16x2 %0,%1,%2;" : "=r"(value) : "r"(value), "r"(b));
+        value = greater(greater(value, a), b);
     }
     dst[i] = value;
 }
@@ -291,6 +311,16 @@ def _pool(x, kernel, stride, padding):
 
 
 def _spatial(func, args):
+    if func is _MAX and args[1:] == ([1], True):
+        x = args[0]
+        if (
+            _packed(x)
+            and x.stride(3) == x.size(1)
+            and torch.cuda.get_device_capability(x.device)[0] >= 8
+        ):
+            out = x.new_empty((1, 1, *x.shape[2:]))
+            _launcher(x.get_device(), b"maximum")((x, out), out.numel() * 8, x.size(1) // 8)
+            return out
     if func is _CAT and args[1:] == (1,):
         return _join(args[0])
     if func is _UPSAMPLE and args[1:] == (None, [2.0, 2.0]):
