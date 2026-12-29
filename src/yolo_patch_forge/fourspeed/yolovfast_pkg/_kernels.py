@@ -83,27 +83,32 @@ __device__ int quotient(unsigned i, int width, int inv) {
     return q + (i - q*width >= width);
 }
 
-__device__ unsigned normalize(unsigned short bits, float4 p) {
+__device__ unsigned normalize(unsigned short bits, float4 p, int activation) {
     float value = __fmul_rn(__fsub_rn(as_float(bits), p.x), p.y);
-    return as_half(__fmaf_rn(value, p.z, p.w));
+    // PyTorch materializes the normalized half before the activation.
+    unsigned h = as_half(__fmaf_rn(value, p.z, p.w));
+    if (activation == 1) return silu(h);
+    if (activation == 2 && (h & 32768) && (h & 32767) <= 31744) return 0;
+    return h;
 }
 
 extern "C" __global__ void norm_plane(const unsigned *src, const float4 *stats,
-        unsigned *dst, int n, int width, int inv) {
+        unsigned *dst, int n, int width, int inv, int activation) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     float4 p = stats[quotient(i, width, inv)];
     unsigned v = src[i];
-    dst[i] = normalize(v, p) | (normalize(v >> 16, p) << 16);
+    dst[i] = normalize(v, p, activation) | (normalize(v >> 16, p, activation) << 16);
 }
 
 extern "C" __global__ void norm_pixel(const unsigned *src, const float4 *stats,
-        unsigned *dst, int n, int width, int inv) {
+        unsigned *dst, int n, int width, int inv, int activation) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     int ch = (i - quotient(i, width, inv)*width)*2;
     unsigned v = src[i];
-    dst[i] = normalize(v, stats[ch]) | (normalize(v >> 16, stats[ch+1]) << 16);
+    dst[i] = normalize(v, stats[ch], activation)
+           | (normalize(v >> 16, stats[ch+1], activation) << 16);
 }
 
 extern "C" __global__ void direct(unsigned *x, const unsigned *bias, int n, int c, int inv) {
