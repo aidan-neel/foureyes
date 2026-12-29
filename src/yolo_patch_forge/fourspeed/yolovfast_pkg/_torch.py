@@ -202,7 +202,9 @@ class Model:
             return ids.cpu().numpy(), rows.float().cpu().numpy()
 
     def extract_sparse(self):
-        outputs = self.forward_tensors()
+        return self._read_sparse(self.forward_tensors())
+
+    def _read_sparse(self, outputs):
         if self._ids is not None:
             torch.cuda.current_stream(self.device).synchronize()
             ids = self._ids.numpy()
@@ -210,6 +212,33 @@ class Model:
                 count = np.count_nonzero(ids >= 0)
                 return ids[:count], self._rows.numpy()[:count].astype(np.float32)
         return self._pack(outputs, capture=False)
+
+    def pipeline(self, frames, letterbox, swap, decode):
+        main = torch.cuda.current_stream(self.device)
+        transfer = torch.cuda.Stream(device=self.device)
+        previous = None
+        results = []
+        try:
+            for frame in frames:
+                # Upload during the preceding graph. The resize stays on the
+                # graph stream, so it cannot overwrite a live model input.
+                letterbox(self, frame, swap, transfer if previous else None)
+                if previous:
+                    ids, rows = self._read_sparse(self._static_out)
+                    ids = ids.copy()  # The next replay overwrites pinned indices.
+                else:
+                    # Like _read_sparse, finish using both upload buffers before reuse.
+                    main.synchronize()
+                self._graph.replay()
+                if previous:
+                    results.append(decode(ids, rows, *previous).copy())
+                previous = frame.shape[1], frame.shape[0]
+            if previous:
+                results.append(decode(*self._read_sparse(self._static_out), *previous).copy())
+        finally:
+            # An invalid frame or interrupted iterator can leave a graph in flight.
+            main.synchronize()
+        return results
 
 
 class Letterbox:
@@ -260,7 +289,7 @@ class Letterbox:
         x = mix(source.flatten(1), 1, a, b, frac)
         return mix(x, 0, y, z, t).view(nh, nw, 3)
 
-    def __call__(self, m, arr, swap):
+    def __call__(self, m, arr, swap, transfer=None):
         size, h, w = self.size, *arr.shape[:2]
         ratio = size / max(w, h)
         nw, nh = round(w * ratio), round(h * ratio)
@@ -293,6 +322,7 @@ class Letterbox:
             if self._pinned is None or self._pinned.shape != (h, w, 3):
                 self._pinned = torch.empty((h, w, 3), dtype=torch.uint8, pin_memory=True)
                 self._gpu_u8 = torch.empty((h, w, 3), dtype=torch.uint8, device=self.device)
+                transfer = None  # The allocator can reuse storage from the current stream.
             upload = self._pinned.numpy()
             if centers:
                 _sample_centers(arr, upload, factor)
@@ -300,7 +330,12 @@ class Letterbox:
                 np.take(arr, pairs[0], axis=0, out=upload, mode="clip")
             else:
                 upload[:] = arr
-            self._gpu_u8.copy_(self._pinned, non_blocking=True)
+            if transfer is None:
+                self._gpu_u8.copy_(self._pinned, non_blocking=True)
+            else:
+                with torch.cuda.stream(transfer):
+                    self._gpu_u8.copy_(self._pinned, non_blocking=True)
+                torch.cuda.current_stream(self.device).wait_stream(transfer)
             pixels = self._gpu_u8
             if self.exact and (nw, nh) != (w, h):
                 pixels = self._resize_exact(dest, swap, arr.shape[0], pairs)

@@ -309,9 +309,8 @@ class Detector(AbstractContextManager):
     def detect_rgb(self, rgb_u8, *, copy=True):
         return self._detect(rgb_u8, False, copy)
 
-    def _detect(self, arr, bgr, copy):
-        if not self._ctx:
-            raise RuntimeError("detector is closed")
+    @staticmethod
+    def _frame(arr):
         if not isinstance(arr, np.ndarray) or arr.dtype != np.uint8:
             raise TypeError("expected a uint8 NumPy array")
         if arr.ndim != 3 or arr.shape[2] != 3:
@@ -319,39 +318,56 @@ class Detector(AbstractContextManager):
         h, w, _ = arr.shape
         if not (0 < h <= 16384 and 0 < w <= 16384):
             raise ValueError("expected dimensions in [1, 16384]")
+        return np.ascontiguousarray(arr)
+
+    def _decode_cuda(self, ids, rows, w, h):
+        if not len(ids):
+            return self._out[:0]
+        split = 4 * self.meta["reg_max"]
+        if self.end2end:
+            scores = _sigmoid(rows[:, split:].max(axis=1))
+            order = np.argsort(-scores, kind="stable")[: len(self._out)]
+            ids, rows = ids[order], rows[order]
+        return _decode_sparse(
+            ids,
+            rows[:, :split],
+            rows[:, split:],
+            self._gate,
+            self._conf,
+            self._iou,
+            self._out,
+            w,
+            h,
+            self.imgsz,
+            self._params["strides"],
+            self._params["reg_max"],
+            self.end2end,
+            self._params["agnostic_nms"],
+        )
+
+    def detect_many(self, frames, *, bgr=False):
+        """Return independent detections in input order for a finite sequence of frames."""
+        if not self._ctx:
+            raise RuntimeError("detector is closed")
+        if self.backend != "cuda" or self._ctx._ids is None:
+            return [self._detect(frame, bgr, True) for frame in frames]
+        return self._ctx.pipeline(map(self._frame, frames), self._letterbox, bgr, self._decode_cuda)
+
+    def _detect(self, arr, bgr, copy):
+        if not self._ctx:
+            raise RuntimeError("detector is closed")
+        arr = self._frame(arr)
+        h, w = arr.shape[:2]
         with ExitStack() as pool:
             if self.backend == "coreml":
                 pool.callback(_coreml.pop, _coreml.push())
             start = perf_counter()
-            self._letterbox(self._ctx, np.ascontiguousarray(arr), bgr)
+            self._letterbox(self._ctx, arr, bgr)
             mid = perf_counter()
             if self.backend == "cuda":
                 ids, rows = self._ctx.extract_sparse()
                 end = perf_counter()
-                if not len(ids):
-                    result = self._out[:0]
-                else:
-                    split = 4 * self.meta["reg_max"]
-                    if self.end2end:
-                        scores = _sigmoid(rows[:, split:].max(axis=1))
-                        order = np.argsort(-scores, kind="stable")[: len(self._out)]
-                        ids, rows = ids[order], rows[order]
-                    result = _decode_sparse(
-                        ids,
-                        rows[:, :split],
-                        rows[:, split:],
-                        self._gate,
-                        self._conf,
-                        self._iou,
-                        self._out,
-                        w,
-                        h,
-                        self.imgsz,
-                        self._params["strides"],
-                        self._params["reg_max"],
-                        self.end2end,
-                        self._params["agnostic_nms"],
-                    )
+                result = self._decode_cuda(ids, rows, w, h)
             else:
                 heads = self._ctx.forward()
                 end = perf_counter()
