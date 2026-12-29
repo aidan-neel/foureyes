@@ -89,6 +89,11 @@ class Captured:
                             for k, op in trial.heads.items()
                             if op.weight is not k[0]
                         )
+                        self._packed.update(
+                            (w, (op.partial.weight, False))
+                            for w, op in trial.points.items()
+                            if op.partial is not None and op.partial.weight is not w
+                        )
                         self._leaky_count = len(trial.leaky)
                     del candidate
             self._graph = torch.cuda.CUDAGraph()
