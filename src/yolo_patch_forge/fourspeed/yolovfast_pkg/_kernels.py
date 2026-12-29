@@ -1,6 +1,9 @@
 """CUDA source compiled in memory for the optional Torch backend."""
 
-_SOURCE = b"""
+from ._tiles import SOURCE as _TILES
+
+_SOURCE = (
+    b"""
 __device__ float as_float(unsigned short bits) {
     float x;
     asm("cvt.f32.f16 %0,%1;" : "=f"(x) : "h"(bits));
@@ -459,3 +462,5 @@ extern "C" __global__ void resize(const unsigned char *src, unsigned short *dst,
     dst[row * stride + col] = as_half(pixel);
 }
 """
+    + _TILES
+)

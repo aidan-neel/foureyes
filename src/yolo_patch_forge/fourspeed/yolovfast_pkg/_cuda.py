@@ -262,6 +262,47 @@ class _Profile(TorchDispatchMode):
         return result
 
 
+def _plane7(args):
+    if len(args) != 7:
+        return None
+    x, w, bias, stride, pad, dilation, groups = args
+    # A singleton dimension can have stride 1 even on a contiguous
+    # filter. cuDNN then rounds the convolution before adding the bias.
+    if (
+        x.ndim != 4
+        or x.shape[:2] != (1, groups)
+        or groups <= 1
+        or not x.is_cuda
+        or not x.is_contiguous()
+        or x.size(2) != x.size(3)
+        or x.size(2) % 20
+        or not 0 < x.numel() < 2**31
+        or x.dtype != torch.half
+        or w.shape != (groups, 1, 7, 7)
+        or w.stride() != (49, 49, 7, 1)
+        or w.dtype != x.dtype
+        or stride != [1, 1]
+        or dilation != [1, 1]
+        or pad != [3, 3]
+        or (bias is not None and (bias.dtype != x.dtype or not bias.is_contiguous()))
+    ):
+        return None
+    h = x.size(2)
+    large = h % 40 == 0 and (h > 40 or groups > 128)
+    grid = h // (40 if large else 20)
+    out = torch.empty_like(x)
+    launch = _launcher(x.get_device(), b"plane7_large" if large else b"plane7_small")
+    launch(
+        (x, w, w if bias is None else bias, out),
+        groups * grid * grid * 256,
+        h,
+        grid,
+        (2**31 - 1) // grid,
+        int(bias is not None),
+    )
+    return out
+
+
 def _depthwise(args, fuse):
     x, w, bias, stride, pad, dilation, transposed, _, groups = args[:9]
     k = w.size(2)

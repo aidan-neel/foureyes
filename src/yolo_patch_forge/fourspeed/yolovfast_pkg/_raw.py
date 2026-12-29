@@ -3,7 +3,7 @@
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from ._cuda import _AVG, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher
+from ._cuda import _AVG, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher, _plane7
 
 _BN = torch.ops.aten.batch_norm.default
 _CONV = torch.ops.aten.conv2d.default
@@ -249,6 +249,23 @@ def _leaky_matches(args, before, after, generator):
     return exact(_bias_leaky(probe), expected, _LEAKY(expected, 0.1))
 
 
+def _matches_plane7(args, expected, generator):
+    candidate = _plane7(args)
+    if candidate is None or candidate.stride() != expected.stride():
+        return False
+    if not torch.equal(candidate.view(torch.short), expected.view(torch.short)):
+        return False
+    # Zero padding is safe only for finite weights. A negative-zero bias
+    # can change sign when multiplied padding is added at an edge.
+    if not torch.isfinite(args[1]).all():
+        return False
+    b = args[2]
+    if b is not None and ((b == 0) & b.signbit()).any():
+        return False
+    probe = (torch.empty_like(args[0]).normal_(generator=generator), *args[1:])
+    return torch.equal(_plane7(probe).view(torch.short), _CONV(*probe).view(torch.short))
+
+
 class _Trace(TorchDispatchMode):
     def __init__(self, model, device):
         super().__init__()
@@ -273,6 +290,12 @@ class _Trace(TorchDispatchMode):
             and m.groups == 1
             and min(m.kernel_size) >= 3
         }
+        self.planes = {
+            m.weight
+            for m in model.modules()
+            if isinstance(m, torch.nn.Conv2d) and m.groups > 1 and m.kernel_size == (7, 7)
+        }
+        self.depth7 = set()
         self.packed = {}
         self.leaky = set()
         self.conv = None
@@ -291,6 +314,13 @@ class _Trace(TorchDispatchMode):
                 plan = _pack(args, out, self.generator)
                 if plan is not None:
                     self.packed[w] = plan
+        elif func is _CONV and not kwargs and args[1] in self.planes:
+            w = args[1]
+            if w in self.seen:
+                self.depth7.discard(w)
+            elif _matches_plane7(args, out, self.generator):
+                self.depth7.add(w)
+            self.seen.add(w)
         elif func is _CONV and not kwargs and args[1:3] in self.convs:
             if args[1:3] in self.seen:
                 self.leaky.discard(args[1:3])
@@ -351,10 +381,12 @@ class RawMode(_Fuse):
         if (
             trace.registered
             or trace.filters
+            or trace.planes
             or any(isinstance(m, torch.nn.LeakyReLU) for m in model.modules())
         ):
             with trace:
                 model(image)
+        self.depth7 = trace.depth7
         self.packed = trace.packed
         self.leaky = trace.leaky
         self.layers = trace.layers
@@ -388,6 +420,11 @@ class RawMode(_Fuse):
             if out is not None:
                 self.used = True
                 return out
+        if func is _CONV and not kwargs and args[1] in self.depth7:
+            result = _plane7(args)
+            if result is not None:
+                self.used = True
+                return result
         if func is _CONV and not kwargs and args[1] in self.packed:
             self.used = True
             return _convolve(args, self.packed[args[1]])
