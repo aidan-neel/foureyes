@@ -70,8 +70,11 @@ def test_packed_maxima_and_pooling(device, c):
     x = x.half().permute(0, 3, 1, 2)
     x[0, :, 0, 0] = -torch.inf
     x[0, -1, -1, -1] = torch.nan
+    x[0, 0, 1:3, 1:3] = -0.0
     avg = _cuda._spatial(_cuda._AVG, (x, [2, 2], [1, 1]))
-    exact(avg, torch.nn.functional.avg_pool2d(x, 2, 1))
+    expected = torch.nn.functional.avg_pool2d(x, 2, 1)
+    exact(avg, expected)
+    assert torch.equal(avg.signbit(), expected.signbit())
     maximum = _cuda._spatial(_cuda._MAX, (x, [1], True))
     if torch.cuda.get_device_capability(device)[0] >= 8:
         exact(maximum, x.amax(1, keepdim=True))

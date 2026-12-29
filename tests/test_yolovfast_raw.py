@@ -216,6 +216,9 @@ def test_raw_pool_order_and_rounding(device, kind, h, w, args):
     x[:, 0].zero_()
     x[:, 0, :, ::2] = -0.0
     x[:, 1] = float("-inf")
+    x[:, 2] = -0.0
+    x[:, 3].zero_()
+    x[:, 3, 0, 0] = -(2**-24)
     for data in (x, x.nan_to_num(), torch.randn_like(x)):
         expected = op(data, *args)
         assert torch.equal(_bits(_raw._pool(op, data, args)), _bits(expected))
