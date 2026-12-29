@@ -37,7 +37,8 @@ def _planes(parts, pixels):
     first = parts[0]
     return all(
         x.is_cuda
-        and x.dtype == torch.half
+        and x.dtype == first.dtype
+        and x.dtype in (torch.half, torch.float)
         and x.ndim == 4
         and x.size(0) == 1
         and x.device == first.device
@@ -133,7 +134,9 @@ class Joins:
             raise RuntimeError("Unexpected pointwise input planes")
         parts = tuple(args[0])
         op = points[w]
-        if resize.pending is not None and (pixels or op.pack or parts[0].size(3) % 8):
+        if resize.pending is not None and (
+            pixels or op.pack or parts[0].dtype == torch.float or parts[0].size(3) % 8
+        ):
             return None
         sizes = tuple(x.size(1) for x in parts)
         # The trial needs the dense input for the cuDNN comparison. During
