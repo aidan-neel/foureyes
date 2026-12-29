@@ -1,8 +1,10 @@
 # Foureyes on Apple Silicon
 
-Unzip the archive next to your application. Keep the `foureyes/_models` directory intact.
-Use macOS 15 or later, Python 3.12 and NumPy 2. The archive includes the FP16 v13 Fable
-cascade with its YOLO evidence extractor. Scanning works offline.
+Choose `foureyes_v1.zip` for the flagship cascade or `foureyes_flash_v1.zip` for the
+faster single model. Both include FP16 weights and the YOLO evidence extractor.
+Unzip one archive next to your application and keep `foureyes/_models` intact.
+Both archives extract to `foureyes/`, so use separate directories to try both.
+Scanning works offline on macOS 15 or later with Python 3.12 and NumPy 2.
 
 ```python
 import numpy as np
@@ -11,7 +13,7 @@ from foureyes import Guard
 rgb = np.full((480, 640, 3), 114, np.uint8)
 with Guard() as guard:
     result = guard(rgb)
-    print(result.flagged, result.score, result.stage, result.boxes)
+    print(guard.model_name, result.flagged, result.score, result.stage, result.boxes)
     safe = guard.mitigate(rgb, result, mode="gray")
     guard.benchmark(rgb, warmup=20, iters=100)
 ```
@@ -44,7 +46,7 @@ The margin controls feathering. SVD can be expensive on large regions.
 ## Export and verification in a Forge checkout
 
 Conversion requires the Forge source and its training dependencies, Xcode and coremltools.
-Use the release checkpoint for the requested tier. The v13 exports also require the
+Both models require the release checkpoint and the
 original YOLO11n checkpoint at conversion time. Always export into a new directory.
 
 ```sh
@@ -52,19 +54,25 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 export PYTHONPATH=src
 weights=/tmp/foureyes_weights
 models=runs/fourspeed/foureyes_models
-python -m yolo_patch_forge.defense.foureyes_pkg.export "$weights/v13_fable.pt" \
-  "$models/v13_fable_fp16" --yolo-weights "$weights/yolo11n.pt" --compress fp16
-python scripts/bench_foureyes.py inputs
-python scripts/bench_foureyes.py prepare --tier v13_fable
-python scripts/bench_foureyes.py compare --tier v13_fable --precision fp16
-python scripts/bench_foureyes.py plans --tier v13_fable --precision fp16
-python scripts/bench_foureyes.py benchmark --tier v13_fable --precision fp16
-bash scripts/package_foureyes.sh
+for model in foureyes_v1 foureyes_flash_v1; do
+  checkpoint=v13_fable.pt
+  if [ "$model" = foureyes_flash_v1 ]; then checkpoint=v13_opus.pt; fi
+  python -m yolo_patch_forge.defense.foureyes_pkg.export "$weights/$checkpoint" \
+    "$models/$model" --model "$model" --yolo-weights "$weights/yolo11n.pt"
+  python scripts/bench_foureyes.py inputs
+  python scripts/bench_foureyes.py prepare --model "$model"
+  python scripts/bench_foureyes.py compare --model "$model"
+  python scripts/bench_foureyes.py plans --model "$model"
+  python scripts/bench_foureyes.py benchmark --model "$model"
+  bash scripts/package_foureyes.sh "$model"
+done
 ```
 
 The benchmark defaults to `/tmp/fourspeed-coco/val2017` and `/tmp/foureyes_weights`.
 Override them with `--coco` and `--weights`. Use the same images for preparation and comparison.
 Run each timing in a fresh process. Use `--precision mps` for the PyTorch baseline.
 The benchmark folds the FPN on CPU because MPS lacks float64, then runs inference on MPS.
-The `--compress w8` export is experimental. The packager accepts only the verified FP16
-flagship. v8 Fable includes a zoom function but keeps refinement off per the frozen catalog.
+The packager defaults to `foureyes_v1` and writes archives under `runs/fourspeed/`.
+Only the two verified FP16 models above are packaged. The lightweight ResNet18
+`foureyes_nano_v1` is available for export. For experimental `--compress w8` runs,
+append `_w8` to the output directory name and use `--precision w8` for comparison.

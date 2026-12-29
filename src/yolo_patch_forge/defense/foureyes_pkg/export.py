@@ -29,7 +29,9 @@ from yolo_patch_forge.defense.detectors.v11_yolo_features import (
 )
 from yolo_patch_forge.defense.local_catalog import MODEL_SPECS
 
-TIERS = ("v13_fable", "v13_opus", "v8_fable", "v6_opus", "v6_haiku")
+from ._names import MODEL_NAMES, SOURCE_TIERS, source_tier
+
+TIERS = tuple(MODEL_NAMES)
 EVIDENCE = ("yolo_p3", "yolo_p4", "yolo_p5", "yolo_stats", "forensic_7ch")
 SHA256 = {
     "v8_fable": "b34b099a265d5df4c8b938c21465b8a18cff4420f2e78988043b3d263dd5a186",
@@ -240,14 +242,11 @@ def export_model(checkpoint, out_dir, *, tier="auto", yolo_weights=None, compres
     """Export a catalog checkpoint to a new bundle. W8 is an evaluation candidate only."""
     checkpoint, out_dir = Path(checkpoint), Path(out_dir)
     digest = _digest(checkpoint)
+    tier = source_tier(tier)
     if tier == "auto":
         tier = next(
-            (
-                key
-                for key in TIERS
-                if checkpoint.stem in (key, MODEL_SPECS[key].label) or SHA256.get(key) == digest
-            ),
-            None,
+            (key for key in TIERS if SHA256[key] == digest),
+            source_tier(checkpoint.stem),
         )
     if tier not in TIERS or compress not in ("fp16", "w8"):
         raise ValueError(f"Expected a catalog tier {TIERS} and fp16 or w8")
@@ -266,7 +265,6 @@ def export_model(checkpoint, out_dir, *, tier="auto", yolo_weights=None, compres
     meta = {
         key: getattr(spec, key)
         for key in (
-            "label",
             "input_size",
             "thr_at_5",
             "thr_at_1",
@@ -278,7 +276,9 @@ def export_model(checkpoint, out_dir, *, tier="auto", yolo_weights=None, compres
         )
     }
     meta.update(
-        tier=tier,
+        model=MODEL_NAMES[tier],
+        label=MODEL_NAMES[tier],
+        source_tier=tier,
         weights=spec.weights or [1 / len(models)] * len(models),
         dilation_px=12,
         checkpoint_sha256=digest,
@@ -322,7 +322,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoint")
     parser.add_argument("out_dir")
-    parser.add_argument("--tier", default="auto", choices=("auto", *TIERS))
+    parser.add_argument(
+        "--tier", "--model", default="auto", choices=("auto", *SOURCE_TIERS, *TIERS)
+    )
     parser.add_argument("--yolo-weights")
     parser.add_argument("--compress", default="fp16", choices=("fp16", "w8"))
     export_model(**vars(parser.parse_args()))

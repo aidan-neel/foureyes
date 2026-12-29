@@ -47,6 +47,7 @@ class Guard:
             raise ValueError("gate must be recall or strict")
         root = Path(model_dir) if model_dir else Path(__file__).with_name("_models")
         self.meta = meta = _metadata(root)
+        self.model_name = meta.get("model") or meta.get("label")
         self.gate = gate
         self.threshold = meta["thr_at_5" if gate == "recall" else "thr_at_1"]
         self.roi = meta["roi"] if roi else None

@@ -15,6 +15,7 @@ from yolo_patch_forge.defense.detectors import v3_roi_refine as roi
 from yolo_patch_forge.defense.detectors import v3_scoring
 from yolo_patch_forge.defense.foureyes_pkg import Guard, Stabilizer, mitigate
 from yolo_patch_forge.defense.foureyes_pkg import _ops as ops
+from yolo_patch_forge.defense.foureyes_pkg._names import MODEL_NAMES, source_tier
 from yolo_patch_forge.defense.mitigate import dilate, fill
 from yolo_patch_forge.defense.v3_letterbox import letterbox_rgb
 
@@ -170,6 +171,26 @@ def test_strict_gate_and_time_limit():
     assert not update(tracker, 8, -9, stamp=310).flagged
 
 
+@pytest.mark.parametrize(
+    "name,source",
+    [
+        ("foureyes_v1", "v13_fable"),
+        ("foureyes_flash_v1", "v13_opus"),
+        ("foureyes_nano_v1", "v6_haiku"),
+    ],
+)
+def test_model_aliases(name, source):
+    assert source_tier(name) == source_tier(source) == source
+    assert MODEL_NAMES[source] == name
+
+
+@pytest.mark.parametrize(
+    "source,name", [("v8_fable", "foureyes_v1"), ("v6_opus", "foureyes_flash_v1")]
+)
+def test_legacy_export_names(source, name):
+    assert MODEL_NAMES[source_tier(source)] == name
+
+
 def test_bundle_and_scan(tmp_path: Path, monkeypatch):
     class FakeModel:
         def __init__(self, path, function, fast, shared, *, gpu):
@@ -188,7 +209,7 @@ def test_bundle_and_scan(tmp_path: Path, monkeypatch):
         SimpleNamespace(Model=FakeModel),
     )
     meta = dict(
-        tier="fixture",
+        label="v13_opus",
         weights=[1],
         input_size=32,
         stages=[{"name": "primary"}],
@@ -203,6 +224,7 @@ def test_bundle_and_scan(tmp_path: Path, monkeypatch):
     image = np.zeros((40, 50, 3), np.uint8)
     image[..., 0] = 255
     with Guard(tmp_path) as guard:
+        assert guard.model_name == "v13_opus"
         result = guard(image)
         assert result.flagged and result.stage == "single"
         assert result.mask.shape == (40, 50) and result.boxes.shape == (1, 7)
@@ -210,14 +232,16 @@ def test_bundle_and_scan(tmp_path: Path, monkeypatch):
         assert np.all(guard.mitigate(image, result) == 114)
     with pytest.raises(RuntimeError):
         guard(image)
+    path.write_text(json.dumps({**meta, "model": "foureyes_flash_v1"}))
     with Guard(tmp_path, "strict") as guard:
+        assert guard.model_name == "foureyes_flash_v1"
         assert not guard(image).flagged
     path.write_text(json.dumps({**meta, "stages": [{"name": "../outside"}]}))
     with pytest.raises(ValueError):
         Guard(tmp_path)
 
 
-def test_haiku_area_rounding():
+def test_nano_area_rounding():
     image = np.random.default_rng(10).integers(256, size=(640, 640, 3), dtype=np.uint8)
     expected = cv2.resize(image, (512, 512), interpolation=cv2.INTER_AREA)
     np.testing.assert_array_equal(ops._area(image, 512, 512), expected)
@@ -253,6 +277,7 @@ def test_cascade_uses_shared_inputs_and_refines_before_exit(tmp_path, monkeypatc
         sys.modules, Guard.__module__.rsplit(".", 1)[0] + "._coreml", SimpleNamespace(Model=Stage)
     )
     meta = dict(
+        model="foureyes_v1",
         input_size=640,
         weights=[0.55, 0.45],
         fusion_mode="prob",
@@ -275,6 +300,7 @@ def test_cascade_uses_shared_inputs_and_refines_before_exit(tmp_path, monkeypatc
     (tmp_path / "foureyes_meta.json").write_text(json.dumps(meta))
     image = np.zeros((640, 640, 3), np.uint8)
     with Guard(tmp_path) as guard:
+        assert guard.model_name == "foureyes_v1"
         assert guard(image).stage == "cascade"
         assert calls == [("primary", "full"), ("secondary", "full")]
         calls.clear()

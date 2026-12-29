@@ -16,7 +16,13 @@ ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / "runs/fourspeed"
 MODELS = RUN / "foureyes_models"
 CACHE = RUN / "foureyes_eval"
-TIERS = ("v13_fable", "v13_opus", "v6_haiku")
+sys.path.insert(0, str(ROOT / "src/yolo_patch_forge/defense"))
+from foureyes_pkg._names import MODEL_NAMES, SOURCE_TIERS, source_tier  # noqa: E402
+
+
+def bundle_path(tier, precision):
+    name = MODEL_NAMES[tier]
+    return MODELS / (name if precision == "fp16" else f"{name}_{precision}")
 
 
 def samples(coco):
@@ -73,7 +79,7 @@ def prepare(tier, weights, coco):
     from yolo_patch_forge.defense.v3_letterbox import letterbox_rgb, unpad_prob_map
 
     model = reference(tier, weights)
-    folder = CACHE / tier
+    folder = CACHE / MODEL_NAMES[tier]
     folder.mkdir(parents=True, exist_ok=True)
     rows = {}
     for name, rgb in samples(coco):
@@ -110,7 +116,7 @@ def prepare(tier, weights, coco):
             np.save(folder / name, np.packbits(mask))
         rows[name] = {"score": score, "boxes": boxes}
         if len(rows) % 25 == 0 or name.startswith("patch"):
-            print(tier, name, score, flush=True)
+            print(MODEL_NAMES[tier], name, score, flush=True)
     (folder / "reference.json").write_text(json.dumps(rows, indent=2))
 
 
@@ -146,10 +152,10 @@ def verify_fills(model, rgb, result):
 def compare(tier, precision, coco):
     from foureyes_pkg.guard import Guard
 
-    folder = CACHE / tier
+    folder = CACHE / MODEL_NAMES[tier]
     reference_rows = json.loads((folder / "reference.json").read_text())
     rows = {}
-    bundle = MODELS / f"{tier}_{precision}"
+    bundle = bundle_path(tier, precision)
     with Guard(bundle) as model:
         for name, rgb in samples(coco):
             expected = reference_rows[name]
@@ -190,8 +196,17 @@ def compare(tier, precision, coco):
             if name in ("patch5", "patch21", "000000000285"):
                 np.save(folder / f"{precision}_{name}_mask", result.mask)
             if len(rows) % 50 == 0 or name.startswith("patch"):
-                print(tier, precision, name, rows[name]["delta"], result.stage, flush=True)
+                print(
+                    MODEL_NAMES[tier],
+                    precision,
+                    name,
+                    rows[name]["delta"],
+                    result.stage,
+                    flush=True,
+                )
         report = {
+            "model": MODEL_NAMES[tier],
+            "source_tier": tier,
             "sha256": fingerprints(bundle),
             "units": {f"{index}_{fn}": layer.units for (index, fn), layer in model.models.items()},
         }
@@ -265,7 +280,7 @@ def torch_scan(model, image, bgr):
 
 def benchmark(tier, precision, weights):
     torch_run = precision == "mps"
-    bundle = MODELS / f"{tier}_{precision}"
+    bundle = bundle_path(tier, precision)
     if torch_run:
         from yolo_patch_forge.defense.local_runner import MODEL_SPECS
 
@@ -303,7 +318,7 @@ def benchmark(tier, precision, weights):
             score=score,
             stage=None if torch_run else result.stage,
         )
-        print(tier, precision, label, report[label], flush=True)
+        print(MODEL_NAMES[tier], precision, label, report[label], flush=True)
     report["peak_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
     if not torch_run:
         model.close()
@@ -320,34 +335,38 @@ def benchmark(tier, precision, weights):
             }
             & sys.modules.keys()
         )
-    (CACHE / tier / f"timing_{precision}.json").write_text(json.dumps(report, indent=2))
+    (CACHE / MODEL_NAMES[tier] / f"timing_{precision}.json").write_text(
+        json.dumps(report, indent=2)
+    )
 
 
 def plans(tier, precision):
     from yolo_patch_forge.fourspeed.coreml_rounds import placement
 
-    folder = CACHE / tier
+    folder = CACHE / MODEL_NAMES[tier]
     units = json.loads((folder / f"{precision}.json").read_text())["units"]
     program = {}
     for index, name in enumerate(("primary", "secondary")):
-        path = MODELS / f"{tier}_{precision}" / f"{name}.mlmodelc"
+        path = bundle_path(tier, precision) / f"{name}.mlmodelc"
         if not path.exists():
             continue
         config = "ALL" if units[f"{index}_full"] == 2 else "CPU_AND_GPU"
         program[name] = dict(config=config, preferred=placement(path, config))
     (folder / f"plan_{precision}.json").write_text(json.dumps(program, indent=2))
-    print(tier, precision, program, flush=True)
+    print(MODEL_NAMES[tier], precision, program, flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["prepare", "compare", "plans", "benchmark", "inputs"])
-    parser.add_argument("--tier", choices=TIERS, default=TIERS[0])
+    parser.add_argument(
+        "--tier", "--model", choices=(*SOURCE_TIERS, *SOURCE_TIERS.values()), default="foureyes_v1"
+    )
     parser.add_argument("--precision", choices=["fp16", "w8", "mps"], default="fp16")
     parser.add_argument("--weights", type=Path, default=Path("/tmp/foureyes_weights"))
     parser.add_argument("--coco", type=Path, default=Path("/tmp/fourspeed-coco/val2017"))
     args = parser.parse_args()
-    sys.path.insert(0, str(ROOT / "src/yolo_patch_forge/defense"))
+    args.tier = source_tier(args.tier)
     CACHE.mkdir(parents=True, exist_ok=True)
     weights_dir, coco_dir = args.weights.resolve(), args.coco.resolve()
     if args.action == "inputs":
