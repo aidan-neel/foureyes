@@ -6,7 +6,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from ._cuda import _AVG, _CAT, _POOL, _UPSAMPLE, _Fuse, _kernel, _plane_conv
 from ._layout import _convolve, _normalize, _pack, _transpose
-from ._leaky import _bias_leaky, _leaky_matches
+from ._leaky import _bias_leaky, _leaky_matches, _stem, _stem_weights
 from ._point import Pointwise
 from ._spatial import (
     ResizeJoin,
@@ -87,7 +87,7 @@ class _Trace(TorchDispatchMode):
         self.pending_input = None
         self.links = {}
 
-    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+    def release_leaky(self):
         # Skip a write only if the tensor and every storage alias died
         # immediately after the activation, before another operator ran.
         if self.leaky_ref is not None:
@@ -95,6 +95,9 @@ class _Trace(TorchDispatchMode):
             if ref.expired():
                 self.disposable.add(key)
             self.leaky_ref = None
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        self.release_leaky()
         # A module keeps its input alive through its own norm and activation.
         # Commit a link only after that exact sequence and release of the input.
         if self.pending_input is not None:
@@ -232,6 +235,8 @@ class RawMode(_Fuse):
         self.resize = ResizeJoin(trace.resize.sites)
         self.depthwise = trace.depthwise
         self.packed = trace.packed
+        self.stems = {}
+        trace.release_leaky()
         self.leaky = trace.leaky
         self.disposable = trace.disposable & self.leaky
         trace.uses.release()
@@ -293,12 +298,17 @@ class RawMode(_Fuse):
                     raise RuntimeError("Unexpected normalization parameters")
                 return self._activated(out, x)
             if op is _LEAKY:
-                value, bias = out
+                value, bias, ready = out
                 if bias is not None:
-                    self.expected = x, _POOL, bias
+                    self.expected = x, _POOL, (bias, ready)
                 return value
             if op is _POOL:
-                pooled = _pool(func, x, args[1:], out)
+                bias, ready = out
+                if ready is not None:
+                    if args[1:] != ([2, 2], [2, 2]):
+                        raise RuntimeError("Unexpected pooling after RGB stem")
+                    return ready
+                pooled = _pool(func, x, args[1:], bias)
                 if pooled is None:
                     raise RuntimeError("Unexpected pooling parameters")
                 return pooled
@@ -378,13 +388,24 @@ class RawMode(_Fuse):
             self.expected = out, _BN, key
             return out
         if func is _CONV and not kwargs and args[1:3] in self.leaky:
-            if args[1:3] in self.pooled:
-                before = _CONV(args[0], args[1], None, *args[3:])
-                after, bias = before, args[2]
+            key = args[1:3]
+            pool = key in self.pooled
+            x, w, bias = args[:3]
+            if key in self.disposable and key not in self.stems:
+                self.stems[key] = _stem_weights(args, pool)
+            packed = self.stems.get(key)
+            ready = None
+            if packed is not None:
+                after = _stem(x, packed, bias)
+                if pool:
+                    ready = after
+                    after = x.new_empty((1, *x.shape[2:], 16)).permute(0, 3, 1, 2)
+                before = after
+            elif pool:
+                before = after = _CONV(x, w, None, *args[3:])
             else:
-                before, after = _bias_leaky(args, args[1:3] in self.disposable)
-                bias = None
-            self.expected = before, _LEAKY, (after, bias)
+                before, after = _bias_leaky(args, key in self.disposable)
+            self.expected = before, _LEAKY, (after, bias if pool else None, ready)
             self.used = True
             return before
         if func is _BN and not kwargs:

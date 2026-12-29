@@ -30,6 +30,16 @@ __device__ int quotient(unsigned i, int width, int inv) {
     return q + (i - q*width >= width);
 }
 
+#if __CUDA_ARCH__ >= 800
+__device__ void product(uint4 a, unsigned b0, unsigned b1, float4 &s) {
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+                 "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+            : "+f"(s.x),"+f"(s.y),"+f"(s.z),"+f"(s.w)
+            : "r"(a.x),"r"(a.y),"r"(a.z),"r"(a.w),"r"(b0),"r"(b1));
+}
+
+#endif
+
 __device__ unsigned normalize(unsigned short bits, float4 p, int activation) {
     float value = __fmul_rn(__fsub_rn(as_float(bits), p.x), p.y);
     // PyTorch materializes the normalized half before the activation.

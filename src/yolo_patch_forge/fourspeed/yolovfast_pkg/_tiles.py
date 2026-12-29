@@ -311,4 +311,88 @@ extern "C" __global__ void dw_norm2(const unsigned short *x,const unsigned short
         const float4 *s,unsigned *out,int n,int h,int inv,int invh,int act) {
     depth_norm<2>(x,w,s,out,n,h,inv,invh,act);
 }
+
+#if __CUDA_ARCH__ >= 800
+// Each warp loads 16 adjacent windows. Pad the 27 HWC taps to two MMA steps.
+__device__ unsigned taps(const unsigned short *x, int k) {
+    unsigned a = k<27 ? x[(k/9)*112+k%9] : 0;
+    int j = k+1;
+    unsigned b = j<27 ? x[(j/9)*112+j%9] : 0;
+    return a | (b<<16);
+}
+
+template<int C> __device__ void stem(const unsigned *x, const unsigned *w,
+        const unsigned *bias, unsigned *dst, int pixels, int width, int height,
+        int inv, int mode) {
+    constexpr int P=C==16 ? 4 : 1;
+    __shared__ unsigned plane[8][4][56];
+    int warp=threadIdx.x/32, lane=threadIdx.x%32;
+    int base=(blockIdx.x*8+warp)*16;
+    if (base>=pixels) return;
+    int y=quotient(base,width,inv), col=base-y*width;
+    if (lane<18) {
+        int u=col+lane-1;
+        #pragma unroll
+        for (int j=0; j<(P==4?4:3); ++j) {
+            int row=2*y+j-1;
+            bool inside=unsigned(u)<width && unsigned(row)<2*height;
+            #pragma unroll
+            for (int i=0; i<3; ++i)
+                plane[warp][j][lane*3+i]=inside?x[3*(row*width+u)+i]:0;
+        }
+    }
+    __syncwarp();
+    int g=lane/4, a=lane%4;
+    const unsigned short *start=(const unsigned short*)plane[warp]+3+6*g;
+    unsigned best[C/8][2]={};
+    #pragma unroll
+    for (int q=0; q<P; ++q) {
+        const unsigned short *p=start+(q/2)*112+3*(q%2);
+        float4 acc[C/8]={};
+        #pragma unroll
+        for (int j=0; j<2; ++j) {
+            int k=j*16+2*a;
+            uint4 v=make_uint4(taps(p,k),taps(p+48,k),taps(p,k+8),taps(p+48,k+8));
+            #pragma unroll
+            for (int b=0; b<C/8; ++b) {
+                const unsigned *weight=w+(8*b+g)*16+k/2;
+                product(v,weight[0],weight[4],acc[b]);
+            }
+        }
+        #pragma unroll
+        for (int b=0; b<C/8; ++b) {
+            int ch=b*4+a;
+            float4 r=acc[b];
+            #pragma unroll
+            for (int i=0; i<2; ++i) {
+                unsigned bits=as_half(i?r.z:r.x) | (as_half(i?r.w:r.y)<<16);
+                int pixel=base+g+8*i;
+                if (mode<0) {
+                    int pos=P==4 ? pixel*2+(y+q/2)*2*width+q%2 : pixel;
+                    dst[pos*(C/2)+ch]=add_bias(bits,bias[ch]);
+                } else {
+                    unsigned v=activate_pair(bits,bias[ch]);
+                    best[b][i]=q==0 ? v : select_max(best[b][i],v);
+                }
+            }
+        }
+    }
+    if(mode>=0) {
+        #pragma unroll
+        for(int b=0;b<C/8;++b) {
+            #pragma unroll
+            for(int i=0;i<2;++i)
+                dst[(base+g+8*i)*(C/2)+b*4+a]=best[b][i];
+        }
+    }
+}
+
+#define STEM(NAME,C) \
+extern "C" __global__ void NAME(const unsigned *x,const unsigned *w,const unsigned *b, \
+        unsigned *out,int count,int n,int width,int height,int inv,int act){ \
+    stem<C>(x,w,b,out,n,width,height,inv,act); \
+}
+STEM(dark16,16)
+STEM(dark32,32)
+#endif
 """
