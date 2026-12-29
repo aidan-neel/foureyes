@@ -255,6 +255,15 @@ __device__ unsigned avg(unsigned short a, unsigned short b, unsigned short c, un
     return as_half((as_float(a) + as_float(b) + as_float(c) + as_float(d)) * 0.25f);
 }
 
+extern "C" __global__ void mean2(const unsigned short *src, unsigned short *out,
+        int n, int w, int h, int inv, int step) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int j = step == 1 ? i + quotient(i,w-1,inv) + i/((w-1)*(h-1))*w
+                      : 2*i + quotient(i,w/2,inv)*w;
+    out[i] = avg(src[j], src[j+1], src[j+w], src[j+w+1]);
+}
+
 extern "C" __global__ void average(const unsigned *x, unsigned *y, int n, int c, int w) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -291,6 +300,32 @@ __device__ unsigned select_max(unsigned a, unsigned b) {
     asm("set.nan.u32.f16x2 %0,%1,%1;" : "=r"(nan) : "r"(b));
     unsigned mask = gt | nan;
     return (b & mask) | (a & ~mask);
+}
+
+extern "C" __global__ void stride3(const unsigned short *src, unsigned short *out,
+        int n, int w, int h, int inv, int inv2) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int row = quotient(i,w,inv), x = i-row*w, ch = quotient(row,h,inv2), y = row-ch*h;
+    int pitch = 2*w-1;
+    int j = (ch*(2*h-1)+2*y)*pitch+2*x;
+    unsigned a = 0xfc00;
+    #pragma unroll
+    for (int r = -1; r <= 1; r++) {
+        int k = j + ((!y && r<0) || (y==h-1 && r>0) ? 0 : r*pitch);
+        unsigned b = src[k-int(x>0)], d = src[k], e = src[k+int(x<w-1)];
+        a = select_max(a, select_max(b, select_max(d,e)));
+    }
+    out[i] = a;
+}
+
+extern "C" __global__ void stride2(const unsigned *src, unsigned short *out,
+        int n, int w, int inv) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int j = i + quotient(i,w,inv)*w;
+    unsigned a = src[j], b = src[j+w];
+    out[i] = select_max(select_max(a,a>>16), select_max(b,b>>16));
 }
 
 extern "C" __global__ void horizontal5(const unsigned short *src, unsigned short *out,

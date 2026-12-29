@@ -3,7 +3,7 @@
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from ._cuda import _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher
+from ._cuda import _AVG, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher
 
 _BN = torch.ops.aten.batch_norm.default
 _CONV = torch.ops.aten.conv2d.default
@@ -88,6 +88,41 @@ def _pool5(x):
     # Adjacent values share the vertical window, but not the horizontal one.
     _launcher(x.get_device(), b"horizontal5")((x, tmp), x.numel(), w, (2**31 - 1) // w)
     _launcher(x.get_device(), b"pool5")((tmp, out), x.numel() // 2, h, w // 2)
+    return out
+
+
+def _pool(func, x, args):
+    if (
+        x.dtype != torch.half
+        or not x.is_cuda
+        or x.ndim != 4
+        or x.size(0) != 1
+        or not x.is_contiguous()
+        or not 0 < x.numel() < 2**31
+    ):
+        return None
+    if func is _POOL and torch.cuda.get_device_capability(x.device)[0] < 8:
+        return None
+    _, c, h, w = x.shape
+    if func is _POOL and args == ([3, 3], [2, 2], [1, 1]) and h % 2 == w % 2 == 1:
+        # ADown max-pools the odd grid produced by an unpadded moving average.
+        oh, ow = (h + 1) // 2, (w + 1) // 2
+        kernel, params = b"stride3", (ow, oh, (2**31 - 1) // ow, (2**31 - 1) // oh)
+    elif not _plane(x):
+        return None
+    elif func is _POOL and args == ([5, 5], [1, 1], [2, 2]):
+        return _pool5(x)
+    elif func is _POOL and args == ([2, 2], [2, 2]) and not h % 2:
+        oh, ow = h // 2, w // 2
+        kernel, params = b"stride2", (ow, (2**31 - 1) // ow)
+    elif func is _AVG and args in (([2, 2], [1, 1]), ([2, 2], [2, 2])) and not h % 2:
+        step = args[1][0]
+        oh, ow = (h - 2) // step + 1, (w - 2) // step + 1
+        kernel, params = b"mean2", (w, h, (2**31 - 1) // ow, step)
+    else:
+        return None
+    out = x.new_empty((1, c, oh, ow))
+    _launcher(x.get_device(), kernel)((x, out), out.numel(), *params)
     return out
 
 
@@ -337,16 +372,11 @@ class RawMode(_Fuse):
             ):
                 raise RuntimeError("Unexpected operation after a fused layer")
             return out
-        if (
-            func is _POOL
-            and not kwargs
-            and args[1:] == ([5, 5], [1, 1], [2, 2])
-            and args[0].dtype == torch.half
-            and _plane(args[0])
-            and torch.cuda.get_device_capability(args[0].device)[0] >= 8
-        ):
-            self.used = True
-            return _pool5(args[0])
+        if func in (_AVG, _POOL) and not kwargs:
+            out = _pool(func, args[0], args[1:])
+            if out is not None:
+                self.used = True
+                return out
         if func is _UPSAMPLE and not kwargs and len(args) == 3:
             out = _expand2(*args)
             if out is not None:
