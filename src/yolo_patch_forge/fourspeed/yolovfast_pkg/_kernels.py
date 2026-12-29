@@ -125,6 +125,24 @@ extern "C" __global__ void norm8(const uint4 *x, const float4 *p, uint4 *out,
     norm_plane(x, p, out, n, width, inv, act);
 }
 
+extern "C" __global__ void norm_float(const float4 *src, const float4 *stats,
+        float4 *dst, int n, int width, int inv, int activation) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    float4 p = stats[quotient(i, width, inv)];
+    float4 v = src[i];
+    float *a = (float *)&v;
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        float d = __fmul_rn(__fsub_rn(a[j], p.x), p.y);
+        float y = __fmaf_rn(d, p.z, p.w);
+        if (activation == 1) y = y / (1.f + expf(-y));
+        if (activation == 2 && y <= 0) y = 0;
+        a[j] = y;
+    }
+    dst[i] = v;
+}
+
 extern "C" __global__ void norm_pixel(const unsigned *src, const float4 *stats,
         unsigned *dst, int n, int width, int inv, int activation) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
