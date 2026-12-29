@@ -52,7 +52,7 @@ def _tanh_indices(layers, selection):
 
 def _metadata(model, name, imgsz, tanh_modules, end2end):
     head = model.model[-1]
-    if type(head).__name__ != "Detect":
+    if type(head).__name__ not in ("Detect", "v10Detect"):
         raise ValueError(f"Expected a Detect head, got {type(head).__name__}")
     dual = all(getattr(head, k, None) is not None for k in ("one2one_cv2", "one2one_cv3"))
     if end2end is None:

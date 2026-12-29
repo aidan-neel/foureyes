@@ -136,6 +136,33 @@ def _sigmoid(logits):
     return 1 / (1 + np.exp(-logits, dtype=np.float64).astype(np.float32))
 
 
+def _nms(coords, labels, order, iou, agnostic, limit):
+    # Batch the pairwise overlap math but keep greedy suppression in stable score order.
+    x, y, right, bottom = coords[order].T
+    areas = (right - x) * (bottom - y)
+    classes = labels[order]
+    selected = []
+    blocked = np.zeros(len(order), dtype=bool)
+    for start in range(0, len(order), 64):
+        indices = np.flatnonzero(~blocked[start : start + 64]) + start
+        if not len(indices):
+            continue
+        rows = indices[:, None]
+        dx = np.minimum(right[rows], right) - np.maximum(x[rows], x)
+        dy = np.minimum(bottom[rows], bottom) - np.maximum(y[rows], y)
+        inter = np.maximum(dx, 0) * np.maximum(dy, 0)
+        overlap = inter / np.maximum(areas[rows] + areas - inter, 1e-30) > iou
+        if not agnostic:
+            overlap &= classes[rows] == classes
+        for idx, suppress in zip(indices, overlap, strict=True):
+            if not blocked[idx]:
+                selected.append(order[idx])
+                if len(selected) == limit:
+                    return selected
+                blocked |= suppress
+    return selected
+
+
 def _select(coords, logits, gate, conf, iou, agnostic, end2end, out):
     if end2end and not agnostic:
         local, labels = np.nonzero(logits > gate)
@@ -144,19 +171,8 @@ def _select(coords, logits, gate, conf, iou, agnostic, end2end, out):
     scores = _sigmoid(logits[local, labels])
     order = np.argsort(-scores, kind="stable")
     order = order[scores[order] > conf]
-    if not end2end:
-        x, y, r, b = coords.T
-        areas = (r - x) * (b - y)
-        selected = []
-        while order.size and len(selected) < len(out):
-            j, rest = order[0], order[1:]
-            selected.append(j)
-            dx = np.minimum(r[j], r[rest]) - np.maximum(x[j], x[rest])
-            dy = np.minimum(b[j], b[rest]) - np.maximum(y[j], y[rest])
-            inter = np.maximum(dx, 0) * np.maximum(dy, 0)
-            keep = inter / np.maximum(areas[j] + areas[rest] - inter, 1e-30) <= iou
-            order = rest[keep if agnostic else keep | (labels[rest] != labels[j])]
-        order = selected
+    if not end2end and len(order) > 1 and len(out) > 1:
+        order = _nms(coords, labels, order, iou, agnostic, len(out))
     keep = order[: len(out)]
     rows = out[: len(keep)]
     rows[:, :4], rows[:, 4], rows[:, 5] = coords[local[keep]], scores[keep], labels[keep]
@@ -192,11 +208,19 @@ def _decode_sparse(
     return result
 
 
+def _logit(conf):
+    if conf == 0:
+        return -np.inf
+    if conf == 1:
+        return np.inf
+    return np.log(conf / (1 - conf))
+
+
 def decode(heads, conf, iou, out, w, h, **meta):
     imgsz, strides = meta.get("imgsz", 640), meta.get("strides", (8, 16, 32))
     reg_max, end2end = meta.get("reg_max", 16), meta.get("end2end", False)
     agnostic = meta.get("agnostic_nms", False)
-    gate = np.log(conf / (1 - conf)) if 0 < conf < 1 else (-np.inf if conf == 0 else np.inf)
+    gate = _logit(conf)
     nl = len(strides)
     maxima = np.concatenate([m[0].ravel() for m in heads[2 * nl :]]).astype(np.float32)
     ids = np.flatnonzero(maxima > gate)
@@ -238,6 +262,8 @@ class Detector(AbstractContextManager):
         exact = options.pop("exact_resize", True)
         if not (0 <= conf <= 1 and 0 <= iou <= 1):
             raise ValueError("conf and iou must be in [0, 1]")
+        self._conf, self._iou = float(conf), float(iou)
+        self._gate = _logit(self._conf)
         self.backend = _select_backend(backend, model)
         if model is None:
             default = "yolo11s_ane.mlmodelc" if self.backend == "coreml" else "yolo11s.torch"
@@ -249,7 +275,7 @@ class Detector(AbstractContextManager):
         else:
             from . import _torch
 
-            self._ctx = _torch.Model(path, fast, backings, load_meta, device=self.backend)
+            self._ctx = _torch.Model(path, fast, load_meta, device=self.backend, gate=self._gate)
             self._letterbox = _torch.Letterbox(self._ctx.meta["imgsz"], exact, device=self.backend)
         self.meta = meta = self._ctx.meta
         keys = ("imgsz", "strides", "reg_max", "end2end", "agnostic_nms")
@@ -264,7 +290,6 @@ class Detector(AbstractContextManager):
         if not 1 <= capacity <= total:
             self.close()
             raise ValueError(f"max_det must be in [1, {total}]")
-        self._conf, self._iou = float(conf), float(iou)
         self._out = np.empty((capacity, 6), np.float32)
 
     def detect_bgr(self, bgr_u8, *, copy=True):
@@ -290,32 +315,24 @@ class Detector(AbstractContextManager):
             self._letterbox(self._ctx, np.ascontiguousarray(arr), bgr)
             mid = perf_counter()
             if self.backend == "cuda":
-                gate = (
-                    np.log(self._conf / (1 - self._conf))
-                    if 0 < self._conf < 1
-                    else (-np.inf if self._conf == 0 else np.inf)
-                )
-                sparse = self._ctx.extract_sparse(
-                    gate,
-                    self.end2end,
-                    len(self._out),
-                    self._params["strides"],
-                    self.imgsz,
-                )
+                ids, rows = self._ctx.extract_sparse()
                 end = perf_counter()
-                if sparse is None:
+                if not len(ids):
                     result = self._out[:0]
                 else:
-                    ids, boxes, logits, total = sparse
-                    out = self._out[:total] if self.end2end else self._out
+                    split = 4 * self.meta["reg_max"]
+                    if self.end2end:
+                        scores = _sigmoid(rows[:, split:].max(axis=1))
+                        order = np.argsort(-scores, kind="stable")[: len(self._out)]
+                        ids, rows = ids[order], rows[order]
                     result = _decode_sparse(
                         ids,
-                        boxes,
-                        logits,
-                        gate,
+                        rows[:, :split],
+                        rows[:, split:],
+                        self._gate,
                         self._conf,
                         self._iou,
-                        out,
+                        self._out,
                         w,
                         h,
                         self.imgsz,

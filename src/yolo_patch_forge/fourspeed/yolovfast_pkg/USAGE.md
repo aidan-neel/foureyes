@@ -1,7 +1,7 @@
 # yolovfast
 
-Drop-in, zero-dylib YOLO acceleration for **Apple Silicon (Core ML ANE)** and
-**NVIDIA CUDA / CPU (TorchScript FP16 + CUDA Graphs)**.
+Drop-in YOLO detection for **Apple Silicon (Core ML)**, **NVIDIA CUDA** and
+**CPU**. The package ships no custom native libraries.
 
 ```python
 from yolovfast import speedup
@@ -22,6 +22,14 @@ det = speedup(YOLO("yolo11s.pt"))
 
 Copy the extracted `yolovfast` folder into your project.
 
+## Supported models
+
+Use a three-channel Ultralytics object detector with a `Detect` or `v10Detect`
+head. Tested families include YOLOv3u, v5u (including P6), v8, v9, v10, 11,
+12 and 26. YOLOv6 was tested with initialized configurations only. Older
+anchor-based implementations, segmentation, pose, classification and
+oriented boxes are outside this API.
+
 - **Apple Silicon (macOS 15+, arm64):** Uses Core ML + CoreVideo + Accelerate via
   pure-Python `ctypes`. Pre-compiled `.mlmodelc` bundles and cached `.pt` models
   need **only NumPy** (zero `torch`, `ultralytics`, or `.dylib` files).
@@ -36,6 +44,13 @@ Copy the extracted `yolovfast` folder into your project.
   `YOLOVFAST_CACHE_DIR`). Cache keys hash weights, backend target, and options.
 - Bare names check bundled models, then `<name>.pt` in the current directory.
   `yolovfast` never downloads weights from the network.
+- For the first conversion, install PyTorch and Ultralytics, plus coremltools
+  on Apple Silicon. Only load trusted models and compiled bundles.
+
+The default resize preserves the two integer rounding steps used in v1.2.
+CUDA graphs transfer up to 128 candidate rows in one pass. If more qualify,
+the detector gathers all qualifying rows from the same inference. Older
+PyTorch builds can use dynamic filtering, and `fast=False` disables graph capture.
 
 `yolovfast.YOLO` and `Detector` accept the same models and options as `speedup`.
 Use one detector per thread. Pass `H x W x 3` uint8 arrays; results are `N x 6`

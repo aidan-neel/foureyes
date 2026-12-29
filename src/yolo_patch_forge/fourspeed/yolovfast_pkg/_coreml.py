@@ -41,6 +41,8 @@ if sys.platform == "darwin":
     planar = bind(lib, "vImageConvert_RGB888toPlanar8", Long, B, B, B, B, U)
     split = bind(lib, "vImageConvert_ARGB8888toPlanar8", Long, B, B, B, B, B, U)
     lookup = bind(lib, "vImageLookupTable_Planar8toPlanar16", Long, B, B, P, U)
+    matrix = bind(lib, "vImageMatrixMultiply_Planar8", Long, P, P, U, U, P, c.c_int, P, P, U)
+    unpack = bind(lib, "vImageConvert_ChunkyToPlanar8", Long, P, P, U, Long, Long, Long, Long, U)
 
     @cache
     def method(name, result=P, *args):
@@ -54,6 +56,30 @@ if sys.platform == "darwin":
     def check(status):
         if status:
             raise RuntimeError(f"Apple image operation failed ({status})")
+
+    def _half_planes(arr, buffers):
+        h, w, _ = arr.shape
+        pitch = w * 3
+        scratch = np.empty((h + h // 2, pitch), np.uint8)
+        horizontal = scratch.ctypes.data
+        vertical = horizontal + h * pitch
+
+        def pointers(*planes):
+            return (B * len(planes))(*map(c.pointer, planes))
+
+        # Average every adjacent RGB pair, rounding up once on each axis.
+        def average(src, offset, step, dest, height):
+            a = Buffer(src, height, pitch - 3, step)
+            b = Buffer(src + offset, height, pitch - 3, step)
+            out = Buffer(dest, height, pitch - 3, pitch)
+            weights, bias = (c.c_short * 2)(1, 1), c.c_int(1)
+            check(matrix(pointers(a, b), pointers(out), 2, 1, weights, 2, None, c.byref(bias), 0))
+
+        average(arr.ctypes.data, 3, pitch, horizontal, h)
+        average(horizontal, pitch, 2 * pitch, vertical, h // 2)
+        # A six-byte stride keeps only the even columns, directly in the lookup planes.
+        channels = (P * 3)(vertical, vertical + 1, vertical + 2)
+        check(unpack(channels, pointers(*buffers[:3]), 3, 6, w // 2, h // 2, pitch, 0))
 
     def numbers(items):
         at = method("objectAtIndex:", P, Long)
@@ -197,7 +223,8 @@ class Letterbox:
         if not nw or not nh:
             raise ValueError("Empty resize")
         top, left = (size - nh) // 2, (size - nw) // 2
-        if self.exact and (nw, nh) != (w, h):
+        halve = self.exact and not m.image and (w, h) == (2 * nw, 2 * nh)
+        if self.exact and not halve and (nw, nh) != (w, h):
             arr = _resize(arr, nw, nh)
             w, h = nw, nh
         source = Buffer(arr.ctypes.data, h, w, w * 3)
@@ -211,7 +238,9 @@ class Letterbox:
                 np.frombuffer(data, dtype).fill(pad)
                 self.buffers = [Buffer(p.ctypes.data, nh, nw, size) for p in self.planes]
                 self.last = nw, nh
-            if not m.image and (w, h) == (nw, nh):
+            if halve:
+                _half_planes(arr, self.buffers)
+            elif not m.image and (w, h) == (nw, nh):
                 check(planar(source, *self.buffers[:3], 0))
             else:
                 dest = Buffer(ptr + top * m.row + left * 4, nh, nw, m.row)
@@ -261,19 +290,38 @@ def _axis(src, dst, horizontal):
 def _resize(arr, nw, nh):
     def mix(a, b, frac):
         delta = np.subtract(b, a, dtype=np.int32)
-        return (a + ((delta * frac + 32768) >> 16)).astype(np.uint8)
+        delta *= frac
+        delta += 32768
+        delta >>= 16
+        delta += a
+        return delta.astype(np.uint8)
 
     h, w, _ = arr.shape
     if w == 3 * nw and h == 3 * nh:
         return arr[1::3, 1::3].copy()
     if w == 2 * nw and h == 2 * nh:
-        x = (np.add(arr[:, ::2], arr[:, 1::2], dtype=np.uint16) + 1) >> 1
-        return ((x[::2] + x[1::2] + 1) >> 1).astype(np.uint8)
+        # Contiguous pair sums vectorize better than strided RGB gathers.
+        result = np.empty((nh, nw, 3), np.uint8)
+        for start in range(0, nh, 32):
+            rows = arr[2 * start : 2 * start + 64]
+            pairs = np.add(rows[:, :-1], rows[:, 1:], dtype=np.uint16)
+            pairs += 1
+            pairs >>= 1
+            top = pairs[::2]
+            top += pairs[1::2]
+            top += 1
+            top >>= 1
+            for channel in range(3):
+                result[start : start + 32, :, channel] = top[:, ::2, channel]
+        return result
     a, b, frac = _axis(w, nw, True)
     y, z, t = _axis(h, nh, False)
     rows = arr.reshape(h, -1)
     if h > 2 * nh:
         rows = np.take(rows, np.concatenate((y, z)), axis=0)
         y, z = slice(None, nh), slice(nh, None)
-    x = np.ascontiguousarray(mix(rows[:, a], rows[:, b], frac))
+    if sys.platform == "darwin":
+        x = np.ascontiguousarray(mix(rows[:, a], rows[:, b], frac))
+    else:
+        x = mix(np.take(rows, a, axis=1), np.take(rows, b, axis=1), frac)
     return mix(x[y], x[z], t).reshape(nh, nw, 3)

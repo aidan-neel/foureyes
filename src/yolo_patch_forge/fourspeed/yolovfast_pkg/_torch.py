@@ -6,13 +6,13 @@ import numpy as np
 import torch
 from torch.nn import functional
 
-from ._coreml import _resize
+from ._coreml import _axis, _resize
 
 _PAD = 114.0 / 255.0
 
 
 class Model:
-    def __init__(self, path, fast, backings, load_meta, device="cuda"):
+    def __init__(self, path, fast, load_meta, *, device, gate):
         self.resources = ExitStack()
         self.device = torch.device(device)
         self.is_cuda = self.device.type == "cuda"
@@ -25,7 +25,6 @@ class Model:
         else:
             model = model.float()
             dtype = torch.float32
-        self._dtype = dtype
         self._model = model
         self._graph = None
         self._static_out = None
@@ -51,11 +50,23 @@ class Model:
                 torch.cuda.synchronize(self.device)
         shapes = [tuple(int(d) for d in t.shape) for t in outputs]
         self.meta = load_meta(path, size, shapes)
+        self._ids = None
+        self._gate = gate
         if self.fast:
+            # Some PyTorch builds expose nonzero_static without a CUDA kernel.
+            with suppress(AttributeError, NotImplementedError):
+                torch.nonzero_static(torch.zeros(1, device=self.device, dtype=torch.bool), size=1)
+                # The extra index detects overflow without dropping any candidates.
+                capacity = 128
+                channels = 4 * self.meta["reg_max"] + self.meta["nc"]
+                self._ids = torch.empty(capacity + 1, dtype=torch.long, pin_memory=True)
+                self._rows = torch.empty((capacity, channels), dtype=dtype, pin_memory=True)
             with torch.inference_mode():
                 graph = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(graph):
                     self._static_out = self._model(self.input)
+                    if self._ids is not None:
+                        self._pack(self._static_out, capture=True)
                 torch.cuda.synchronize(self.device)
             self._graph = graph
 
@@ -70,42 +81,36 @@ class Model:
         outputs = self.forward_tensors()
         return [t[0].detach().cpu().numpy() for t in outputs]
 
-    def extract_sparse(self, gate, end2end, limit, strides, imgsz):
-        """Filter maxima on GPU so only surviving anchors cross PCIe."""
+    def _pack(self, outputs, *, capture):
+        nl = len(outputs) // 3
+        maxima = torch.cat([t.flatten() for t in outputs[2 * nl :]]).float()
+        active = maxima > self._gate
+        if capture:
+            ids = torch.nonzero_static(active, size=self._ids.numel()).flatten()
+            self._ids.copy_(ids, non_blocking=True)
+            ids = ids[:-1].clamp_min(0)
+        else:
+            ids = torch.nonzero(active).flatten()
+
+        def gather(levels):
+            packed = torch.cat([t[0].flatten(1).T for t in levels])
+            return packed.index_select(0, ids)
+
+        rows = torch.cat((gather(outputs[:nl]), gather(outputs[nl : 2 * nl])), 1)
+        if capture:
+            self._rows.copy_(rows, non_blocking=True)
+        else:
+            return ids.cpu().numpy(), rows.float().cpu().numpy()
+
+    def extract_sparse(self):
         outputs = self.forward_tensors()
-        nl = len(strides)
-        maxima = torch.cat([t[0, 0].reshape(-1) for t in outputs[2 * nl :]]).float()
-        ids = torch.nonzero(maxima > gate, as_tuple=False).reshape(-1)
-        if ids.numel() == 0:
-            return None
-        ids_cpu = ids.cpu().numpy()
-        if end2end:
-            scores = 1.0 / (
-                1.0 + np.exp(-maxima[ids].cpu().numpy(), dtype=np.float64).astype(np.float32)
-            )
-            order = np.argsort(-scores, kind="stable")[:limit]
-            ids_cpu = ids_cpu[order]
-            ids = torch.from_numpy(ids_cpu).to(self.device)
-        num = len(ids_cpu)
-        reg_ch = outputs[0].shape[1]
-        nc = outputs[nl].shape[1]
-        boxes = np.empty((num, reg_ch), np.float32)
-        logits = np.empty((num, nc), np.float32)
-        start = 0
-        for i, stride in enumerate(strides):
-            side = imgsz // stride
-            span = side * side
-            mask = (ids >= start) & (ids < start + span)
-            if bool(mask.any()):
-                rows = torch.nonzero(mask, as_tuple=False).reshape(-1)
-                local = ids[rows] - start
-                y = torch.div(local, side, rounding_mode="floor")
-                x = local - y * side
-                idx = rows.cpu().numpy()
-                boxes[idx] = outputs[i][0, :, y, x].transpose(0, 1).float().cpu().numpy()
-                logits[idx] = outputs[i + nl][0, :, y, x].transpose(0, 1).float().cpu().numpy()
-            start += span
-        return ids_cpu, boxes, logits, int(maxima.numel())
+        if self._ids is not None:
+            torch.cuda.current_stream(self.device).synchronize()
+            ids = self._ids.numpy()
+            if ids[-1] < 0:
+                count = np.count_nonzero(ids >= 0)
+                return ids[:count], self._rows.numpy()[:count].astype(np.float32)
+        return self._pack(outputs, capture=False)
 
 
 class Letterbox:
@@ -117,6 +122,26 @@ class Letterbox:
         self.last = None
         self._pinned = None
         self._gpu_u8 = None
+        self._axes = None
+
+    def _resize_exact(self, nw, nh):
+        source = self._gpu_u8
+        h, w, _ = source.shape
+        if (w, h) == (3 * nw, 3 * nh):
+            return source[1::3, 1::3]
+        if self._axes is None:
+            arrays = (*_axis(w, nw, True), *_axis(h, nh, False))
+            self._axes = tuple(torch.as_tensor(a, device=self.device) for a in arrays)
+        a, b, frac, y, z, t = self._axes
+
+        # Match the two integer rounding steps of the portable resizer.
+        def mix(rows, axis, lo, hi, weight):
+            first = rows.index_select(axis, lo).int()
+            delta = rows.index_select(axis, hi).int().sub_(first)
+            return delta.mul_(weight).add_(32768).bitwise_right_shift_(16).add_(first).byte()
+
+        x = mix(source.view(h, -1), 1, a, b, frac)
+        return mix(x, 0, y, z, t).view(nh, nw, 3)
 
     def __call__(self, m, arr, swap):
         size, h, w = self.size, *arr.shape[:2]
@@ -128,26 +153,30 @@ class Letterbox:
         if self.last != (nw, nh):
             m.input.fill_(_PAD)
             self.last = (nw, nh)
-        if (nw, nh) != (w, h) and (self.exact or not self.is_cuda):
+        # Bound the pinned upload buffer for large camera frames.
+        if (nw, nh) != (w, h) and (not self.is_cuda or (self.exact and w * h > 9 * size**2)):
             arr = _resize(arr, nw, nh)
             h, w = nh, nw
+        dest = m.input[0, :, top : top + nh, left : left + nw]
         if self.is_cuda:
             if self._pinned is None or self._pinned.shape != (h, w, 3):
                 self._pinned = torch.empty((h, w, 3), dtype=torch.uint8, pin_memory=True)
                 self._gpu_u8 = torch.empty((h, w, 3), dtype=torch.uint8, device=self.device)
+                self._axes = None
             self._pinned.numpy()[:] = arr
             self._gpu_u8.copy_(self._pinned, non_blocking=True)
-            img = self._gpu_u8.permute(2, 0, 1)
+            pixels = self._gpu_u8
+            if self.exact and (nw, nh) != (w, h):
+                pixels = self._resize_exact(nw, nh)
+            img = pixels.permute(2, 0, 1)
             if swap:
                 img = img.flip(0)
-            if (nw, nh) != (w, h):
+            if not self.exact and (nw, nh) != (w, h):
                 img = functional.interpolate(
                     img.unsqueeze(0).float(), size=(nh, nw), mode="bilinear", align_corners=False
-                )[0]
-            m.input[0, :, top : top + nh, left : left + nw] = img.to(torch.float16) * (1.0 / 255.0)
+                )[0].half()
+            torch.mul(img, 1.0 / 255.0, out=dest)
         else:
             if swap:
                 arr = arr[:, :, ::-1]
-            buf = np.array(arr, copy=True) if not arr.flags.writeable else np.ascontiguousarray(arr)
-            tensor = torch.from_numpy(buf).permute(2, 0, 1).float()
-            m.input[0, :, top : top + nh, left : left + nw] = tensor * (1.0 / 255.0)
+            np.multiply(arr.transpose(2, 0, 1), np.float32(1 / 255), out=dest.numpy())
