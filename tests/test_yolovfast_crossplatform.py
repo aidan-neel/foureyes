@@ -136,7 +136,9 @@ def test_cuda_exact_letterbox_changing_shapes(layout):
     tensor = torch.empty(1, 3, size, size, device="cuda", dtype=torch.float16, memory_format=layout)
     model = SimpleNamespace(input=tensor)
     rng = np.random.default_rng(123)
-    for h, w in [(61, 80), (79, 55), (144, 192), (216, 288), (73, 96), (410, 600), (324, 576)]:
+    sizes = [(61, 80), (79, 55), (144, 192), (216, 288), (73, 96), (410, 600)]
+    # The last three use identical upload dimensions with different vertical weights.
+    for h, w in sizes + [(324, 576), (323, 576), (325, 576)]:
         nh, nw = (round(v * size / max(h, w)) for v in (h, w))
         top, left = (size - nh) // 2, (size - nw) // 2
         for bgr in (True, False):
@@ -256,7 +258,8 @@ def test_apple_metal_matches_portable_pixels_and_resets_padding():
     rng = np.random.default_rng(219)
     with speedup(bundle) as det:
         model, size = det._ctx, det.imgsz
-        for h, w in [(480, 640), (720, 1280), (480, 640), (935, 600), (1080, 1920), (1, 2)]:
+        sizes = [(480, 640), (720, 1280), (480, 640), (935, 600), (1080, 1920)]
+        for h, w in sizes + [(1440, 2560), (2160, 3840), (2159, 3840), (480, 640), (1, 2)]:
             image = rng.integers(256, size=(h, w, 3), dtype=np.uint8)
             nh, nw = (round(d * (size / max(w, h))) for d in (h, w))
             top, left = (size - nh) // 2, (size - nw) // 2
@@ -266,6 +269,10 @@ def test_apple_metal_matches_portable_pixels_and_resets_padding():
                 (det.detect_bgr if swap else det.detect_rgb)(image)
                 if w == 1280:
                     assert det._letterbox.metal
+                if w >= 2560:
+                    metal = det._letterbox.metal
+                    assert metal.last == (h, w) and metal.capacity <= 24 * size**2
+                    assert len(metal.rows) == 2 * nh
                 bridge.check(bridge.lock(model.pixel, 0))
                 try:
                     data = c.string_at(bridge.base(model.pixel), 3 * size * model.row)
@@ -274,3 +281,92 @@ def test_apple_metal_matches_portable_pixels_and_resets_padding():
                 actual = np.frombuffer(data, np.float16).reshape(3, size, -1)[:, :, :size]
                 expected = bridge.table[canvas].transpose(2, 0, 1)
                 np.testing.assert_array_equal(actual, expected[::-1] if swap else expected)
+
+
+def test_capture_cuda_requires_eval_and_cuda_input():
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import capture_cuda
+
+    module = torch.nn.Identity()
+    image = torch.zeros(1, 3, 16, 16)
+    with pytest.raises(ValueError, match="eval-mode"):
+        capture_cuda(module, image)
+    with pytest.raises(ValueError, match="CUDA FP16"):
+        capture_cuda(module.eval(), image)
+
+
+@pytest.mark.parametrize("height,nh", [(217, 41), (600, 100), (2161, 360)])
+def test_compact_upload_preserves_vertical_samples(height, nh):
+    from yolo_patch_forge.fourspeed.yolovfast_pkg._coreml import _axis, _row_pairs
+
+    image = np.arange(height * 3, dtype=np.int32).reshape(height, 3)
+    indices, (top, bottom, fractions) = _row_pairs(height, nh)
+    a, b, weights = _axis(height, nh, False)
+    assert len(indices) == 2 * nh
+    np.testing.assert_array_equal(image[indices][top], image[a])
+    np.testing.assert_array_equal(image[indices][bottom], image[b])
+    np.testing.assert_array_equal(fractions, weights)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA GPU")
+def test_spatial_kernels_match_torch_with_splits_and_padding():
+    from torch.nn import functional as F
+
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import _cuda
+
+    pytest.importorskip("cuda.bindings")
+    for h, w in [(1, 1), (2, 7), (13, 19), (80, 80)]:
+        x = torch.randn((1, h, w, 64), device="cuda", dtype=torch.half).permute(0, 3, 1, 2)
+        x[0, 0, 0, 0] = torch.nan
+        x[:, 1] = -torch.inf
+        x[:, 2] = -torch.arange(w, device="cuda").half() - 1
+        a, b, c = x.split([8, 24, 32], 1)
+
+        def exact(out, expected):
+            torch.testing.assert_close(out, expected, rtol=0, atol=0, equal_nan=True)
+            assert out.is_contiguous(memory_format=torch.channels_last)
+
+        exact(_cuda._expand(x), F.interpolate(x, scale_factor=2))
+        for parts in ([c, b], [a, x, b], [a, b, c, x]):
+            exact(_cuda._join(parts), torch.cat(parts, 1))
+        if torch.cuda.get_device_capability()[0] >= 8:
+            for k, p in (([1, 5], [0, 2]), ([5, 1], [2, 0])):
+                exact(_cuda._pool(x, k, [1, 1], p), F.max_pool2d(x, k, 1, p))
+
+    assert _cuda._expand(x.float()) is None
+    assert _cuda._join([x[:, 1:9], x]) is None
+    assert _cuda._join([x, x[..., :-1]]) is None
+    assert _cuda._join([x] * 5) is None
+    assert _cuda._pool(x, [5, 5], [1, 1], [2, 2]) is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA GPU")
+@pytest.mark.parametrize("dtype", [torch.half, torch.float32])
+def test_capture_cuda_raw_head_preserves_structure_and_owned_results(dtype):
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import capture_cuda
+
+    class Raw(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = torch.nn.Conv2d(3, 24, 1)
+
+        def forward(self, x):
+            y = self.conv(x)
+            a, b = y.split([8, 16], dim=1)
+            return {"level": (torch.cat([b, a], dim=1),), "skip": [x + 1]}
+
+    module = Raw().eval().to(device="cuda", dtype=dtype)
+    x = torch.rand((1, 3, 9, 11), device="cuda", dtype=dtype).to(memory_format=torch.channels_last)
+    before = module.conv.weight.detach().clone()
+    fast = capture_cuda(module, x)
+    owned = fast(x)
+    for image in (x + 1, x / 2, x - 1):
+        raw = fast(image, copy=False)
+        torch.testing.assert_close(raw, module(image), rtol=0, atol=0)
+    torch.testing.assert_close(owned, module(x), rtol=0, atol=0)
+    torch.testing.assert_close(before, module.conv.weight, rtol=0, atol=0, check_stride=True)
+    with pytest.raises(ValueError, match="shape"):
+        fast(x[:, :, :-1])
+    with pytest.raises(ValueError, match="dtype"):
+        fast(x.double())
+    with torch.cuda.stream(torch.cuda.Stream()), pytest.raises(RuntimeError, match="stream"):
+        fast(x)
