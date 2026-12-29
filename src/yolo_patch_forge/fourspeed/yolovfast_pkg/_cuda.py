@@ -43,22 +43,29 @@ __device__ unsigned pair(unsigned x, unsigned bias) {
     return (silu(val >> 16) << 16) | silu(val & 65535);
 }
 
-extern "C" __global__ void direct(unsigned *x, const unsigned *bias, int n, int c) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) x[i] = pair(x[i], bias[i%c]);
+// inv = floor((2^31-1)/width). For i < 2^31 the estimate can
+// undershoot by at most one, including when width is one.
+__device__ int quotient(unsigned i, int width, int inv) {
+    unsigned q = __umulhi(2u*i, inv);
+    return q + (i - q*width >= width);
 }
 
-extern "C" __global__ void direct4(uint2 *x, const uint2 *bias, int n, int c) {
+extern "C" __global__ void direct(unsigned *x, const unsigned *bias, int n, int c, int inv) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) x[i] = pair(x[i], bias[i - quotient(i, c, inv)*c]);
+}
+
+extern "C" __global__ void direct4(uint2 *x, const uint2 *bias, int n, int c, int inv) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    uint2 v = x[i], b = bias[i%c];
+    uint2 v = x[i], b = bias[i - quotient(i, c, inv)*c];
     x[i] = make_uint2(pair(v.x,b.x), pair(v.y,b.y));
 }
 
-extern "C" __global__ void direct8(uint4 *x, const uint4 *bias, int n, int c) {
+extern "C" __global__ void direct8(uint4 *x, const uint4 *bias, int n, int c, int inv) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    uint4 v = x[i], b = bias[i%c];
+    uint4 v = x[i], b = bias[i - quotient(i, c, inv)*c];
     x[i] = make_uint4(pair(v.x,b.x), pair(v.y,b.y), pair(v.z,b.z), pair(v.w,b.w));
 }
 
@@ -233,7 +240,7 @@ def _kernel(device):
     table = torch.nn.functional.silu(values[0])
     bias = values.new_full((8,), -0.0)
     for row, (k, launch) in zip(values, direct.items(), strict=True):
-        launch((row, bias), row.numel() // k, 1)
+        launch((row, bias), row.numel() // k, 1, 2**31 - 1)
     same = (bits == table.view(torch.int16)) | (values.isnan() & table.isnan())
     if not same.all().item():
         lookup = _launcher(device, b"activate")
@@ -245,7 +252,8 @@ def _kernel(device):
         k = 2
         if n >= 98304 and c % 8 == 0 and x.data_ptr() % 16 == b.data_ptr() % 16 == 0:
             k = 8 if n >= 393216 else 4
-        direct[k]((x, b), n // k, c // k)
+        width = c // k
+        direct[k]((x, b), n // k, width, (2**31 - 1) // width)
 
     return activate
 
