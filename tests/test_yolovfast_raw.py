@@ -245,3 +245,43 @@ def test_wide_leaky_keeps_both_results(device, side, channels, monkeypatch):
     assert torch.equal(_bits(pre), _bits(expected))
     assert torch.equal(_bits(post), _bits(nn.functional.leaky_relu(expected, 0.1)))
     assert calls == [b"bias_leaky8" if side == 64 else b"bias_leaky"]
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize(
+    "h,channels,bias",
+    [(20, 32, True), (40, 128, False), (40, 192, True), (80, 32, False), (160, 16, False)],
+)
+def test_depthwise_plane7_preserves_half_bits_at_edges(device, h, channels, bias):
+    model = (
+        nn.Conv2d(channels, channels, 7, padding=3, groups=channels, bias=bias)
+        .eval()
+        .to(device=device, dtype=torch.half)
+    )
+    x = torch.zeros(1, channels, h, h, device=device, dtype=torch.half)
+    cap = capture_cuda(model, x)
+    for frame in (x, torch.randn_like(x), torch.randn_like(x) * 16):
+        ref = model(frame)
+        y = _raw._plane7((frame, model.weight, model.bias, [1, 1], [3, 3], [1, 1], channels))
+        assert ref.stride() == y.stride()
+        assert torch.equal(_bits(ref), _bits(y))
+        assert torch.equal(_bits(ref), _bits(cap(frame)))
+
+
+@torch.inference_mode()
+def test_depthwise_plane7_keeps_other_layouts_on_pytorch(device):
+    x = torch.randn(1, 32, 40, 40, device=device, dtype=torch.half)
+    w = torch.randn(32, 1, 7, 7, device=device, dtype=torch.half)
+    b = torch.randn(32, device=device, dtype=torch.half)
+    args = (b, [1, 1], [3, 3], [1, 1], 32)
+    packed = w.to(memory_format=torch.channels_last)
+    assert packed.stride(1) == 1 and packed.is_contiguous()
+    assert _raw._plane7((x, packed, *args)) is None
+    assert _raw._plane7((x.to(memory_format=torch.channels_last), w, *args)) is None
+    assert _raw._plane7((x.expand(2, -1, -1, -1), w, *args)) is None
+    assert _raw._plane7((x, w, b, [2, 2], *args[2:])) is None
+    assert _raw._plane7((x[:, :, ::2, :].contiguous(), w, *args)) is None
+    b[0] = -0.0
+    inputs = (x, w, *args)
+    ref = nn.functional.conv2d(*inputs)
+    assert not _raw._matches_plane7(inputs, ref, torch.Generator(device=device))
