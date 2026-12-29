@@ -88,7 +88,7 @@ def _transpose(x, to_pixels, norm=None, skip=None):
 
 
 # A singleton spatial dimension exposes different cuDNN kernels without
-# resampling pixels. Keep the choices local to the measured device family.
+# resampling pixels. Keys are (input side, input channels, output channels).
 _DEPTH = {
     (14, 32, 32),
     (20, 16, 16),
@@ -108,10 +108,11 @@ _DEPTH = {
 _HEIGHT = {
     (20, 120, 120),
     (20, 240, 240),
-    (80, 80, 80),
     (56, 16, 8),
     (56, 16, 16),
+    (56, 64, 128),
     (80, 16, 16),
+    (80, 80, 80),
     (80, 160, 160),
     (80, 256, 256),
     (160, 16, 8),
@@ -224,17 +225,17 @@ def _pack(args, out, generator):
     # bits with the real weights before committing a private packed copy.
     axis = _axis(x, w, params)
     native = axis is not None and w.size(0) == w.size(1) == 160 and not pixels
-    weight = w if native else w.contiguous(memory_format=torch.channels_last)
     if axis is not None:
         # The 160-channel kernel consumes and returns planes directly. Exclude
         # it from the transpose, normalization and residual layout rewrites.
+        weight = w if native else w.contiguous(memory_format=torch.channels_last)
         candidate = weight.unsqueeze(axis), native or pixels
         try:
             if _matches(args, out, generator, candidate):
                 return candidate
         except RuntimeError:
             pass
-    plan = w.contiguous(memory_format=torch.channels_last) if native else weight, pixels
+    plan = w.contiguous(memory_format=torch.channels_last), pixels
     return plan if _matches(args, out, generator, plan) else None
 
 

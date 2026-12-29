@@ -6,7 +6,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from ._cuda import _AVG, _CAT, _POOL, _UPSAMPLE, _Fuse, _kernel, _plane_conv
 from ._layout import _convolve, _normalize, _pack, _transpose
-from ._leaky import _bias_leaky, _leaky_matches
+from ._leaky import _bias_leaky, _leaky_plan, _unbiased
 from ._point import Pointwise
 from ._projection import head
 from ._spatial import (
@@ -81,7 +81,7 @@ class _Trace(TorchDispatchMode):
         self.stems = {}
         self.depthwise = set()
         self.packed = {}
-        self.leaky = set()
+        self.leaky = {}
         self.disposable = set()
         self.leaky_ref = None
         self.conv = None
@@ -189,7 +189,7 @@ class _Trace(TorchDispatchMode):
             self.seen.add(w)
         elif func is _CONV and not kwargs and args[1:3] in self.convs:
             if args[1:3] in self.seen:
-                self.leaky.discard(args[1:3])
+                self.leaky.pop(args[1:3], None)
                 self.heads.pop(args[1:3], None)
             else:
                 self.seen.add(args[1:3])
@@ -202,10 +202,10 @@ class _Trace(TorchDispatchMode):
             and not kwargs
             and args[1:] == (0.1,)
             and args[0] is conv[1]
-            and _leaky_matches(*conv, out, self.generator)
+            and (axis := _leaky_plan(*conv, out, self.generator)) is not None
         ):
             key = conv[0][1:3]
-            self.leaky.add(key)
+            self.leaky[key] = axis
             self.uses.last = key, out
             self.leaky_ref = key, StorageWeakRef(conv[1].untyped_storage())
         # Only in-place activations replace the normalization result for every
@@ -271,7 +271,7 @@ class RawMode(_Fuse):
         trace.release_leaky()
         trace.release_norm()
         self.leaky = trace.leaky
-        self.disposable = trace.disposable & self.leaky
+        self.disposable = trace.disposable & self.leaky.keys()
         trace.uses.release()
         self.pooled = trace.uses.pooled.keys() & self.disposable
         self.joins = Joins(trace.uses)
@@ -461,7 +461,7 @@ class RawMode(_Fuse):
         if func is _CONV and not kwargs and args[1:3] in self.leaky:
             key = args[1:3]
             pool = key in self.pooled
-            x, w, bias = args[:3]
+            x, _, bias = args[:3]
             if key in self.disposable and key not in self.stems:
                 self.stems[key] = _stem_weights(args, pool)
             packed = self.stems.get(key)
@@ -473,9 +473,9 @@ class RawMode(_Fuse):
                     after = x.new_empty((1, *x.shape[2:], 16)).permute(0, 3, 1, 2)
                 before = after
             elif pool:
-                before = after = _CONV(x, w, None, *args[3:])
+                before = after = _unbiased(args, self.leaky[key])
             else:
-                before, after = _bias_leaky(args, key in self.disposable)
+                before, after = _bias_leaky(args, key in self.disposable, self.leaky[key])
             self.expected = before, _LEAKY, (after, bias if pool else None, ready)
             self.used = True
             return before
