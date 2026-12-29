@@ -232,10 +232,11 @@ def _launcher(device, name):
 def _kernel(device):
     # Check every possible rounded input. NVRTC and PyTorch can use different
     # exp implementations, so retain the exact lookup path on a mismatch.
+    # Allocate first so a cold process has a CUDA context before module loading.
+    bits = torch.arange(65536, device=device, dtype=torch.int32).short().repeat(3, 1)
     direct = {
         k: _launcher(device, name) for k, name in ((2, b"direct"), (4, b"direct4"), (8, b"direct8"))
     }
-    bits = torch.arange(65536, device=device, dtype=torch.int32).short().repeat(3, 1)
     values = bits.view(torch.float16)
     table = torch.nn.functional.silu(values[0])
     bias = values.new_full((8,), -0.0)
