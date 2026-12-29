@@ -1,0 +1,93 @@
+"""Replay, lifetime and arithmetic checks for the Tensor Core 1×1 path."""
+
+import pytest
+import torch
+from torch import nn
+
+from yolo_patch_forge.fourspeed.yolovfast_pkg import _point, _raw, capture_cuda
+
+
+@pytest.fixture
+def device():
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("requires SM80 or newer")
+    pytest.importorskip("cuda.bindings")
+    return torch.cuda.current_device()
+
+
+def point_layer(inputs, outputs, device, activation):
+    conv = nn.Conv2d(inputs, outputs, 1, bias=False)
+    conv.weight.zero_()
+    conv.weight[:, 0] = 1
+    bn = nn.BatchNorm2d(outputs, eps=0.001)
+    layer = nn.Sequential(conv, bn, activation).eval().to(device=device, dtype=torch.half)
+    bn.weight.normal_()
+    bn.bias.normal_()
+    bn.running_mean.normal_()
+    bn.running_var.uniform_(0, 2)
+    return layer
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("side,k,c", [(40, 64, 32), (80, 128, 128), (80, 192, 256)])
+@pytest.mark.parametrize("activation", [nn.Identity, nn.ReLU, nn.SiLU])
+def test_point_tiles_replay(device, side, k, c, activation):
+    model = nn.Sequential(point_layer(k, c, device, activation(inplace=True)), nn.Flatten(2)).eval()
+    x = torch.zeros(1, k, side, side, device=device, dtype=torch.half)
+    rng = torch.cuda.get_rng_state(device)
+    mode = _raw.RawMode(model, x)
+    with mode:
+        result = model(x)
+    assert len(mode.points) == 1 and mode.expected is None
+    assert torch.equal(result.view(torch.short), model(x).view(torch.short))
+    cap = capture_cuda(model, x)
+    assert torch.equal(rng, torch.cuda.get_rng_state(device))
+    for scale in (1.0, 16.0, 1e-4):
+        frame = torch.randn_like(x) * scale
+        ref = model(frame)
+        out = cap(frame)
+        assert out.stride() == ref.stride()
+        assert torch.equal(out.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("case", ["visible", "reuse", "odd", "batch", "fault", "offset"])
+def test_point_fallback(device, case, monkeypatch):
+    class Layer(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv, self.bn, self.act = point_layer(64, 64, device, nn.SiLU(inplace=True))
+
+        def forward(self, x):
+            if case == "visible":
+                y = self.conv(x)
+                return self.act(self.bn(y)), y
+            out = self.act(self.bn(self.conv(x)))
+            if case == "reuse":
+                return out, self.conv(x * 2)
+            return (out,)
+
+    calls = []
+    if case == "fault":
+
+        def zero(op, x, w, act):
+            calls.append(act)
+            return x.new_zeros(op.shape)
+
+        monkeypatch.setattr(_point.Pointwise, "_run", zero)
+    n = 2 if case == "batch" else 1
+    side = 41 if case == "odd" else 40
+    x = torch.zeros(n * 64 * side * side + 1, device=device, dtype=torch.half)
+    x = (x[1:] if case == "offset" else x[:-1]).view(n, 64, side, side)
+    model = Layer().eval()
+    mode = _raw.RawMode(model, x)
+    with mode:
+        model(x)
+    assert not mode.points
+    if case == "fault":
+        assert calls == [-1, -1]
+    cap = capture_cuda(model, x)
+    x.normal_()
+    for actual, ref in zip(cap(x), model(x), strict=True):
+        assert actual.stride() == ref.stride()
+        assert torch.equal(actual.view(torch.short), ref.view(torch.short))
