@@ -87,12 +87,63 @@ def _transpose(x, to_pixels, norm=None, skip=None):
     return out
 
 
+# A singleton spatial dimension exposes different cuDNN kernels without
+# resampling pixels. Keep the choices local to the measured device family.
+_DEPTH = {
+    (14, 32, 32),
+    (20, 16, 16),
+    (20, 32, 32),
+    (20, 64, 64),
+    (20, 384, 64),
+    (20, 512, 64),
+    (28, 32, 32),
+    (40, 64, 32),
+    (52, 32, 32),
+    (80, 32, 32),
+}
+_HEIGHT = {(56, 16, 8), (56, 16, 16), (80, 16, 16), (160, 16, 8)}
+
+
+def _axis(x, w, params):
+    if (
+        len(params) != 3
+        or params[0] is not None
+        or params[2] != [1, 1]
+        or w.shape[2:] != (3, 3)
+        or x.size(2) != x.size(3)
+        or x.size(1) != w.size(1)
+    ):
+        return None
+    key = (x.size(2), w.size(1), w.size(0))
+    if params[1] != [1, 1]:
+        return None
+    axis = 2 if key in _DEPTH else 3 if key in _HEIGHT else None
+    if (
+        axis is None
+        or torch.cuda.get_device_capability(x.device) != (8, 6)
+        or torch.backends.cudnn.version() != 91900
+        or not torch.backends.cudnn.enabled
+        or torch.backends.cudnn.benchmark
+    ):
+        return None
+    return axis
+
+
+def _spatial(x, weight, stride):
+    axis = 2 if weight.size(2) == 1 else 3
+    step, pad = list(stride), [1, 1]
+    step.insert(axis - 2, 1)
+    pad.insert(axis - 2, 0)
+    result = torch.ops.aten.conv3d.default(x.unsqueeze(axis), weight, None, step, pad)
+    return result.squeeze(axis)
+
+
 def _convolve(args, plan, norm=None, keep=False, defer=False):
     x, _, *params = args
     weight, pixels = plan
     if not pixels and not x.is_contiguous(memory_format=torch.channels_last):
         x = _transpose(x, True)
-    result = _CONV(x, weight, *params)
+    result = _spatial(x, weight, params[1]) if weight.ndim == 5 else _CONV(x, weight, *params)
     if not result.is_contiguous(memory_format=torch.channels_last):
         raise RuntimeError("Unexpected convolution layout")
     if defer:
@@ -134,7 +185,21 @@ def _pack(args, out, generator):
         return None
     # Changing layout may change cuDNN's reduction order. Check preactivation
     # bits with the real weights before committing a private packed copy.
-    plan = w.contiguous(memory_format=torch.channels_last), pixels
+    weight = w.contiguous(memory_format=torch.channels_last)
+    axis = _axis(x, w, params)
+    if axis is not None:
+        candidate = weight.unsqueeze(axis), pixels
+        try:
+            if _matches(args, out, generator, candidate):
+                return candidate
+        except RuntimeError:
+            pass
+    plan = weight, pixels
+    return plan if _matches(args, out, generator, plan) else None
+
+
+def _matches(args, out, generator, plan):
+    x, w, *params = args
 
     def exact(image, ref):
         y = _convolve((image, w, *params), plan)
@@ -143,10 +208,10 @@ def _pack(args, out, generator):
         )
 
     if not exact(x, out):
-        return None
+        return False
     probe = torch.empty_like(x)
     for scale in (1.0, 16.0):
         probe.normal_(std=scale, generator=generator)
         if not exact(probe, _CONV(probe, w, *params)):
-            return None
-    return plan
+            return False
+    return True
