@@ -151,16 +151,25 @@ either common layout and aligned, contiguous NCHW FP32 inputs. The kernels
 preserve the original normalization precision and can apply an immediate
 in-place SiLU or ReLU in the same pass. For channels-last FP16 convolutions
 followed by LeakyReLU with slope 0.1, the bias and activation can run together
-while preserving the output before activation. These checks add capture time.
+while preserving the output before activation if another consumer needs it.
+These checks add capture time.
 Each candidate must match PyTorch on both the example and a separate probe.
 The model keeps its original weights, buffers and activation modules.
 
 Capture can keep a private channels-last copy of eligible FP16 convolution
 filters. It checks the convolution before activation on your example and
 two generated inputs. A mismatch leaves that layer on its original path.
-Contiguous NCHW activations use a tiled transpose and return to the original
-layout before the next operation. The private copies stay alive with the
+Contiguous NCHW activations use a tiled transpose that can also apply
+normalization and activation. Consecutive packed convolutions can share a
+channels-last intermediate when its storage has no other consumers. Exposed
+outputs keep their original layout. The private copies stay alive with the
 graph, so budget extra GPU memory up to the size of the eligible weights.
+
+Eligible depthwise convolutions use shared-memory tiles on square NCHW inputs
+with side lengths divisible by 20. This covers 7×7 FP16 and 3×3 FP32 filters
+with unit stride, unit dilation and same padding. The FP32 kernel can also
+apply normalization and activation before writing each output. Capture
+checks the convolution against PyTorch before using the tiled path.
 
 Contiguous NCHW tensors can use 2× nearest-neighbor upsampling in FP16
 or FP32. Eligible FP16 planes also support 2×2 average pooling with stride
