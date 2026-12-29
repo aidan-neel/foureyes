@@ -19,6 +19,7 @@ class Projection:
         if c % tile or k % 32:
             self.weight = torch.nn.functional.pad(w.view(c, k), (0, -k % 32, 0, -c % tile))
         self.shape = (1, c, *x.shape[2:])
+        self.sizes = None
         self.params = params
         self.rotate = False
         self.args = (
@@ -33,8 +34,9 @@ class Projection:
         )
 
     def __call__(self, x, act=0):
-        y = x.new_empty(self.shape)
-        self.launch((x, self.weight, self.params, y), *self.args, int(self.rotate), act)
+        images = x + (x[0],) * (4 - len(x)) if self.sizes else (x,)
+        y = images[0].new_empty(self.shape)
+        self.launch((*images, self.weight, self.params, y), *self.args, int(self.rotate), act)
         return y
 
 
@@ -90,12 +92,19 @@ def head(args, out):
     return op
 
 
-def partial(x, w, stats):
+def partial(x, w, stats, parts):
     c, k = w.shape[:2]
     if not compatible(x, w) or k % 8 or c < 16 or c % 4:
         return None
     area = x.size(2) * x.size(3)
-    if c == 16 and k <= 32:
+    if parts:
+        if parts[0].shape[2:] != x.shape[2:] or k > 256:
+            return None
+        tile = 64 if area >= 6400 and c > 32 else 32
+        op = Projection(x, w, stats, f"point_parts{tile}".encode(), tile, 64)
+        op.sizes = tuple(t.size(1) for t in parts)
+        op.args += tuple(sum(op.sizes[:j]) for j in (1, 2, 3))
+    elif c == 16 and k <= 32:
         op = Projection(x, w, stats, b"point_tail16", 16, 64, 128)
     elif 32 < c <= 128 and area >= 6400 and k <= 192:
         op = Projection(x, w, stats, b"point_tail64", 64, 64)
@@ -108,7 +117,10 @@ def partial(x, w, stats):
         op.rotate = rotate
         for scale in (1.0, 16.0, None):
             image = x if scale is None else torch.empty_like(x).normal_(std=scale, generator=gen)
-            if not exact(op(image, -1), _CONV(image, w)):
+            sources = image
+            if parts:
+                sources = parts if scale is None else image.split(op.sizes, dim=1)
+            if not exact(op(sources, -1), _CONV(image, w)):
                 break
         else:
             return op

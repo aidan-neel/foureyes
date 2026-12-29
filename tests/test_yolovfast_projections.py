@@ -145,3 +145,38 @@ def test_partial_rejects_mismatch_before_activation(device, monkeypatch):
         y = model(x)
     assert _projection.exact(y, model(x))
     assert calls == [False, True] and not mode.points
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize(
+    "sizes,c,side", [((7, 41), 64, 56), ((9, 13, 26), 32, 160), ((17, 25, 39, 39), 120, 80)]
+)
+@pytest.mark.parametrize("share", [False, True])
+def test_joined_partial_tiles(device, sizes, c, side, share):
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(sum(sizes), c, 1, bias=False)
+            self.norm = nn.BatchNorm2d(c)
+            self.act = nn.SiLU(inplace=True)
+
+        def forward(self, x):
+            pieces = tuple(t.clone() for t in x.split(sizes, dim=1))
+            if share:
+                joined = torch.cat(pieces, 1)
+                return self.act(self.norm(self.conv(joined))), joined.view_as(joined)
+            return (self.act(self.norm(self.conv(torch.cat(pieces, 1)))),)
+
+    model = Block().eval().to(device).half()
+    x = torch.randn(1, sum(sizes), side, side, device=device, dtype=torch.half)
+    mode = _raw.RawMode(model, x)
+    with mode:
+        model(x)
+    op = mode.points[model.conv.weight].partial
+    assert op.sizes == (None if share else sizes)
+    assert mode.joins.pending is None
+    cap = capture_cuda(model, x)
+    for scale in (0.0, 1.0, 16.0, 0.001):
+        x.normal_(std=scale)
+        for actual, expected in zip(cap(x), model(x), strict=True):
+            assert _projection.exact(actual, expected)
