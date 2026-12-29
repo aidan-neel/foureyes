@@ -3,14 +3,22 @@
 import torch
 
 from ._cuda import _launcher
+from ._layout import _axis, _matches, _spatial
 
 _CONV = torch.ops.aten.conv2d.default
 _LEAKY = torch.ops.aten.leaky_relu.default
 
 
-def _bias_leaky(args, reuse=False):
-    x, w, bias, *params = args
-    before = _CONV(x, w, None, *params)
+def _unbiased(args, axis):
+    x, w, _, *params = args
+    if axis:
+        return _spatial(x, w.unsqueeze(axis), params[0])
+    return _CONV(x, w, None, *params)
+
+
+def _bias_leaky(args, reuse=False, axis=0):
+    x, _, bias = args[:3]
+    before = _unbiased(args, axis)
     if (
         not before.is_contiguous(memory_format=torch.channels_last)
         or before.data_ptr() % 8
@@ -31,7 +39,7 @@ def _bias_leaky(args, reuse=False):
     return before, after
 
 
-def _leaky_matches(args, before, after, generator):
+def _leaky_plan(args, before, after, generator):
     bias = args[2]
     if (
         before.dtype != torch.half
@@ -45,7 +53,7 @@ def _leaky_matches(args, before, after, generator):
         or not bias.is_contiguous()
         or bias.data_ptr() % 4
     ):
-        return False
+        return None
 
     def exact(pair, left, right):
         return all(
@@ -54,7 +62,26 @@ def _leaky_matches(args, before, after, generator):
         )
 
     if not exact(_bias_leaky(args), before, after):
-        return False
+        return None
     probe = (torch.empty_like(args[0]).normal_(generator=generator), *args[1:])
     expected = _CONV(*probe)
-    return exact(_bias_leaky(probe), expected, _LEAKY(expected, 0.1))
+    if not exact(_bias_leaky(probe), expected, _LEAKY(expected, 0.1)):
+        return None
+
+    # Zero keeps the original 2D bias fusion. Compare the unbiased bits as
+    # well, since adding the bias could hide a change in reduction order.
+    x, w, _, *params = args
+    if (
+        x.size(0) == 1
+        and x.size(2) in (52, 56)
+        and x.is_contiguous(memory_format=torch.channels_last)
+        and w.is_contiguous(memory_format=torch.channels_last)
+        and (axis := _axis(x, w, (None, *params))) is not None
+    ):
+        plain = x, w, None, *params
+        try:
+            if _matches(plain, _CONV(*plain), generator, (w.unsqueeze(axis), True)):
+                return axis
+        except RuntimeError:
+            pass
+    return 0
