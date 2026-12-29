@@ -199,7 +199,7 @@ class ResizeJoin:
         self.pending = x, placeholder, fmt
         return placeholder
 
-    def finish(self, func, args, kwargs):
+    def finish(self, func, args, kwargs, *, defer=False):
         x, expanded, fmt = self.pending
         self.pending = None
         if not _same_cat(func, args, kwargs, expanded) or not _can_join(x, args[0][1]):
@@ -209,6 +209,8 @@ class ResizeJoin:
         out = torch.empty(
             (1, c + y.size(1), 2 * h, 2 * w), dtype=x.dtype, device=x.device, memory_format=fmt
         )
+        if defer:
+            return out
         if fmt == torch.channels_last:
             a, b = c * x.element_size() // 16, y.size(1) * x.element_size() // 16
             limit = x.nbytes // 16

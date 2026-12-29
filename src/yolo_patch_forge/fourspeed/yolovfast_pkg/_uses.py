@@ -6,7 +6,7 @@ import torch
 from torch.multiprocessing.reductions import StorageWeakRef
 from torch.utils._pytree import tree_leaves
 
-from ._cuda import _POOL, _packed
+from ._cuda import _CAT, _POOL, _packed
 
 _CONV = torch.ops.aten.conv2d.default
 _ADD = torch.ops.aten.add.Tensor
@@ -117,7 +117,7 @@ class Joins:
         self.sites = cycle(sites)
         self.pending = None
 
-    def begin(self, args, kwargs, points):
+    def begin(self, args, kwargs, points, resize):
         w = next(self.sites, None)
         if w is None or w not in points:
             return None
@@ -125,14 +125,19 @@ class Joins:
             raise RuntimeError("Unexpected pointwise input planes")
         parts = tuple(args[0])
         op = points[w]
+        if resize.pending is not None and (op.pack or parts[0].size(3) % 8):
+            return None
         sizes = tuple(x.size(1) for x in parts)
         # The trial needs the dense input for the cuDNN comparison. During
         # capture only its metadata is visible until the very next convolution.
-        if op.launch is None:
+        if op.launch is not None and op.sizes != sizes:
+            raise RuntimeError("Unexpected pointwise channel split")
+        if resize.pending is not None:
+            parts = (resize.pending[0], parts[1])
+            joined = resize.finish(_CAT, args, kwargs, defer=op.launch is not None)
+        elif op.launch is None:
             joined = torch.cat(parts, 1)
         else:
-            if op.sizes != sizes:
-                raise RuntimeError("Unexpected pointwise channel split")
             x = parts[0]
             joined = x.new_empty((1, sum(sizes), *x.shape[2:]))
         self.pending = joined, w, parts
