@@ -72,9 +72,12 @@ surface. Accelerate handles native-size and 3× sampling, with a portable
 fallback for other sizes when Metal is unavailable. Include a frame at your
 target resolution in warmup before measuring steady-state latency.
 
-For large source frames, both GPU backends can upload just the source rows
-needed for interpolation. With a 640-pixel model, 4K UHD uses a 7.91 MiB
-upload buffer. CUDA also keeps a pinned host buffer of that size.
+For exact integer downscaling by a factor of three or more, the CUDA
+resize kernel uploads the center pixel or four central pixels per block
+in aligned words. With 640×640 input, the pinned host and GPU buffers each
+use 3.52 MiB at 4K UHD and 0.88 MiB at 1080p. The CUDA fallback and Metal
+can stage only the rows used for interpolation, using 7.91 MiB at 4K UHD.
+The buffers are reused for subsequent frames of the same upload shape.
 
 `yolovfast.YOLO` and `Detector` accept the same models and options as `speedup`.
 Use one detector per thread. Pass `H x W x 3` uint8 arrays; results are `N x 6`
@@ -135,6 +138,10 @@ shapes and output structure must be fixed and CUDA Graph compatible. Keep
 data-dependent filtering, CPU transfers and NMS outside the captured module.
 The first replay must match the warmup output on the example. Raw capture
 also supports grayscale inputs. The image-based `speedup` API expects RGB or BGR.
+
+On compatible GPUs, a channels-last FP16 input can also accelerate
+2×2 stride-two max pooling and padded 5×5, 9×9 and 13×13 stride-one
+max pooling. Unsupported layouts keep the original PyTorch operations.
 
 Use the same CUDA stream, input shape, dtype and device for subsequent calls.
 Keep weights and buffers fixed. Each call returns independent tensors by default.
