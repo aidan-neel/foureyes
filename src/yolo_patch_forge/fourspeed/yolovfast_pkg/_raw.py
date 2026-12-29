@@ -1,6 +1,7 @@
 """CUDA substitutions for the public raw PyTorch capture path."""
 
 import torch
+from torch.multiprocessing.reductions import StorageWeakRef
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from ._cuda import _AVG, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher, _plane7
@@ -126,20 +127,23 @@ def _pool(func, x, args):
     return out
 
 
-def _transpose(x, to_pixels):
+def _transpose(x, to_pixels, norm=None):
     _, c, h, w = x.shape
     rows, cols = (c, h * w) if to_pixels else (h * w, c)
     fmt = torch.channels_last if to_pixels else torch.contiguous_format
     out = torch.empty_like(x, memory_format=fmt)
     width = (cols + 63) // 64
     tiles = width * ((rows + 63) // 64)
-    _launcher(x.get_device(), b"transpose64")(
-        (x, out), tiles * 256, rows // 4, cols // 4, width, (2**31 - 1) // width
-    )
+    params = tiles * 256, rows // 4, cols // 4, width, (2**31 - 1) // width
+    if norm is None:
+        _launcher(x.get_device(), b"transpose64")((x, out), *params)
+    else:
+        stats, act = norm
+        _launcher(x.get_device(), b"transpose_norm")((x, out, stats), *params, act)
     return out
 
 
-def _convolve(args, plan):
+def _convolve(args, plan, norm=None):
     x, _, *params = args
     weight, pixels = plan
     if not pixels:
@@ -147,7 +151,7 @@ def _convolve(args, plan):
     result = _CONV(x, weight, *params)
     if not result.is_contiguous(memory_format=torch.channels_last):
         raise RuntimeError("Unexpected convolution layout")
-    return result if pixels else _transpose(result, False)
+    return result if pixels else _transpose(result, False, norm)
 
 
 def _pack(args, out, generator):
@@ -301,8 +305,19 @@ class _Trace(TorchDispatchMode):
         self.conv = None
         self.last = None
         self.activations = {}
+        self.transposed = None
+        self.pending_norm = None
+        self.joined = {}
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        # Only elide the intermediate if its storage (including any aliases)
+        # died immediately after BatchNorm, before another operator ran.
+        if self.pending_norm is not None:
+            weight, key, ref = self.pending_norm
+            if ref.expired():
+                self.joined[weight] = key
+            self.pending_norm = None
+        pair, self.transposed = self.transposed, None
         out = func(*args, **(kwargs or {}))
         conv, self.conv = self.conv, None
         if func is _CONV and not kwargs and args[1] in self.filters:
@@ -314,6 +329,8 @@ class _Trace(TorchDispatchMode):
                 plan = _pack(args, out, self.generator)
                 if plan is not None:
                     self.packed[w] = plan
+                    if not plan[1]:
+                        self.transposed = w, out
         elif func is _CONV and not kwargs and args[1] in self.planes:
             w = args[1]
             if w in self.seen:
@@ -357,6 +374,8 @@ class _Trace(TorchDispatchMode):
             return out
         self.seen.add(key)
         self._check_norm(args, key, out)
+        if pair is not None and args[0] is pair[1] and key in self.layers:
+            self.pending_norm = pair[0], key, StorageWeakRef(args[0].untyped_storage())
         return out
 
     def _check_norm(self, args, key, out):
@@ -390,6 +409,9 @@ class RawMode(_Fuse):
         self.packed = trace.packed
         self.leaky = trace.leaky
         self.layers = trace.layers
+        self.joined = {
+            w: k for w, k in trace.joined.items() if w in self.packed and k in self.layers
+        }
         self.activations = trace.activations
         self.expected = None
         if (
@@ -409,6 +431,13 @@ class RawMode(_Fuse):
                 or (op is _LEAKY and args[1:] != (0.1,))
             ):
                 raise RuntimeError("Unexpected operation after a fused layer")
+            if op is _BN:
+                if _key(args) != out:
+                    raise RuntimeError("Unexpected normalization parameters")
+                act = self.activations.get(out, 0)
+                if act:
+                    self.expected = x, _ACT[act], x
+                return x
             return out
         if func in (_AVG, _POOL) and not kwargs:
             out = _pool(func, args[0], args[1:])
@@ -427,7 +456,13 @@ class RawMode(_Fuse):
                 return result
         if func is _CONV and not kwargs and args[1] in self.packed:
             self.used = True
-            return _convolve(args, self.packed[args[1]])
+            plan = self.packed[args[1]]
+            key = self.joined.get(args[1])
+            if key is None:
+                return _convolve(args, plan)
+            out = _convolve(args, plan, (self.layers[key], self.activations.get(key, 0)))
+            self.expected = out, _BN, key
+            return out
         if func is _CONV and not kwargs and args[1:3] in self.leaky:
             before, after = _bias_leaky(args)
             self.expected = before, _LEAKY, after

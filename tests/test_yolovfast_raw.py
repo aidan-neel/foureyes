@@ -285,3 +285,46 @@ def test_depthwise_plane7_keeps_other_layouts_on_pytorch(device):
     inputs = (x, w, *args)
     ref = nn.functional.conv2d(*inputs)
     assert not _raw._matches_plane7(inputs, ref, torch.Generator(device=device))
+
+
+@pytest.mark.parametrize("activation", [0, 1, 2])
+@pytest.mark.parametrize("shape", [(8, 1, 4), (48, 20, 20), (128, 40, 40)])
+def test_transpose_norm_preserves_planes(device, shape, activation):
+    channels, h, w = shape
+    x = torch.randn(1, h, w, channels, device=device, dtype=torch.half).permute(0, 3, 1, 2)
+    stats = torch.randn(channels, 4, device=device)
+    out = _raw._transpose(x, False, (stats, activation))
+    ref = _raw._normalize(x.contiguous(), stats, activation)
+    assert out.stride() == ref.stride()
+    assert torch.equal(_bits(out), _bits(ref))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("skip", [False, True])
+def test_transpose_norm_only_replaces_dead_storage(device, skip):
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(32, 32, 3, padding=1, bias=False)
+            self.bn = nn.BatchNorm2d(32)
+            self.act = nn.SiLU(inplace=True)
+
+        def forward(self, x):
+            if skip:
+                y = self.conv(x)
+                return self.act(self.bn(y)), y
+            return (self.act(self.bn(self.conv(x))),)
+
+    model = Block().eval().to(device=device, dtype=torch.half)
+    model.conv.weight.zero_()
+    model.conv.weight[:, 0, 1, 1] = 1
+    x = torch.zeros(1, 32, 20, 20, device=device, dtype=torch.half)
+    mode = _raw.RawMode(model, x)
+    assert len(mode.packed) == 1
+    assert len(mode.joined) == int(not skip)
+    cap = capture_cuda(model, x)
+    for _ in range(8):
+        x.normal_()
+        for observed, ref in zip(cap(x), model(x), strict=True):
+            assert ref.stride() == observed.stride()
+            assert torch.equal(_bits(ref), _bits(observed))

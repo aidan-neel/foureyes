@@ -53,4 +53,53 @@ extern "C" __global__ void plane7_large(const unsigned short *src, const unsigne
         const unsigned short *b, unsigned short *out, int n, int h, int g, int inv, int biased) {
     stencil7<40,4>(src, w, b, out, h, g, inv, biased);
 }
+
+// Each thread transposes a 4x4 block in registers. Padding the shared rows
+// keeps neighboring lanes on different banks when reading across the tile.
+template<bool Norm> __device__ void transpose_tile(const uint2 *src, uint2 *dst,
+        int rows, int cols, int width, int inv, const float4 *stats, int act) {
+    __shared__ uint2 tile[64][17];
+    int by = quotient(blockIdx.x, width, inv), bx = blockIdx.x - by*width;
+    int x = threadIdx.x % 16, y = threadIdx.x / 16;
+    int col = bx*16 + x, row = by*16 + y;
+    if (col < cols && row < rows) {
+        uint2 input[4];
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) input[j] = src[(4*row+j)*cols + col];
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            uint2 word;
+            #pragma unroll
+            for (int k = 0; k < 4; ++k)
+                ((unsigned short*)&word)[k] = ((unsigned short*)&input[k])[j];
+            tile[4*x+j][y] = word;
+        }
+    }
+    __syncthreads();
+    col = by*16 + x;
+    row = bx*16 + y;
+    if (col < rows && row < cols) {
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            uint2 v = tile[4*y+j][x];
+            if (Norm) {
+                float4 p = stats[4*row+j];
+                unsigned short *a = (unsigned short *)&v;
+                #pragma unroll
+                for (int k=0; k<4; ++k) a[k] = normalize(a[k], p, act);
+            }
+            dst[(4*row+j)*rows + col] = v;
+        }
+    }
+}
+
+extern "C" __global__ void transpose64(const uint2 *src, uint2 *dst,
+        int n, int rows, int cols, int width, int inv) {
+    transpose_tile<false>(src, dst, rows, cols, width, inv, nullptr, 0);
+}
+
+extern "C" __global__ void transpose_norm(const uint2 *src, uint2 *dst, const float4 *stats,
+        int n, int rows, int cols, int width, int inv, int act) {
+    transpose_tile<true>(src, dst, rows, cols, width, inv, stats, act);
+}
 """
