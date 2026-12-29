@@ -22,7 +22,7 @@ stage=$(mktemp -d "$runs/.yolovfast.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 out=$stage/yolovfast
 mkdir -p "$out/_models"
-cp "$src/yolovfast_pkg/"{__init__.py,_coreml.py,_cuda.py,_kernels.py,_layout.py,_leaky.py,_metal.py,_point.py,_raw.py,_spatial.py,_tiles.py,_torch.py,_uses.py,detector.py,export.py,USAGE.md} "$out/"
+cp "$src/yolovfast_pkg/"{__init__.py,_coreml.py,_cuda.py,_kernels.py,_layout.py,_leaky.py,_metal.py,_point.py,_projection.py,_raw.py,_spatial.py,_tiles.py,_torch.py,_uses.py,detector.py,export.py,USAGE.md} "$out/"
 for bundle in "$coreml_model" "$torch_model" "$@"; do
   bundle=${bundle%/}
   name=${bundle##*/}

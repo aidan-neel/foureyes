@@ -204,7 +204,7 @@ __device__ void fetch16(uint4 *dst, const uint4 *src) {
 
 enum Layout { Planes, PackedOutput, ChannelsLast };
 
-enum Input { Dense, Joined, Expanded };
+enum Input { Dense, Joined, Expanded, Head };
 struct Sources {
     const uint4 *b,*c,*d;
     int i,j,k,base,sa,sb,sc,sd;
@@ -256,7 +256,9 @@ __device__ void stage(uint4 *sm, const uint4 *weights,
             // valid vector from this tile and suppress the final store.
             int vi=t%V;
             if(Edge && parts.base+vi>=pitch) vi=0;
-            fetch16(b+index<V>(t/V,t%V),p+vi);
+            auto dst=b+index<V>(t/V,t%V);
+            if (Join==Head && ch>=parts.i) *dst=make_uint4(0,0,0,0);
+            else fetch16(dst,p+vi);
         }
     // Keep the unguarded loads separate. Sharing the tail loop changes
     // code generation even for full tiles on SM86.
@@ -334,8 +336,14 @@ __device__ void point(const uint4 *x, const uint4 *weight,
             float4 v = acc[r][c];
             #pragma unroll
             for (int i=0; i<2; ++i) {
+                if (Join==Head && m+i*8>=channels) continue;
                 unsigned lo = as_half(i?v.z:v.x), hi = as_half(i?v.w:v.y);
-                if (act>=0) {
+                if (Join==Head && act>=0) {
+                    // The native path rounds to half before adding the bias.
+                    float b=as_float(((const unsigned short*)stats)[m+i*8]);
+                    lo=as_half(as_float(lo)+b);
+                    hi=as_half(as_float(hi)+b);
+                } else if (act>=0) {
                     lo = normalize(lo, stats[Pack ? n : m+i*8], act);
                     hi = normalize(hi, stats[Pack ? n+1 : m+i*8], act);
                 }
@@ -400,4 +408,14 @@ EXPANDED(point_up32,32,2,256)
 EXPANDED(point_up64,64,2,256)
 EXPANDED(point_up128,128,4,256)
 EXPANDED(point_wup64,64,2,128)
+
+#define PARTIAL(NAME,M,N,W,T,TYPE) \
+extern "C" __global__ void NAME(const uint4*x,const uint4*w,const float4*s,unsigned*y, \
+        int count,int k,int pixels,int c,int pitch,int g,int inv,int actual,int act) { \
+    point<M,N,W,Planes,TYPE,T,true>(x,w,s,y,k,pixels,c,pitch,g,inv,act, \
+            {nullptr,nullptr,nullptr,actual}); \
+}
+PARTIAL(point_head32,32,64,2,256,Head)
+PARTIAL(point_head64,64,64,2,256,Head)
+PARTIAL(point_head128,32,128,2,256,Head)
 """

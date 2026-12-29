@@ -8,6 +8,7 @@ from ._cuda import _AVG, _CAT, _POOL, _UPSAMPLE, _Fuse, _kernel, _plane_conv
 from ._layout import _convolve, _normalize, _pack, _transpose
 from ._leaky import _bias_leaky, _leaky_matches
 from ._point import Pointwise
+from ._projection import head
 from ._spatial import (
     ResizeJoin,
     ResizeTrace,
@@ -47,6 +48,7 @@ class _Trace(TorchDispatchMode):
         self.resize = ResizeTrace()
         self.uses = Consumers()
         self.seen = set()
+        self.heads = {}
         self.convs = {
             (m.weight, m.bias)
             for m in model.modules()
@@ -188,8 +190,11 @@ class _Trace(TorchDispatchMode):
         elif func is _CONV and not kwargs and args[1:3] in self.convs:
             if args[1:3] in self.seen:
                 self.leaky.discard(args[1:3])
+                self.heads.pop(args[1:3], None)
             else:
                 self.seen.add(args[1:3])
+                if (op := head(args, out)) is not None:
+                    self.heads[args[1:3]] = op
                 self.conv = args, out
         elif (
             conv
@@ -253,6 +258,7 @@ class RawMode(_Fuse):
         if (
             trace.registered
             or trace.filters
+            or any(w.size(2) == 1 for w, _ in trace.convs)
             or trace.planes
             or any(isinstance(m, (torch.nn.LeakyReLU, torch.nn.Upsample)) for m in model.modules())
         ):
@@ -261,6 +267,7 @@ class RawMode(_Fuse):
         self.resize = ResizeJoin(trace.resize.sites)
         self.depthwise = trace.depthwise
         self.packed = trace.packed
+        self.heads = trace.heads
         trace.release_leaky()
         trace.release_norm()
         self.leaky = trace.leaky
@@ -446,6 +453,9 @@ class RawMode(_Fuse):
                 out = _convolve(args, plan, norm, key in self.links)
             self.expected = out, _BN, key
             return out
+        if func is _CONV and not kwargs and args[1:3] in self.heads:
+            self.used = True
+            return self.heads[args[1:3]](args[0])
         if func is _CONV and not kwargs and args[1:3] in self.leaky:
             key = args[1:3]
             pool = key in self.pooled
