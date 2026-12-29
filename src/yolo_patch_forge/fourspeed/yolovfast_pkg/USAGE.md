@@ -155,9 +155,19 @@ while preserving the output before activation. These checks add capture time.
 Each candidate must match PyTorch on both the example and a separate probe.
 The model keeps its original weights, buffers and activation modules.
 
-On compatible GPUs, a channels-last FP16 input can also accelerate
-2×2 stride-two max pooling and padded 5×5, 9×9 and 13×13 stride-one
-max pooling. Unsupported layouts keep the original PyTorch operations.
+Capture can keep a private channels-last copy of eligible FP16 convolution
+filters. It checks the convolution before activation on your example and
+two generated inputs. A mismatch leaves that layer on its original path.
+Contiguous NCHW activations use a tiled transpose and return to the original
+layout before the next operation. The private copies stay alive with the
+graph, so budget extra GPU memory up to the size of the eligible weights.
+
+Contiguous NCHW tensors can use 2× nearest-neighbor upsampling in FP16
+or FP32. Eligible FP16 planes also support 2×2 average pooling with stride
+one or two. On compatible GPUs, max pooling supports stride-two 2×2 and
+padded 3×3 windows and stride-one padded 5×5 windows. For channels-last
+FP16, max pooling supports 2×2 stride-two and padded 5×5, 9×9 and 13×13
+stride-one windows. Unsupported layouts retain PyTorch operations.
 
 Use the same CUDA stream, input shape, dtype and device for subsequent calls.
 Keep weights and buffers fixed. Each call returns independent tensors by default.
