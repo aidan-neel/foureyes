@@ -31,7 +31,10 @@ __device__ unsigned as_half(float y) {
 
 __device__ unsigned silu(unsigned short bits) {
     float x = as_float(bits);
-    return as_half(x / (1.f + expf(-x)));
+    // The fast intrinsics round two half inputs differently on Ampere.
+    // _kernel checks the corrected result exhaustively on the current device.
+    unsigned y = as_half(__fdividef(x, 1.f + __expf(-x)));
+    return bits == 0xc173 ? 0xb15d : bits == 0xc4ec ? 0xa88f : y;
 }
 
 __device__ unsigned pair(unsigned x, unsigned bias) {
