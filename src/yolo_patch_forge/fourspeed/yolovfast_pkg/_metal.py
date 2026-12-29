@@ -4,7 +4,7 @@ import ctypes as c
 
 import numpy as np
 
-from ._coreml import Long, P, S, U, _axis, bind, cls, cv, framework, method, send
+from ._coreml import Long, P, S, U, _axis, _row_pairs, bind, cls, cv, framework, method, send
 
 _MSL = b"""
 #include <metal_stdlib>
@@ -70,23 +70,48 @@ class Resizer:
                 dev, texdesc, surf, 0
             )
         )
-        allocate = method("newBufferWithLength:options:", P, Long, Long)
-        self.src = m.checked(allocate(dev, 12 * size * size, 0))
-        self.axes = m.checked(allocate(dev, 48 * size, 0))
+        self.dev = dev
+        self.allocate = method("newBufferWithLength:options:", P, Long, Long)
+        self.axes = m.checked(self.allocate(dev, 48 * size, 0))
+        self.src = None
+        self.capacity = 0
+        m.resources.callback(self._release_upload)
         self.last = None
+
+    def _release_upload(self):
+        if self.src:
+            method("release", None)(self.src)
+            self.src = None
 
     def __call__(self, m, arr, bgr, w, h):
         ih, iw = arr.shape[:2]
         if self.last != (ih, iw):
             # Each channel has its own horizontal rounding at vector boundaries.
             a, b, t = _axis(iw, w, True)
-            y, z, f = _axis(ih, h, False)
+            self.rows = None
+            length = arr.nbytes
+            if length > 24 * m.imgsz**2:
+                self.rows, (y, z, f) = _row_pairs(ih, h)
+                length = len(self.rows) * 3 * iw
+            else:
+                y, z, f = _axis(ih, h, False)
+            if length > self.capacity:
+                self._release_upload()
+                self.capacity = max(length, 12 * m.imgsz**2)
+                self.src = m.checked(self.allocate(self.dev, self.capacity, 0), own=False)
+                self.ptr = send(self.src, "contents")
+            if self.rows is not None:
+                buf = (c.c_ubyte * length).from_address(self.ptr)
+                self.upload = np.frombuffer(buf, np.uint8).reshape(-1, iw, 3)
             axes = np.empty((3 * w + h, 3), np.int32)
             axes[: 3 * w] = np.column_stack([a, b, t])
             axes[3 * w :] = np.column_stack([y * 3 * iw, z * 3 * iw, f])
             c.memmove(send(self.axes, "contents"), axes.ctypes.data, axes.nbytes)
             self.last = ih, iw
-        c.memmove(send(self.src, "contents"), arr.ctypes.data, arr.nbytes)
+        if self.rows is None:
+            c.memmove(self.ptr, arr.ctypes.data, arr.nbytes)
+        else:
+            np.take(arr, self.rows, axis=0, out=self.upload, mode="clip")
 
         cfg = (U * 4)(m.imgsz, w, h, bgr)
         cb = send(self.queue, "commandBuffer")

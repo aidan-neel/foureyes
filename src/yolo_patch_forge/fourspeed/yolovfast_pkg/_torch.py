@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from torch.nn import functional
 
-from ._coreml import _axis, _resize, _sample_centers
+from ._coreml import _axis, _resize, _row_pairs, _sample_centers
 
 _PAD = 114.0 / 255.0
 _OPTIONAL_CUDA_ERRORS = (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError)
@@ -130,7 +130,7 @@ class Letterbox:
         self.last = None
         self._pinned = None
         self._gpu_u8 = None
-        self._axes = None
+        self._source = None
         self._resize_kernel = None
         if self.is_cuda and exact:
             with suppress(*_OPTIONAL_CUDA_ERRORS):
@@ -138,13 +138,16 @@ class Letterbox:
 
                 self._resize_kernel = _launcher(torch.cuda.current_device(), b"resize")
 
-    def _resize_exact(self, dest, swap):
+    def _resize_exact(self, dest, swap, height, pairs):
         source = self._gpu_u8
-        h, w, _ = source.shape
+        w = source.shape[1]
         _, nh, nw = dest.shape
-        if self._axes is None:
-            arrays = (*_axis(w, nw, True), *_axis(h, nh, False))
+        # Different frame heights can produce the same compact upload shape.
+        if self._source != (height, w):
+            vertical = _axis(height, nh, False) if pairs is None else pairs[1]
+            arrays = (*_axis(w, nw, True), *vertical)
             self._axes = tuple(torch.as_tensor(a, device=self.device) for a in arrays)
+            self._source = (height, w)
         if (
             self._resize_kernel
             and dest.dtype == torch.float16
@@ -163,7 +166,7 @@ class Letterbox:
             delta = rows.index_select(axis, hi).int().sub_(first)
             return delta.mul_(weight).add_(32768).bitwise_right_shift_(16).add_(first).byte()
 
-        x = mix(source.view(h, -1), 1, a, b, frac)
+        x = mix(source.flatten(1), 1, a, b, frac)
         return mix(x, 0, y, z, t).view(nh, nw, 3)
 
     def __call__(self, m, arr, swap):
@@ -185,8 +188,12 @@ class Letterbox:
             and factor % 2
             and (w, h) == (factor * nw, factor * nh)
         )
+        pairs = None
         if centers:
             h, w = nh, nw
+        elif self.is_cuda and self.exact and h > 3 * nh and 2 * nh * w <= 9 * size**2:
+            pairs = _row_pairs(h, nh)
+            h = 2 * nh
         elif (nw, nh) != (w, h) and (not self.is_cuda or (self.exact and w * h > 9 * size**2)):
             arr = _resize(arr, nw, nh)
             h, w = nh, nw
@@ -195,16 +202,17 @@ class Letterbox:
             if self._pinned is None or self._pinned.shape != (h, w, 3):
                 self._pinned = torch.empty((h, w, 3), dtype=torch.uint8, pin_memory=True)
                 self._gpu_u8 = torch.empty((h, w, 3), dtype=torch.uint8, device=self.device)
-                self._axes = None
             upload = self._pinned.numpy()
             if centers:
                 _sample_centers(arr, upload, factor)
+            elif pairs is not None:
+                np.take(arr, pairs[0], axis=0, out=upload, mode="clip")
             else:
                 upload[:] = arr
             self._gpu_u8.copy_(self._pinned, non_blocking=True)
             pixels = self._gpu_u8
             if self.exact and (nw, nh) != (w, h):
-                pixels = self._resize_exact(dest, swap)
+                pixels = self._resize_exact(dest, swap, arr.shape[0], pairs)
                 if pixels is None:
                     return
             img = pixels.permute(2, 0, 1)

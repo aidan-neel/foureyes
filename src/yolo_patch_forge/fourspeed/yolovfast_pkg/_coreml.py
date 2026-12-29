@@ -230,11 +230,13 @@ class Letterbox:
             raise ValueError("Empty resize")
         top, left = (size - nh) // 2, (size - nw) // 2
         planar_resize = self.exact and not m.image
+        third = planar_resize and (w, h) == (3 * nw, 3 * nh)
         if (
             planar_resize
             and self.metal is not False
             and (w, h) != (nw, nh)
-            and arr.nbytes <= 12 * size**2
+            and not third
+            and min(h, 2 * nh) * w <= 8 * size**2
         ):
             # Metal writes padding too. The next CPU frame must reset its borders.
             self.last = None
@@ -248,7 +250,6 @@ class Letterbox:
             except (ImportError, AttributeError, OSError, RuntimeError):
                 self.metal = False
         halve = planar_resize and (w, h) == (2 * nw, 2 * nh)
-        third = planar_resize and (w, h) == (3 * nw, 3 * nh)
         if self.exact and not (halve or third) and (nw, nh) != (w, h):
             arr = _resize(arr, nw, nh)
             w, h = nw, nh
@@ -312,6 +313,14 @@ def _axis(src, dst, horizontal):
         channel = np.arange(dst * 3) % 3
         return a * 3 + channel, b * 3 + channel, frac
     return a, b, frac[:, None]
+
+
+@lru_cache(16)
+def _row_pairs(h, nh):
+    # Keep only the two rows used by each output row, in source order.
+    y, z, weight = _axis(h, nh, False)
+    even = np.arange(nh) * 2
+    return np.column_stack((y, z)).ravel(), (even, even + 1, weight)
 
 
 def _sample_centers(arr, result, factor):
