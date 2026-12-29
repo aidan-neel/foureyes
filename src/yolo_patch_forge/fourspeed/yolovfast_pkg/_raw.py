@@ -6,7 +6,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from ._cuda import _AVG, _CAT, _POOL, _UPSAMPLE, _Fuse, _kernel, _plane_conv
 from ._layout import _convolve, _normalize, _pack, _transpose
-from ._leaky import _bias_leaky, _leaky_matches, _stem, _stem_weights
+from ._leaky import _bias_leaky, _leaky_matches
 from ._point import Pointwise
 from ._spatial import (
     ResizeJoin,
@@ -17,6 +17,8 @@ from ._spatial import (
     _pool,
     _rgb,
     _rgb_pool,
+    _stem,
+    _stem_weights,
 )
 from ._uses import _ADD, Consumers, Joins, residual_input
 
@@ -74,6 +76,7 @@ class _Trace(TorchDispatchMode):
         }
         self.rgb = set()
         self.rgb_pool = set()
+        self.stems = {}
         self.depthwise = set()
         self.packed = {}
         self.leaky = set()
@@ -88,6 +91,16 @@ class _Trace(TorchDispatchMode):
         self.activated = None
         self.pending_input = None
         self.links = {}
+
+    def release_norm(self):
+        link = None
+        # The convolution output must already be dead after BatchNorm.
+        if self.pending_norm is not None:
+            weight, key, ref, link = self.pending_norm
+            if ref.expired():
+                self.joined[weight] = key
+            self.pending_norm = None
+        return link
 
     def release_leaky(self):
         # Skip a write only if the tensor and every storage alias died
@@ -107,13 +120,7 @@ class _Trace(TorchDispatchMode):
             if ref.expired():
                 self.links[key] = weight
             self.pending_input = None
-        link = None
-        # The convolution output must already be dead after BatchNorm.
-        if self.pending_norm is not None:
-            weight, key, ref, link = self.pending_norm
-            if ref.expired():
-                self.joined[weight] = key
-            self.pending_norm = None
+        link = self.release_norm()
         active, self.activated = self.activated, None
         pair, self.pending_conv = self.pending_conv, None
         self.resize.before(func, args, kwargs)
@@ -140,6 +147,17 @@ class _Trace(TorchDispatchMode):
                     self.rgb_pool.add(w)
                 else:
                     self.rgb.add(w)
+                self.pending_conv = w, out, None
+            elif (
+                w.size(1) == 3
+                and len(args) == 5
+                and args[2] is None
+                and out.is_contiguous(memory_format=torch.channels_last)
+                and (packed := _stem_weights(args, False)) is not None
+            ):
+                self.seen.add(w)
+                self.stems[w] = packed
+                self.rgb.add(w)
                 self.pending_conv = w, out, None
             else:
                 self.seen.add(w)
@@ -243,8 +261,8 @@ class RawMode(_Fuse):
         self.resize = ResizeJoin(trace.resize.sites)
         self.depthwise = trace.depthwise
         self.packed = trace.packed
-        self.stems = {}
         trace.release_leaky()
+        trace.release_norm()
         self.leaky = trace.leaky
         self.disposable = trace.disposable & self.leaky
         trace.uses.release()
@@ -291,6 +309,7 @@ class RawMode(_Fuse):
             and k in self.activations
             and k in trace.uses.pooled
         }
+        self.stems = {w: f for w, f in trace.stems.items() if w in self.rgb}
         self.ready_pool = None
         self.points = {
             w: Pointwise(k, self.layers[k], self.activations.get(k, 0), k in self.links)
@@ -386,9 +405,11 @@ class RawMode(_Fuse):
             return out
         if func is _CONV and not kwargs and args[1] in self.rgb:
             k = self.rgb[args[1]]
-            out = _rgb(
-                args[0], args[1], self.layers[k], self.activations.get(k, 0), k in self.links
-            )
+            stats, act = self.layers[k], self.activations.get(k, 0)
+            if args[1] in self.stems:
+                out = _stem(args[0], self.stems[args[1]], stats=stats, act=act)
+            else:
+                out = _rgb(args[0], args[1], stats, act, k in self.links)
             self.expected = out, _BN, k
             self.used = True
             return out

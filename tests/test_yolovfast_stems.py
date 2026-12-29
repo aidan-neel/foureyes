@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch import nn
 
-from yolo_patch_forge.fourspeed.yolovfast_pkg import _leaky, _raw, capture_cuda
+from yolo_patch_forge.fourspeed.yolovfast_pkg import _raw, _spatial, capture_cuda
 
 
 @pytest.fixture
@@ -36,7 +36,7 @@ def test_rgb_leaky_pool_replay(device, h, w, pooled):
     assert packed.shape == (c, 32)
     for scale in (0.0, 1.0, 16.0, 0.001):
         x.normal_(std=scale)
-        direct = _leaky._stem(x, packed, layer.bias, probe=True)
+        direct = _spatial._stem(x, packed, layer.bias, probe=True)
         for actual, ref in ((direct, layer(x)), (fast(x), model(x))):
             assert actual.stride() == ref.stride()
             assert torch.equal(actual.view(torch.short), ref.view(torch.short))
@@ -145,3 +145,43 @@ def test_planar_rgb_pool_ignores_shared_inputs(device, keep):
     fast = capture_cuda(model, x)
     for a, b in zip(fast(x), model(x), strict=True):
         assert torch.equal(a.view(torch.short), b.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("channels", [16, 32, 48, 64, 80, 96])
+@pytest.mark.parametrize("activation", [nn.Identity, nn.SiLU, nn.ReLU])
+def test_rgb_pixels_filters_and_normalization(device, channels, activation):
+    layer = nn.Conv2d(3, channels, 3, stride=2, padding=1, bias=False)
+    model = nn.Sequential(layer, nn.BatchNorm2d(channels), activation(inplace=True)).eval()
+    model.to(device=device, dtype=torch.half)
+    x = pixels(device, 64, 96)
+    cap = capture_cuda(model, x)
+    packed = cap._packed[layer.weight][0]
+    assert packed.shape == (channels, 32)
+    for scale in (0.001, 1.0, 16.0):
+        x.normal_(std=scale)
+        before = _spatial._stem(x, packed, probe=True)
+        for actual, ref in ((before, layer(x)), (cap(x), model(x))):
+            assert actual.stride() == ref.stride()
+            assert torch.equal(actual.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+def test_rgb_pixels_probe_rejects_fault_on_zero_example(device, monkeypatch):
+    layer = nn.Conv2d(3, 32, 3, stride=2, padding=1, bias=False)
+    model = nn.Sequential(layer, nn.BatchNorm2d(32), nn.SiLU(inplace=True)).eval()
+    model.to(device=device, dtype=torch.half)
+    x = pixels(device, 64, 64).zero_()
+    original = _spatial._stem
+    calls = []
+
+    def fault(*args, **kwargs):
+        calls.append(kwargs["probe"])
+        return original(*args, **kwargs).zero_()
+
+    monkeypatch.setattr(_spatial, "_stem", fault)
+    mode = _raw.RawMode(model, x)
+    assert calls == [True, True] and not mode.stems
+    cap = capture_cuda(model, x)
+    x.normal_()
+    assert torch.equal(cap(x), model(x))

@@ -192,7 +192,7 @@ extern "C" __global__ void pool2_leaky(const uint4 *src, uint4 *dst, const uint4
 
 // The RGB stem uses channel-major FP32 FMAs. Share the 27 sample planes
 // across output channels without changing their reduction order.
-template<int M, int N, bool Pack> __device__ void rgb(const unsigned short *x,
+template<int M, int N, bool Pack, bool Pixel> __device__ void rgb(const unsigned short *x,
         const unsigned short *w, const float4 *stats, unsigned short *out,
         int width, int channels, int area, int step, int delta, int inv, int iw, int act) {
     constexpr int T = M*N/1024, X = N/T, Y = M/4;
@@ -202,7 +202,10 @@ template<int M, int N, bool Pack> __device__ void rgb(const unsigned short *x,
     int tx = Pack ? tid/Y : tid%X, ty = Pack ? tid%Y : tid/X;
     __shared__ float filter[27][M+1], patch[27][N];
     #pragma unroll
-    for (int i=tid; i<27*M; i+=256) filter[i%27][i/27] = as_float(w[27*ch+i]);
+    for (int i=tid; i<27*M; i+=256) {
+        int pos=Pixel ? 32*(ch+i/27)+i%27 : 27*ch+i;
+        filter[i%27][i/27]=as_float(w[pos]);
+    }
     #pragma unroll
     for (int i=tid; i<9*N; i+=256) {
         int tap = i/N, pixel = p+i%N, row = quotient(pixel,width,iw);
@@ -210,7 +213,7 @@ template<int M, int N, bool Pack> __device__ void rgb(const unsigned short *x,
         int pos = (y*width*2+u)*step;
         #pragma unroll
         for (int j=0; j<3; ++j)
-            patch[tap+j*9][i%N] = (u<0 || y<0) ? 0.f : as_float(x[pos+j*delta]);
+            patch[Pixel ? tap*3+j : tap+j*9][i%N]=(u<0 || y<0) ? 0.f : as_float(x[pos+j*delta]);
     }
     __syncthreads();
     float v[4][T] = {};
@@ -244,18 +247,20 @@ template<int M, int N, bool Pack> __device__ void rgb(const unsigned short *x,
     }
 }
 
-#define RGB(NAME,M,N,P) \
+#define RGB(NAME,M,N,P,HWC) \
 extern "C" __global__ void NAME(const unsigned short *x,const unsigned short *w, \
         const float4 *s,unsigned short *y,int units,int width,int c,int area,int step, \
         int delta,int inv,int iw,int act) { \
-    rgb<M,N,P>(x,w,s,y,width,c,area,step,delta,inv,iw,act); \
+    rgb<M,N,P,HWC>(x,w,s,y,width,c,area,step,delta,inv,iw,act); \
 }
-RGB(rgb16,16,256,false)
-RGB(rgb32,32,256,false)
-RGB(rgb64,64,128,false)
-RGB(rgb_pack16,16,256,true)
-RGB(rgb_pack32,32,256,true)
-RGB(rgb_pack64,64,128,true)
+RGB(rgb16,16,256,false,false)
+RGB(rgb32,32,256,false,false)
+RGB(rgb64,64,128,false,false)
+RGB(rgb_pack16,16,256,true,false)
+RGB(rgb_pack32,32,256,true,false)
+RGB(rgb_pack64,64,128,true,false)
+RGB(rgb_hwc16,16,256,true,true)
+RGB(rgb_hwc32,32,256,true,true)
 
 // Four adjacent columns share a six-value strip. Each row accumulates
 // in scan order, rounding to FP16 before normalization.
@@ -321,10 +326,10 @@ __device__ unsigned taps(const unsigned short *x, int k) {
     return a | (b<<16);
 }
 
-template<int C> __device__ void stem(const unsigned *x, const unsigned *w,
+template<int C,bool Norm=false> __device__ void stem(const unsigned *x, const unsigned *w,
         const unsigned *bias, unsigned *dst, int pixels, int width, int height,
         int inv, int mode) {
-    constexpr int P=C==16 ? 4 : 1;
+    constexpr int P=!Norm && C==16 ? 4 : 1;
     __shared__ unsigned plane[8][4][56];
     int warp=threadIdx.x/32, lane=threadIdx.x%32;
     int base=(blockIdx.x*8+warp)*16;
@@ -367,7 +372,13 @@ template<int C> __device__ void stem(const unsigned *x, const unsigned *w,
             for (int i=0; i<2; ++i) {
                 unsigned bits=as_half(i?r.z:r.x) | (as_half(i?r.w:r.y)<<16);
                 int pixel=base+g+8*i;
-                if (mode<0) {
+                if (Norm) {
+                    if (mode>=0) {
+                        const float4 *s=(const float4*)bias+2*ch;
+                        bits=normalize(bits,s[0],mode) | (normalize(bits>>16,s[1],mode)<<16);
+                    }
+                    dst[pixel*(C/2)+ch]=bits;
+                } else if (mode<0) {
                     int pos=P==4 ? pixel*2+(y+q/2)*2*width+q%2 : pixel;
                     dst[pos*(C/2)+ch]=add_bias(bits,bias[ch]);
                 } else {
@@ -377,7 +388,7 @@ template<int C> __device__ void stem(const unsigned *x, const unsigned *w,
             }
         }
     }
-    if(mode>=0) {
+    if(!Norm && mode>=0) {
         #pragma unroll
         for(int b=0;b<C/8;++b) {
             #pragma unroll
@@ -387,13 +398,17 @@ template<int C> __device__ void stem(const unsigned *x, const unsigned *w,
     }
 }
 
-#define STEM(NAME,C) \
+#define STEM(NAME,C,NORM) \
 extern "C" __global__ void NAME(const unsigned *x,const unsigned *w,const unsigned *b, \
         unsigned *out,int count,int n,int width,int height,int inv,int act){ \
-    stem<C>(x,w,b,out,n,width,height,inv,act); \
+    stem<C,NORM>(x,w,b,out,n,width,height,inv,act); \
 }
-STEM(dark16,16)
-STEM(dark32,32)
+STEM(dark16,16,false)
+STEM(dark32,32,false)
+STEM(rgb_pixel16,16,true)
+STEM(rgb_pixel32,32,true)
+STEM(rgb_pixel64,64,true)
+STEM(rgb_pixel80,80,true)
 #endif
 
 #if __CUDA_ARCH__ >= 800
