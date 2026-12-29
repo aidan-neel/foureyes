@@ -1,5 +1,7 @@
 # yolovfast 1.8 benchmark
 
+[See the v1.9 CUDA benchmark](YOLOVFAST_V1_9.md) for rounds 34–38 on 87 pretrained models using raw PyTorch capture.
+
 On an RTX 3060, the median gain over [v1.7](YOLOVFAST_V1_7.md) was **+2.09% for CUDA graph replay** across 59 pretrained detectors. At 4K, the median end-to-end gain was **+12.35% for single calls** and **+4.53% for groups of eight**. All 533,745 YOLO11s predictions on COCO val2017 matched v1.7 at the tested thresholds.
 
 The [347-row CSV](yolovfast_v18_measurements.csv) covers 71 detector configurations and 28 additional raw PyTorch models. The first measurements and the longer retests have separate columns. The [raw model results](#raw-pytorch-models) include YOLOv1 through YOLOv7 and YOLOv13. Each test uses the same interface for both versions.
