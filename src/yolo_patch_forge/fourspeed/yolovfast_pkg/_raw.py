@@ -74,7 +74,7 @@ class _Trace(TorchDispatchMode):
             and m.kernel_size == (1, 1)
             and m.bias is None
             and m.groups == 1
-            and m.weight.dtype == torch.half
+            and m.weight.dtype in (torch.half, torch.float)
         }
         self.rgb = set()
         self.rgb_pool = set()

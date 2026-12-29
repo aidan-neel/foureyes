@@ -1,5 +1,6 @@
 """CUDA source compiled in memory for the optional Torch backend."""
 
+from ._tf32 import SOURCE as _TF32
 from ._tiles import SOURCE as _TILES
 
 _COMMON = b"""
@@ -491,4 +492,5 @@ extern "C" __global__ void resize(const unsigned char *src, unsigned short *dst,
 }
 """
     + _TILES
+    + _TF32
 )

@@ -1,9 +1,10 @@
-"""Tensor Core 1×1 convolutions with exact FP16 normalization on CUDA."""
+"""Tensor Core 1×1 convolutions with checked normalization on CUDA."""
 
 import torch
 
 from ._cuda import _launcher, _packed
 from ._projection import partial
+from ._tf32 import prepare_float
 from ._uses import pitches
 
 
@@ -45,6 +46,8 @@ class Pointwise:
         return y
 
     def _prepare(self, x, w, parts):
+        if w.dtype == torch.float:
+            return prepare_float(self, x, w, parts)
         if (
             x.ndim != 4
             or x.size(0) != 1
