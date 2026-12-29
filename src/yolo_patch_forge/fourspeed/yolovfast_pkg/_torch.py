@@ -74,6 +74,7 @@ class Captured:
                         and trial.expected is None
                         and trial.resize.pending is None
                         and trial.joins.pending is None
+                        and trial.joins.prediction is None
                         and trial.residual is None
                         and matches(candidate)
                     ):
