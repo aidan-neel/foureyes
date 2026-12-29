@@ -180,6 +180,8 @@ def test_cuda_dynamic_fallback_without_static_nonzero(tmp_path, monkeypatch):
     with speedup(raw, backend="cuda", imgsz=64, conf=0, cache_dir=tmp_path) as det:
         assert det._ctx._ids is None
         np.testing.assert_array_equal(det(rgb), expected)
+        for boxes in det.detect_many([rgb, rgb]):
+            np.testing.assert_array_equal(boxes, expected)
     with speedup(raw, backend="cuda", imgsz=64, conf=1, fast=False, cache_dir=tmp_path) as det:
         assert det(rgb).shape == (0, 6)
 
@@ -197,6 +199,54 @@ def test_cuda_bias_silu_matches_torch_half_rounding():
         activate(actual, bias)
         expected = torch.nn.functional.silu(x + bias)
         torch.testing.assert_close(actual, expected, atol=0, rtol=0, equal_nan=True)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA GPU")
+def test_cuda_activation_rejects_inexact_math(monkeypatch):
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import _cuda
+
+    pytest.importorskip("cuda.bindings")
+    launch = _cuda._launcher
+
+    def faulty(device, name):
+        if name == b"direct":
+            return lambda tensors, *_: tensors[0].zero_()
+        return launch(device, name)
+
+    monkeypatch.setattr(_cuda, "_launcher", faulty)
+    x = torch.randn(16, 16, dtype=torch.half, device="cuda")
+    bias = x[0].clone()
+    ref = torch.nn.functional.silu(x + bias)
+    _cuda._kernel(x.get_device())(x, bias)
+    assert torch.equal(x, ref)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA GPU")
+def test_cuda_gather_preserves_anchor_order_and_level_boundaries():
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import _cuda
+
+    pytest.importorskip("cuda.bindings")
+    device = torch.cuda.current_device()
+    gather = _cuda.gather_kernel(device)
+    for sizes in [(7,), (7, 3), (9, 5, 2), (12, 6, 3, 1), (12, 6, 3, 2, 1)]:
+        heads = [
+            torch.randn(1, s, s, c, device=device, dtype=torch.half).permute(0, 3, 1, 2)
+            for c in (4, 13, 1)
+            for s in sizes
+        ]
+        n = len(sizes)
+        rows = torch.cat(
+            [torch.cat([t[0].flatten(1).T for t in heads[k : k + n]]) for k in (0, n)], dim=1
+        )
+        ids = torch.arange(len(rows), device=device).flip(0)
+        if n > 4:
+            assert gather(heads, ids) is None
+            continue
+        assert torch.equal(gather(heads, ids), rows[ids])
+        assert gather(heads, ids[:0]).shape == (0, 17)
+        assert gather(heads, ids.new_full((128,), -1)).count_nonzero() == 0
+        heads[0] = heads[0].contiguous()
+        assert gather(heads, ids) is None
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA GPU")
@@ -381,3 +431,56 @@ def test_capture_cuda_raw_head_preserves_structure_and_owned_results(dtype):
         fast(x.double())
     with torch.cuda.stream(torch.cuda.Stream()), pytest.raises(RuntimeError, match="stream"):
         fast(x)
+
+
+def _check_many(det):
+    rng = np.random.default_rng(941)
+    sizes = [(96, 104), (96, 104), (64, 64), (79, 133), (96, 104)]
+    frames = [rng.integers(256, size=(*size, 3), dtype=np.uint8) for size in sizes]
+    expected = [det(frame) for frame in frames]
+    assert det.detect_many([]) == []
+    actual = det.detect_many((x[:, :, ::-1] for x in frames), bgr=True)
+    with pytest.raises(TypeError):
+        det.detect_many([frames[0], frames[0].astype(np.float32)])
+    np.testing.assert_array_equal(det.detect_many(frames[:1])[0], expected[0])
+    for a, b in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(a, b)
+        assert not np.shares_memory(a, det._out)
+
+
+@pytest.mark.parametrize("backend", ["cpu", "cuda"])
+@pytest.mark.parametrize("conf", [0.0, 1.0])
+def test_ordered_frames_across_empty_and_overflow_results(tmp_path, backend, conf):
+    if backend == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    with speedup(_tiny_model(), backend=backend, conf=conf, imgsz=64, cache_dir=tmp_path) as det:
+        _check_many(det)
+    with pytest.raises(RuntimeError, match="closed"):
+        det.detect_many([])
+
+
+def test_cpu_frame_pairs_and_sequential_fallback(tmp_path, monkeypatch):
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import _torch
+
+    with speedup(_tiny_model(), backend="cpu", imgsz=64, conf=0, cache_dir=tmp_path) as det:
+        threads = torch.get_num_threads()
+        for count, enabled in [(4 * threads, True), (2 * threads, False)]:
+            monkeypatch.setattr(
+                _torch.os, "sched_getaffinity", lambda _, n=count: range(n), raising=False
+            )
+            assert det._ctx.can_pair() == enabled
+            _check_many(det)
+            assert torch.get_num_threads() == threads
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires Core ML")
+@pytest.mark.parametrize("backings", [False, True])
+def test_coreml_ordered_frames(backings):
+    from pathlib import Path
+
+    bundle = Path("runs/fourspeed/models/yolo11s_ane.mlmodelc")
+    if not bundle.is_dir():
+        pytest.skip("needs M2 bundle")
+    with speedup(bundle, conf=0.01, backings=backings) as det:
+        _check_many(det)
+        assert det._ctx.spare[0].pixel.value != det._ctx.pixel.value
