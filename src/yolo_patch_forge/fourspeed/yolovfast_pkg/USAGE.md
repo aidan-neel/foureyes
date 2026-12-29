@@ -188,12 +188,26 @@ Capture checks the convolution bits before normalization
 on the example and two generated inputs. A different reduction result keeps
 the original convolution. The first use compiles these kernels in memory.
 
+For contiguous FP32 feature maps, capture can use TF32 Tensor Cores for
+eligible 1×1 convolutions on compute capability 8.0 or newer. It respects
+the cuDNN TF32 setting and checks the convolution bits and output strides
+against cuDNN on the example and two probes. A failed check keeps the
+native convolution. Capture again after changing precision settings.
+These probes can catch different reduction orders but cannot guarantee
+identical results for every possible input.
+
 When a 1×1 convolution is the only consumer of a channel concatenation,
 it can read two to four inputs directly, including aligned channels-last
-splits with different strides. For a two-input NCHW join, it can also read
+FP16 splits with different strides and contiguous FP32 planes.
+For a two-input NCHW FP16 join, it can also read
 the first input at its original resolution and apply the 2× nearest-neighbor
 resize while loading the tile. Tensors returned by the model or read by
 another operation keep their original storage and values.
+
+If the only use of class probabilities is an immediate concatenation
+with boxes, capture can write the PyTorch sigmoid result into the output
+and copy just the box coordinates. A separate consumer of those scores
+keeps the original operations.
 
 Eligible FP16 3×3 RGB convolutions with stride two can load the input tile
 once and write normalized activations in the layout the next layer uses.
