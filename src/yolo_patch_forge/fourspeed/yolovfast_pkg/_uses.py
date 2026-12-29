@@ -65,6 +65,10 @@ class Consumers:
         if side is not None:
             self.watched[StorageWeakRef(x.untyped_storage())] = self.skips, key, side
 
+    def pool_activation(self, args, key, x):
+        if args[0] is x and args[1:] == ([2, 2], [2, 2]):
+            self.watched[StorageWeakRef(x.untyped_storage())] = self.pooled, key, True
+
     def record(self, args, kwargs, out):
         self.sites.append(None)
         if not kwargs and args[1:] == (1,) and _planes(args[0], not out.is_contiguous()):

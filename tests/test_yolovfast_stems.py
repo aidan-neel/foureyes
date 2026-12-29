@@ -79,3 +79,69 @@ def test_rgb_stem_keeps_visible_or_unsupported_values(device, case):
     for a, b in zip(actual, m(x), strict=True):
         assert a.stride() == b.stride()
         assert torch.equal(a.view(torch.short), b.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("shape", [(2, 128), (32, 48), (64, 96), (416, 416)])
+@pytest.mark.parametrize("planes", [True, False])
+@pytest.mark.parametrize("activation", [nn.SiLU, nn.ReLU])
+def test_planar_rgb_pool(device, shape, planes, activation):
+    model = (
+        nn.Sequential(
+            nn.Conv2d(3, 16, 3, padding=1, bias=False),
+            nn.BatchNorm2d(16),
+            activation(inplace=True),
+            nn.MaxPool2d(2),
+        )
+        .eval()
+        .to(device=device, dtype=torch.half)
+    )
+    x = pixels(device, *shape)[0].unsqueeze(0)
+    if planes:
+        x = x.contiguous()
+    mode = _raw.RawMode(model, x)
+    with mode:
+        y = model(x)
+    assert mode.rgb_pool and mode.ready_pool is None
+    assert torch.equal(y.view(torch.short), model(x).view(torch.short))
+    fast = capture_cuda(model, x)
+    for scale in (0.0, 0.01, 1.0, 16.0):
+        x.normal_(std=scale)
+        result = fast(x)
+        reference = model(x)
+        assert result.stride() == reference.stride()
+        assert torch.equal(result.view(torch.short), reference.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("keep", ["activation", "view", "reuse", "conv", "other_pool"])
+def test_planar_rgb_pool_ignores_shared_inputs(device, keep):
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.c = nn.Conv2d(3, 16, 3, padding=1, bias=False)
+            self.bn = nn.BatchNorm2d(16)
+            self.act = nn.SiLU(inplace=True)
+            self.pool = nn.MaxPool2d(3, 2, 1) if keep == "other_pool" else nn.MaxPool2d(2)
+
+        def forward(self, x):
+            c = self.c(x)
+            a = self.act(self.bn(c))
+            y = self.pool(a)
+            if keep == "activation":
+                return y, a
+            if keep == "view":
+                return y, a.view_as(a)
+            if keep == "reuse":
+                return (y + a[:, :, ::2, ::2],)
+            if keep == "conv":
+                return y, c
+            return (y,)
+
+    model = Block().eval().to(device=device, dtype=torch.half)
+    x = pixels(device, 64, 64).contiguous()
+    mode = _raw.RawMode(model, x)
+    assert not mode.rgb_pool
+    fast = capture_cuda(model, x)
+    for a, b in zip(fast(x), model(x), strict=True):
+        assert torch.equal(a.view(torch.short), b.view(torch.short))

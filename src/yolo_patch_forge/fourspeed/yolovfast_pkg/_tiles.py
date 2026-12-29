@@ -395,4 +395,66 @@ extern "C" __global__ void NAME(const unsigned *x,const unsigned *w,const unsign
 STEM(dark16,16)
 STEM(dark32,32)
 #endif
+
+#if __CUDA_ARCH__ >= 800
+// Each thread reuses a 4x4 input patch across four neighboring outputs
+// and four filters. Round and activate each value before pooling.
+template<int X> __device__ void pool_rgb(const unsigned short *x, const unsigned short *w,
+        const float4 *stats, unsigned short *out, int width, int area, int step,
+        int delta, int inv, int act) {
+    constexpr int G=256/X, R=16/G;
+    int i=threadIdx.x;
+    int tx=i%X, ty=i/X;
+    __shared__ float patch[48][X], filter[27][17];
+    #pragma unroll
+    for(int k=i; k<432; k+=256) filter[k%27][k/27]=as_float(w[k]);
+    #pragma unroll
+    for(int k=i; k<16*X; k+=256) {
+        int tap=k/X, p=blockIdx.x*X+k%X;
+        int row=quotient(p,width,inv);
+        int y=2*row-1+tap/4, u=2*(p-row*width)-1+tap%4;
+        int a=y*2*width+u;
+        bool inside=unsigned(u)<2*width && unsigned(a)<area;
+        #pragma unroll
+        for(int j=0;j<3;++j)
+            patch[j*16+tap][k%X]=inside ? as_float(x[a*step+j*delta]) : 0.f;
+    }
+    __syncthreads();
+    float z[R][4]={};
+    #pragma unroll
+    for(int k=0;k<27;++k){
+        int t=(k/9)*16+4*(k%9/3)+k%3;
+        #pragma unroll
+        for(int j=0;j<R;++j){
+            float weight=filter[k][ty+j*G];
+            #pragma unroll
+            for(int q=0;q<4;++q)
+                z[j][q]=__fmaf_rn(weight,patch[t+q/2*4+q%2][tx],z[j][q]);
+        }
+    }
+    int p=blockIdx.x*X+tx;
+    #pragma unroll
+    for(int j=0;j<R;++j) {
+        int ch=ty+j*G;
+        unsigned v=0;
+        #pragma unroll
+        for(int q=0;q<4;++q) {
+            unsigned h=as_half(z[j][q]);
+            if (act<0) {
+                int pos=2*p+2*width*(quotient(p,width,inv)+q/2)+q%2;
+                out[ch*area+pos]=h;
+            } else {
+                h=normalize(h,stats[ch],act);
+                v=q ? select_max(v,h) : h;
+            }
+        }
+        if(act>=0) out[ch*(area/4)+p]=v;
+    }
+}
+extern "C" __global__ void pool_rgb64(const unsigned short *x,const unsigned short *w,
+        const float4 *s,unsigned short *y,int count,int width,int area,
+        int step,int delta,int inv,int act) {
+    pool_rgb<64>(x,w,s,y,width,area,step,delta,inv,act);
+}
+#endif
 """
