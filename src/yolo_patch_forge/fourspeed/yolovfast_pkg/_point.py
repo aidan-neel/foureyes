@@ -142,13 +142,6 @@ template<bool Trans> __device__ uint4 read4(const uint4 *p) {
     return a;
 }
 
-__device__ void product(uint4 a, unsigned b0, unsigned b1, float4 &s) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
-                 "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
-            : "+f"(s.x),"+f"(s.y),"+f"(s.z),"+f"(s.w)
-            : "r"(a.x),"r"(a.y),"r"(a.z),"r"(a.w),"r"(b0),"r"(b1));
-}
-
 // Permute 16-byte vectors so the eight rows of a matrix load hit distinct banks.
 template<int Pitch> __device__ int index(int r, int c) {
     return r*Pitch + (c ^ ((Pitch==4 ? r/2 : r) & (Pitch-1)));

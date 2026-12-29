@@ -80,7 +80,10 @@ class Captured:
                         mode = trial
                         # Graph replay reads the packed statistics at fixed addresses.
                         self._norms = trial.layers
-                        self._packed = trial.packed
+                        self._packed = dict(trial.packed)
+                        self._packed.update(
+                            (w, (f, True)) for w, f in trial.stems.items() if f is not None
+                        )
                         self._leaky_count = len(trial.leaky)
                     del candidate
             self._graph = torch.cuda.CUDAGraph()
