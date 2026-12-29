@@ -170,6 +170,24 @@ __device__ int mix(int a, int b, int fraction) {
     return a + (((b - a) * fraction + 32768) >> 16);
 }
 
+extern "C" __global__ void compact(const unsigned char *src, unsigned short *dst,
+        int n, int width, int rows, int stride, int swap) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int row = i / width, col = i % width;
+    int start = (row*rows*width + col)*rows*4;
+    #pragma unroll
+    for (int k = 0; k < 3; ++k) {
+        int a = start + (swap ? 2-k : k), v = src[a];
+        if (rows == 2) {
+            int b = a + width*8;
+            int top = (v + src[a+3] + 1) >> 1, bot = (src[b] + src[b+3] + 1) >> 1;
+            v = (top + bot + 1) >> 1;
+        }
+        dst[row*stride + col*3 + k] = as_half(v * (1.f / 255.f));
+    }
+}
+
 extern "C" __global__ void resize(const unsigned char *src, unsigned short *dst,
         const long long *a, const long long *b, const int *frac,
         const long long *y, const long long *z, const int *t,

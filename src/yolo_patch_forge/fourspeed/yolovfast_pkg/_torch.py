@@ -287,6 +287,7 @@ class Letterbox:
             with suppress(*_OPTIONAL_CUDA_ERRORS):
                 from ._cuda import _launcher
 
+                self._compact = _launcher(torch.cuda.current_device(), b"compact")
                 self._resize_kernel = _launcher(torch.cuda.current_device(), b"resize")
 
     def _resize_exact(self, dest, swap, height, pairs):
@@ -320,6 +321,21 @@ class Letterbox:
         x = mix(source.flatten(1), 1, a, b, frac)
         return mix(x, 0, y, z, t).view(nh, nw, 3)
 
+    @staticmethod
+    def _pack_samples(arr, upload, factor, rows):
+        # Copy the central RGB pixel or pair as one 4- or 8-byte word.
+        # A factor >= 3 leaves at least one more pixel before the row ends.
+        pitch = arr.shape[1] * 3
+        word = np.uint32 if rows == 1 else np.uint64
+        src = np.ndarray(
+            (upload.shape[0] // rows, rows, upload.shape[1]),
+            dtype=word,
+            buffer=arr,
+            offset=((factor - rows) // 2) * (pitch + 3),
+            strides=(pitch * factor, pitch, 3 * factor),
+        )
+        upload.view(word).reshape(src.shape)[:] = src
+
     def __call__(self, m, arr, swap, transfer=None):
         size, h, w = self.size, *arr.shape[:2]
         ratio = size / max(w, h)
@@ -332,15 +348,23 @@ class Letterbox:
             self.last = (nw, nh)
         # Bound the pinned upload buffer for large camera frames.
         factor = w // nw
-        centers = (
-            self.is_cuda
-            and self.exact
-            and factor > 1
-            and factor % 2
-            and (w, h) == (factor * nw, factor * nh)
+        dest = m.input[0, :, top : top + nh, left : left + nw]
+        regular = (w, h) == (factor * nw, factor * nh)
+        compact = (
+            self._resize_kernel
+            and factor >= 3
+            and regular
+            and arr.flags.c_contiguous
+            and dest.dtype == torch.float16
+            and dest.stride(0) == 1
+            and dest.stride(2) == 3
         )
+        centers = self.is_cuda and self.exact and factor > 1 and factor % 2 and regular
         pairs = None
-        if centers:
+        rows = 1 if factor % 2 else 2
+        if compact:
+            h, w = rows * nh, nw
+        elif centers:
             h, w = nh, nw
         elif self.is_cuda and self.exact and h > 3 * nh and 2 * nh * w <= 9 * size**2:
             pairs = _row_pairs(h, nh)
@@ -348,14 +372,16 @@ class Letterbox:
         elif (nw, nh) != (w, h) and (not self.is_cuda or (self.exact and w * h > 9 * size**2)):
             arr = _resize(arr, nw, nh)
             h, w = nh, nw
-        dest = m.input[0, :, top : top + nh, left : left + nw]
         if self.is_cuda:
-            if self._pinned is None or self._pinned.shape != (h, w, 3):
-                self._pinned = torch.empty((h, w, 3), dtype=torch.uint8, pin_memory=True)
-                self._gpu_u8 = torch.empty((h, w, 3), dtype=torch.uint8, device=self.device)
+            shape = (h, w, 4 * rows if compact else 3)
+            if self._pinned is None or self._pinned.shape != shape:
+                self._pinned = torch.empty(shape, dtype=torch.uint8, pin_memory=True)
+                self._gpu_u8 = torch.empty(shape, dtype=torch.uint8, device=self.device)
                 transfer = None  # The allocator can reuse storage from the current stream.
             upload = self._pinned.numpy()
-            if centers:
+            if compact:
+                self._pack_samples(arr, upload, factor, rows)
+            elif centers:
                 _sample_centers(arr, upload, factor)
             elif pairs is not None:
                 np.take(arr, pairs[0], axis=0, out=upload, mode="clip")
@@ -367,6 +393,9 @@ class Letterbox:
                 with torch.cuda.stream(transfer):
                     self._gpu_u8.copy_(self._pinned, non_blocking=True)
                 torch.cuda.current_stream(self.device).wait_stream(transfer)
+            if compact:
+                self._compact((self._gpu_u8, dest), nw * nh, nw, rows, dest.stride(1), int(swap))
+                return
             pixels = self._gpu_u8
             if self.exact and (nw, nh) != (w, h):
                 pixels = self._resize_exact(dest, swap, arr.shape[0], pairs)
