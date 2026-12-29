@@ -62,18 +62,28 @@ def _transpose(x, to_pixels, norm=None, skip=None):
     rows, cols = (c, h * w) if to_pixels else (h * w, c)
     fmt = torch.channels_last if to_pixels else torch.contiguous_format
     out = torch.empty_like(x, memory_format=fmt)
-    width = (cols + 63) // 64
-    tiles = width * ((rows + 63) // 64)
-    params = tiles * 256, rows // 4, cols // 4, width, (2**31 - 1) // width
+    name = b"transpose64"
+    tile_h, tile_w = 64, 64
+    tensors, tail = (x, out), ()
     if norm is None:
-        _launcher(x.get_device(), b"transpose64")((x, out), *params)
+        if to_pixels and c <= 32 and h * w >= 6400:
+            name, tile_h = b"transpose_slim", 32
     else:
         stats, act = norm
-        kernel = b"norm_transpose" if to_pixels else b"transpose_norm"
-        if skip is None:
-            _launcher(x.get_device(), kernel)((x, out, stats), *params, act)
-        else:
-            _launcher(x.get_device(), b"transpose_add")((x, out, stats, skip), *params, act)
+        tensors, tail = (x, out, stats), (act,)
+        name = b"norm_transpose" if to_pixels else b"transpose_norm"
+        if skip is not None:
+            tensors += (skip,)
+            name = b"transpose_add"
+        if not to_pixels and c <= (32 if skip is not None else 16) and h * w >= 25600:
+            tile_w = 16
+            name = b"transpose_slim_add" if skip is not None else b"transpose_slim_norm"
+    threads = tile_h * tile_w // 16
+    width = (cols + tile_w - 1) // tile_w
+    tiles = width * ((rows + tile_h - 1) // tile_h)
+    _launcher(x.get_device(), name, threads)(
+        tensors, tiles * threads, rows // 4, cols // 4, width, (2**31 - 1) // width, *tail
+    )
     return out
 
 
