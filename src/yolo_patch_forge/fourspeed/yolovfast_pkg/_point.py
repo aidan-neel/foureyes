@@ -225,7 +225,8 @@ __device__ void fetch16(uint4 *dst, const uint4 *src) {
 
 enum Layout { Planes, PackedOutput, ChannelsLast };
 
-enum Input { Dense, Joined, Expanded, Grid, GridJoin, Head, Tail, TailJoin };
+enum Input { Dense, Joined, Expanded, Grid, GridJoin, Head, Rolled, Tail, TailJoin };
+// Head and the following variants use padded filter rows and must mask both tails.
 struct Sources {
     const uint4 *b,*c,*d;
     int i,j,k,base,sa,sb,sc,sd;
@@ -235,7 +236,8 @@ template<int M, int N, Layout Mode, Input Join, int Threads, bool Edge>
 __device__ void stage(uint4 *sm, const uint4 *weights,
         const uint4 *image, int k, int pitch, int offset, Sources parts) {
     // Some cuDNN kernels accumulate the incomplete K tile first.
-    if ((Join==Tail || Join==TailJoin) && parts.sb) offset = offset ? offset-4 : k-4;
+    if (Join==Rolled || ((Join==Tail || Join==TailJoin) && parts.sb))
+        offset = offset ? offset-4 : k-4;
     constexpr bool pack = Mode!=Planes;
     uint4 *a = pack ? sm+M*4 : sm;
     uint4 *b = pack ? sm : sm+M*4;
@@ -299,7 +301,7 @@ __device__ void stage(uint4 *sm, const uint4 *weights,
             int vi=t%V;
             if(Edge && parts.base+vi>=pitch) vi=0;
             auto dst=b+index<V>(t/V,t%V);
-            if ((Join==Head || Join==Tail || Join==TailJoin) && ch>=parts.sa)
+            if ((Join>=Head) && ch>=parts.sa)
                 *dst=make_uint4(0,0,0,0);
             else fetch16(dst,p+vi);
         }
@@ -380,9 +382,9 @@ __device__ void point(const uint4 *x, const uint4 *weight,
             float4 v = acc[r][c];
             #pragma unroll
             for (int i=0; i<2; ++i) {
-                if ((Join==Head || Join==Tail || Join==TailJoin) && m+i*8>=channels) continue;
+                if ((Join>=Head) && m+i*8>=channels) continue;
                 unsigned lo = as_half(i?v.z:v.x), hi = as_half(i?v.w:v.y);
-                if (Join==Head && act>=0) {
+                if ((Join==Head || Join==Rolled) && act>=0) {
                     // The native path rounds to half before adding the bias.
                     float b=as_float(((const unsigned short*)stats)[m+i*8]);
                     lo=as_half(as_float(lo)+b);
@@ -466,6 +468,7 @@ extern "C" __global__ void NAME(const uint4*x,const uint4*w,const float4*s,unsig
 PARTIAL(point_head32,32,64,2,256,Head)
 PARTIAL(point_head64,64,64,2,256,Head)
 PARTIAL(point_head128,32,128,2,256,Head)
+PARTIAL(point_rolled,32,128,2,256,Rolled)
 PARTIAL(point_tail16,16,64,1,128,Tail)
 PARTIAL(point_tail32,32,64,2,256,Tail)
 PARTIAL(point_tail64,64,64,2,256,Tail)
