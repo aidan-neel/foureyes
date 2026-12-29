@@ -49,6 +49,7 @@ class Model:
                 for _ in range(3):
                     outputs = self._model(self.input)
                 torch.cuda.synchronize(self.device)
+        del model  # The unfrozen module can keep the original weight storage alive.
         shapes = [tuple(int(d) for d in t.shape) for t in outputs]
         self.meta = load_meta(path, size, shapes)
         self._ids = None

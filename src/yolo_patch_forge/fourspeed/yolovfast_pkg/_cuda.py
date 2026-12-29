@@ -151,6 +151,10 @@ class _Fuse(TorchDispatchMode):
         return func(*args, **(kwargs or {}))
 
 
+def _restore_contiguous(weight):
+    weight.set_(weight.contiguous())
+
+
 def prepare(model, image, reference):
     def matches(outputs):
         return all(torch.equal(a, b) for a, b in zip(outputs, reference, strict=True))
@@ -162,7 +166,12 @@ def prepare(model, image, reference):
     with ExitStack() as rollback:
         for weight, pack in profile.layouts.items():
             if pack and not weight.is_contiguous(memory_format=torch.channels_last):
-                rollback.callback(weight.set_, weight.detach())
+                # Repacking is lossless. Recreate ordinary OIHW weights only on
+                # rollback instead of keeping a second model in device memory.
+                if weight.is_contiguous():
+                    rollback.callback(_restore_contiguous, weight)
+                else:
+                    rollback.callback(weight.set_, weight.detach())
                 weight.set_(weight.contiguous(memory_format=torch.channels_last))
         if not matches(model(image)):
             return None

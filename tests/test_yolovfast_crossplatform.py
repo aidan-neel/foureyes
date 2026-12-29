@@ -231,7 +231,7 @@ def test_layout_mismatch_rolls_back_before_capture():
     layer = torch.nn.Conv2d(3, 8, 3)
     image = torch.ones((1, 3, 8, 8)).contiguous(memory_format=torch.channels_last)
     model = torch.jit.trace(layer.eval(), image)
-    original = model.weight.data_ptr(), model.weight.stride()
+    original = model.weight.clone()
     layouts = []
 
     def forward(x):
@@ -240,7 +240,7 @@ def test_layout_mismatch_rolls_back_before_capture():
 
     assert prepare(forward, image, (model(image) + 1,)) is None
     assert layouts == [False, True]
-    assert (model.weight.data_ptr(), model.weight.stride()) == original
+    torch.testing.assert_close(model.weight, original, rtol=0, atol=0, check_stride=True)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="requires Core ML and Metal")
