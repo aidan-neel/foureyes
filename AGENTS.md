@@ -6,7 +6,7 @@ Read this file and `.context/` before starting any non-trivial defense, training
 - **Dev repo**: `/home/aneel/yolo-patch-forge` (GitHub remote: `aidan-neel/foureyes`, private).
 - **Live Forge worktree**: `/home/aneel/yolo-patch-forge-live` (detached HEAD synced to `origin/main`, served by `yolo-patch-forge-ui.service` at `http://127.0.0.1:8097` / `https://forge.aneel.dev`).
 - **GPU**: Single local NVIDIA RTX 3060 (12 GB VRAM). Always keep GPU clean/unloaded when idle and never run GPU work inside read-only audit subagents (`CUDA_VISIBLE_DEVICES=""`).
-- **Target deployment hardware**: Apple Silicon **M5 Pro** (`mps` FP16 + CoreML ANE via fused TorchScript) inside a node-based Localizer flow platform (zero `ultralytics` / `yolo11n.pt` dependency in v4+).
+- **Deployment targets**: Apple Silicon (Core ML), NVIDIA CUDA (PyTorch) and CPU fallback. The M5 Pro Localizer flow is one deployment. Keep inference independent of Ultralytics and separate YOLO checkpoints.
 
 ## Preferred Multi-Model Orchestration Stack
 When the user enables delegation for ML / defense hill-climbing or multi-slice work, use this exact stack (details & option schemas in `.context/STACK_AND_WORKFLOW.md`):
@@ -25,6 +25,7 @@ When the user enables delegation for ML / defense hill-climbing or multi-slice w
 4. **Recall-first & human-readable metrics**: User prefers false positives over false negatives and slightly larger masks over too small (`gray` and `svd80` fills are preferred). Always report plain-English metrics (`Recall`, `F1`, `AUROC`, `mIoU`, `FPR`, `FPS`) and verify detections visually via rendered PNG contact sheets.
 5. **Repo hygiene**: All Python files `<= 500` lines (`bash scripts/check-file-length.sh`), `ruff check` & `ruff format --check`, `pytest` CPU tests, and for web changes `tsc --noEmit`, `biome check`, `vite build`.
 6. **Keep `README.md` empty**: `README.md` must remain completely empty (0 bytes). Never write content into `README.md` or regenerate a README.
+7. **Ship both backends for both packages**: Every Foureyes and yolovfast release must ship one ZIP per package containing both the Apple Silicon Core ML and NVIDIA CUDA TorchScript models, plus CPU fallback. Preserve automatic backend selection and explicit overrides. Do not publish a single-platform release. Before publishing, run `python -I scripts/check_release_backends.py <zip> --expect coreml` on Apple Silicon and `--expect cuda` on an NVIDIA system against the same ZIP digest. Check `--expect cpu` with CUDA hidden. Include both platforms in the release notes.
 
 ## Context Folder Index
 - [STACK_AND_WORKFLOW.md](.context/STACK_AND_WORKFLOW.md) — Exact delegate provider/model/option configs, research log rules, Forge deploy & GitHub Release commands.
