@@ -1,33 +1,38 @@
 """CUDA tiles used by the raw PyTorch capture path."""
 
 SOURCE = b"""
-// Each block loads a single plane with a three-pixel halo. Neighboring
+__device__ float sample_value(unsigned short x) { return as_float(x); }
+__device__ float sample_value(float x) { return x; }
+__device__ void store_value(unsigned short *p, float x) { *p = as_half(x); }
+__device__ void store_value(float *p, float x) { *p = x; }
+
+// Each block loads a single plane with a halo. Neighboring
 // outputs share coefficients but accumulate in PyTorch's row-major order.
-template<int T, int R> __device__ void stencil7(const unsigned short *src,
-        const unsigned short *filter, const unsigned short *bias, unsigned short *dst,
+template<int K, int T, int R, class F> __device__ void stencil(const F *src,
+        const F *filter, const F *bias, F *dst,
         int h, int grid, int inv, int biased) {
-    constexpr int W = T+6;
-    __shared__ float image[W*W], weights[49];
+    constexpr int W = T+K-1;
+    __shared__ float image[W*W], weights[K*K];
     int line = quotient(blockIdx.x, grid, inv), ch = quotient(line, grid, inv);
     int x0 = (blockIdx.x-line*grid)*T, y0 = (line-ch*grid)*T;
     int i = threadIdx.x;
-    if (i<49) weights[i] = as_float(filter[ch*49+i]);
+    if (i<K*K) weights[i] = sample_value(filter[ch*K*K+i]);
     #pragma unroll
     for (int j=i; j<W*W; j+=256) {
-        int y = y0+j/W-3, x = x0+j%W-3;
-        image[j] = unsigned(y)<h && unsigned(x)<h ? as_float(src[(ch*h+y)*h+x]) : 0.f;
+        int y = y0+j/W-K/2, x = x0+j%W-K/2;
+        image[j] = unsigned(y)<h && unsigned(x)<h ? sample_value(src[(ch*h+y)*h+x]) : 0.f;
     }
     __syncthreads();
     if (i >= T*T/(R*2)) return;
     int y = i/(T/2)*R, x = i%(T/2)*2;
     float sum[R][2];
     #pragma unroll
-    for (int r=0; r<R; ++r) sum[r][0] = sum[r][1] = biased ? as_float(bias[ch]) : 0.f;
+    for (int r=0; r<R; ++r) sum[r][0] = sum[r][1] = biased ? sample_value(bias[ch]) : 0.f;
     #pragma unroll
-    for (int dy=0; dy<7; ++dy) {
+    for (int dy=0; dy<K; ++dy) {
         #pragma unroll
-        for (int dx=0; dx<7; ++dx) {
-            float weight = weights[dy*7+dx];
+        for (int dx=0; dx<K; ++dx) {
+            float weight = weights[dy*K+dx];
             #pragma unroll
             for (int r=0; r<R; ++r) {
                 int j = (y+dy+r)*W+x+dx;
@@ -39,19 +44,29 @@ template<int T, int R> __device__ void stencil7(const unsigned short *src,
     #pragma unroll
     for (int r=0; r<R; ++r) {
         int j = (ch*h+y0+y+r)*h+x0+x;
-        dst[j] = as_half(sum[r][0]);
-        dst[j+1] = as_half(sum[r][1]);
+        store_value(dst+j, sum[r][0]);
+        store_value(dst+j+1, sum[r][1]);
     }
 }
 
 extern "C" __global__ void plane7_small(const unsigned short *src, const unsigned short *w,
         const unsigned short *b, unsigned short *out, int n, int h, int g, int inv, int biased) {
-    stencil7<20,2>(src, w, b, out, h, g, inv, biased);
+    stencil<7,20,2>(src, w, b, out, h, g, inv, biased);
 }
 
 extern "C" __global__ void plane7_large(const unsigned short *src, const unsigned short *w,
         const unsigned short *b, unsigned short *out, int n, int h, int g, int inv, int biased) {
-    stencil7<40,4>(src, w, b, out, h, g, inv, biased);
+    stencil<7,40,4>(src, w, b, out, h, g, inv, biased);
+}
+
+extern "C" __global__ void plane3_small(const float *src, const float *w,
+        const float *b, float *out, int n, int h, int g, int inv, int biased) {
+    stencil<3,20,2>(src, w, b, out, h, g, inv, biased);
+}
+
+extern "C" __global__ void plane3_large(const float *src, const float *w,
+        const float *b, float *out, int n, int h, int g, int inv, int biased) {
+    stencil<3,40,4>(src, w, b, out, h, g, inv, biased);
 }
 
 __device__ uint2 norm4_tile(uint2 v, float4 p, int act) {

@@ -4,7 +4,7 @@ import torch
 from torch.multiprocessing.reductions import StorageWeakRef
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from ._cuda import _AVG, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher, _plane7
+from ._cuda import _AVG, _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher, _plane_conv
 from ._spatial import _expand2, _pool
 
 _BN = torch.ops.aten.batch_norm.default
@@ -187,8 +187,8 @@ def _leaky_matches(args, before, after, generator):
     return exact(_bias_leaky(probe), expected, _LEAKY(expected, 0.1))
 
 
-def _matches_plane7(args, expected, generator):
-    candidate = _plane7(args)
+def _matches_plane_conv(args, expected, generator):
+    candidate = _plane_conv(args)
     if candidate is None or candidate.stride() != expected.stride():
         return False
     if not torch.equal(candidate.view(torch.short), expected.view(torch.short)):
@@ -201,7 +201,7 @@ def _matches_plane7(args, expected, generator):
     if b is not None and ((b == 0) & b.signbit()).any():
         return False
     probe = (torch.empty_like(args[0]).normal_(generator=generator), *args[1:])
-    return torch.equal(_plane7(probe).view(torch.short), _CONV(*probe).view(torch.short))
+    return torch.equal(_plane_conv(probe).view(torch.short), _CONV(*probe).view(torch.short))
 
 
 class _Trace(TorchDispatchMode):
@@ -231,9 +231,9 @@ class _Trace(TorchDispatchMode):
         self.planes = {
             m.weight
             for m in model.modules()
-            if isinstance(m, torch.nn.Conv2d) and m.groups > 1 and m.kernel_size == (7, 7)
+            if isinstance(m, torch.nn.Conv2d) and m.groups > 1 and m.kernel_size in ((3, 3), (7, 7))
         }
-        self.depth7 = set()
+        self.depthwise = set()
         self.packed = {}
         self.leaky = set()
         self.disposable = set()
@@ -291,9 +291,9 @@ class _Trace(TorchDispatchMode):
         elif func is _CONV and not kwargs and args[1] in self.planes:
             w = args[1]
             if w in self.seen:
-                self.depth7.discard(w)
-            elif _matches_plane7(args, out, self.generator):
-                self.depth7.add(w)
+                self.depthwise.discard(w)
+            elif _matches_plane_conv(args, out, self.generator):
+                self.depthwise.add(w)
             self.seen.add(w)
         elif func is _CONV and not kwargs and args[1:3] in self.convs:
             if args[1:3] in self.seen:
@@ -366,7 +366,7 @@ class RawMode(_Fuse):
         ):
             with trace:
                 model(image)
-        self.depth7 = trace.depth7
+        self.depthwise = trace.depthwise
         self.packed = trace.packed
         self.leaky = trace.leaky
         self.disposable = trace.disposable & self.leaky
@@ -426,8 +426,8 @@ class RawMode(_Fuse):
             if out is not None:
                 self.used = True
                 return out
-        if func is _CONV and not kwargs and args[1] in self.depth7:
-            result = _plane7(args)
+        if func is _CONV and not kwargs and args[1] in self.depthwise:
+            result = _plane_conv(args)
             if result is not None:
                 self.used = True
                 return result
