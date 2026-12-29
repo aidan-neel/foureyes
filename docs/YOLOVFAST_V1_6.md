@@ -1,5 +1,7 @@
 # yolovfast 1.6 benchmark
 
+[See the v1.7 CUDA benchmark](YOLOVFAST_V1_7.md) for rounds 23–27 and paired single-frame and grouped throughput.
+
 On an RTX 3060, **all 59 pretrained detectors** processed eight-frame groups faster than [v1.5](YOLOVFAST_V1_5.md) at both source sizes. Median throughput rose **15.52% at 720p and 37.02% at 4K**. Single calls on CUDA gained about 2.4%. Median grouped gains were **+8.97% on the Apple M2 at 4K** and **+67.59% on the Ryzen 5 5600 at 720p**. The [359-row CSV](yolovfast_v16_measurements.csv) preserves the first measurements and all follow-ups separately.
 
 ## Using the faster path
