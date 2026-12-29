@@ -132,6 +132,21 @@ extern "C" __global__ void bias_leaky(uint2 *src, const unsigned *bias, uint2 *o
                         leaky(v.y) | (leaky(v.y >> 16) << 16));
 }
 
+extern "C" __global__ void bias_leaky8(uint4 *src, const uint4 *bias, uint4 *out,
+        int n, int width, int inv) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint4 a = src[i], b = bias[i - quotient(i,width,inv)*width], result;
+    #pragma unroll
+    for (int j = 0; j < 4; j++) {
+        unsigned v = add_bias(((unsigned*)&a)[j], ((unsigned*)&b)[j]);
+        ((unsigned*)&a)[j] = v;
+        ((unsigned*)&result)[j] = leaky(v) | (leaky(v >> 16) << 16);
+    }
+    src[i] = a;
+    out[i] = result;
+}
+
 __device__ unsigned normalize(unsigned short bits, float4 p, int activation) {
     float value = __fmul_rn(__fsub_rn(as_float(bits), p.x), p.y);
     // PyTorch materializes the normalized half before the activation.

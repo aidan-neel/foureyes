@@ -207,9 +207,15 @@ def _bias_leaky(args):
     ):
         raise RuntimeError("Expected aligned channels-last FP16 convolution output")
     after = torch.empty_like(before)
-    width = bias.numel() // 4
-    _launcher(x.get_device(), b"bias_leaky")(
-        (before, bias, after), before.numel() // 4, width, (2**31 - 1) // width
+    wide = (
+        before.numel() >= 131072
+        and bias.numel() % 8 == 0
+        and before.data_ptr() % 16 == bias.data_ptr() % 16 == 0
+    )
+    kernel, k = (b"bias_leaky8", 8) if wide else (b"bias_leaky", 4)
+    width = bias.numel() // k
+    _launcher(x.get_device(), kernel)(
+        (before, bias, after), before.numel() // k, width, (2**31 - 1) // width
     )
     return before, after
 
