@@ -16,11 +16,22 @@ def _key(args):
 
 
 def _normalize(x, stats, activation=0):
-    if x.ndim != 4 or x.size(0) != 1 or not x.is_cuda or x.dtype != torch.half:
+    if x.ndim != 4 or x.size(0) != 1 or not x.is_cuda or x.dtype not in (torch.half, torch.float):
         return None
     if not 0 < x.numel() < 2**31 or x.size(1) != len(stats) or stats.device != x.device:
         return None
-    if x.is_contiguous():
+    if x.dtype == torch.float:
+        # The channels-last FP32 cuDNN path uses a different affine evaluation.
+        area = x.size(2) * x.size(3)
+        if (
+            not x.is_contiguous()
+            or x.is_contiguous(memory_format=torch.channels_last)
+            or area % 4
+            or x.data_ptr() % 16
+        ):
+            return None
+        name, width, k = b"norm_float", area // 4, 4
+    elif x.is_contiguous():
         # Keep every vector within one channel, including odd classification grids.
         area = x.size(2) * x.size(3)
         k = next(k for k in (8, 4, 2, 1) if area % k == 0 and x.data_ptr() % (2 * k) == 0)
@@ -59,7 +70,13 @@ class _Trace(TorchDispatchMode):
         # Only in-place activations replace the normalization result for every
         # consumer. An out-of-place call may also return the unactivated tensor.
         if self.last and func in _ACT and not kwargs and args[0] is self.last[0]:
-            self.activations[self.last[1]] = _ACT[func]
+            _, key, probe = self.last
+            stats = self.layers[key]
+            act = _ACT[func]
+            if probe.dtype == torch.half or torch.equal(
+                _normalize(probe, stats, act), func(_normalize(probe, stats))
+            ):
+                self.activations[key] = act
         self.last = None
         if func is not _BN or kwargs:
             return out
@@ -72,7 +89,7 @@ class _Trace(TorchDispatchMode):
         self.seen.add(key)
         w, b, mean, var, eps = key
         x = args[0]
-        if any(t is None or t.dtype != torch.half or t.ndim != 1 for t in key[:4]):
+        if any(t is None or t.dtype != x.dtype or t.ndim != 1 for t in key[:4]):
             return out
         stats = torch.stack((mean.float(), w.float(), (var.float() + eps).rsqrt(), b.float()), 1)
         # Compare before activation so saturation cannot hide a rounding change.
@@ -81,7 +98,7 @@ class _Trace(TorchDispatchMode):
             probe = torch.empty_like(x).normal_(generator=self.generator)
             if torch.equal(_normalize(probe, stats), func(probe, *args[1:])):
                 self.layers[key] = stats
-                self.last = out, key
+                self.last = out, key, probe
         return out
 
 
@@ -95,7 +112,7 @@ class RawMode(_Fuse):
         self.layers = trace.layers
         self.activations = trace.activations
         self.expected = None
-        if self.activations and not _kernel(image.get_device())[1]:
+        if image.dtype == torch.half and self.activations and not _kernel(image.get_device())[1]:
             self.activations.clear()
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):

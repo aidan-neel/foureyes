@@ -61,20 +61,19 @@ class Captured:
                     )
 
                 mode = nullcontext()
-                if example.dtype == torch.float16:
-                    with suppress(*_OPTIONAL_CUDA_ERRORS):
-                        from ._raw import RawMode
+                with suppress(*_OPTIONAL_CUDA_ERRORS):
+                    from ._raw import RawMode
 
-                        self._input.copy_(example)
-                        trial = RawMode(model, self._input)
-                        self._input.copy_(example)
-                        with trial:
-                            candidate = model(self._input)
-                        if trial.used and trial.expected is None and matches(candidate):
-                            mode = trial
-                            # Graph replay reads the packed statistics at fixed addresses.
-                            self._norms = trial.layers
-                        del candidate
+                    self._input.copy_(example)
+                    trial = RawMode(model, self._input)
+                    self._input.copy_(example)
+                    with trial:
+                        candidate = model(self._input)
+                    if trial.used and trial.expected is None and matches(candidate):
+                        mode = trial
+                        # Graph replay reads the packed statistics at fixed addresses.
+                        self._norms = trial.layers
+                    del candidate
             self._graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(self._graph, stream=stream), mode:
                 self._output = model(self._input)
