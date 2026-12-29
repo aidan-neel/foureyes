@@ -77,7 +77,7 @@ def _kernel(device):
     same = (bits == table.view(torch.int16)) | (values.isnan() & table.isnan())
     if not same.all().item():
         lookup = _launcher(device, b"activate")
-        return lambda x, b: lookup((x, b, table), x.numel() // 2, b.numel() // 2)
+        return (lambda x, b: lookup((x, b, table), x.numel() // 2, b.numel() // 2)), False
 
     def activate(x, b):
         # Wide loads save address arithmetic but leave small layers with too few warps.
@@ -88,7 +88,7 @@ def _kernel(device):
         width = c // k
         direct[k]((x, b), n // k, width, (2**31 - 1) // width)
 
-    return activate
+    return activate, True
 
 
 def gather_kernel(device):
@@ -262,10 +262,57 @@ class _Profile(TorchDispatchMode):
         return result
 
 
+def _depthwise(args, fuse):
+    x, w, bias, stride, pad, dilation, transposed, _, groups = args[:9]
+    k = w.size(2)
+    if (
+        not _packed(x)
+        or x.size(1) != x.stride(3)
+        or x.size(2) != x.size(3)
+        or x.size(2) % 4
+        or x.size(1) != groups
+        or w.shape != (groups, 1, k, k)
+        or k not in (3, 7)
+        or transposed
+        or stride != [1, 1]
+        or dilation != [1, 1]
+        or pad != [k // 2] * 2
+        or bias is None
+        or bias.shape != (groups,)
+        or not bias.is_contiguous()
+        or bias.data_ptr() % 4
+        or w.dtype != torch.float16
+        or bias.dtype != torch.float16
+    ):
+        return None
+    packed = w.reshape(groups, -1).T.contiguous()
+    launch = _launcher(x.get_device(), f"depth{k}".encode())
+
+    def convolve(image, offset):
+        out = torch.empty_like(image)
+        launch(
+            (image, packed, offset, out), image.numel() // 8, groups // 2, image.size(2), int(fuse)
+        )
+        return out
+
+    # A flat warmup image may hide an accumulation-order difference. Also
+    # probe this layer with varied data without advancing the caller's RNG.
+    generator = torch.Generator(device=x.device).manual_seed(17)
+    probe = torch.empty_like(x).normal_(generator=generator)
+    for image in (probe, x):
+        ref = _CONV(image, *args[1:])
+        if fuse:
+            ref = torch.nn.functional.silu(ref)
+        if not torch.equal(convolve(image, bias), ref):
+            return None
+    return convolve
+
+
 class _Fuse(TorchDispatchMode):
     def __init__(self, pairs, launch):
         super().__init__()
         self.pairs, self.launch = pairs, launch
+        self.depthwise = {}
         self.pending = None
         self.used = False
 
@@ -275,9 +322,22 @@ class _Fuse(TorchDispatchMode):
             self.pending = None
             if func is not _SILU or args[0] is not x:
                 raise RuntimeError("Unexpected operation after convolution")
-            self.launch(x, bias)
+            if bias is not None:
+                self.launch(x, bias)
             self.used = True
             return x
+        if func is _CONV and not kwargs and args[1] in self.depthwise:
+            weight = args[1]
+            fuse = weight in self.pairs
+            if self.depthwise[weight] is None:
+                self.depthwise[weight] = _depthwise(args, fuse)
+            if self.depthwise[weight] is not None:
+                out = self.depthwise[weight](args[0], args[2])
+                if fuse:
+                    self.pending = out, None
+                self.used = True
+                return out
+            del self.depthwise[weight]
         if func is _CONV and args[1] in self.pairs:
             x, weight, bias, *rest = args
             # cuDNN needs dense input. Pack split channels in 16-byte vectors
@@ -324,7 +384,12 @@ def prepare(model, image, reference):
         if not matches(model(image)):
             return None
         rollback.pop_all()
-    mode = _Fuse(profile.pairs, _kernel(image.get_device()) if profile.pairs else None)
+    launch, direct = _kernel(image.get_device()) if profile.pairs else (None, False)
+    mode = _Fuse(profile.pairs, launch)
+    if direct:
+        # Only single-use static weights owned by the private detection graph.
+        mode.depthwise = {w: None for w, pack in profile.layouts.items() if pack and w.size(1) == 1}
+
     with mode:
         outputs = model(image)
     if not mode.used or mode.pending or not matches(outputs):

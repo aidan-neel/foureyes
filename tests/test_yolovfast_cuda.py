@@ -36,7 +36,8 @@ def test_vector_silu_and_fallback(device, monkeypatch, fault):
         return call
 
     monkeypatch.setattr(_cuda, "_launcher", instrument)
-    op = _cuda._kernel(device)
+    op, direct = _cuda._kernel(device)
+    assert direct == (fault is None)
     for n, offset, kernel in [
         (65536, 0, b"direct"),
         (98304, 0, b"direct4"),
@@ -97,7 +98,7 @@ def test_sum_keeps_reduction_precision_and_output_layout(device):
 
 @pytest.mark.parametrize("width", [2, 24, 40, 80, 152, 600])
 def test_bias_indexing_for_irregular_channels(device, width):
-    run = _cuda._kernel(device)
+    run, _ = _cuda._kernel(device)
     for n in (4096, 102400, 450560):
         x = torch.randn((n // width, width), device=device, dtype=torch.half)
         bias = torch.linspace(-4, 4, width, device=device, dtype=torch.half)
@@ -169,3 +170,40 @@ def test_compact_color_words_match_portable_resize(device, bgr):
             exact(model.input[0], ref)
             pixels = 12 if factor == 2 else 4 if factor % 2 else 16
             assert op._pinned.nbytes == h * w * pixels
+
+
+@pytest.mark.parametrize("k", [3, 7])
+@pytest.mark.parametrize("fuse", [False, True])
+@torch.inference_mode()
+def test_tiled_depthwise_with_changing_input_and_bias(device, k, fuse):
+    c = 24
+    x = torch.randn(1, 20, 20, c, device=device, dtype=torch.half).permute(0, 3, 1, 2)
+    weight = torch.randn(c, 1, k, k, device=device, dtype=torch.half)
+    bias = torch.randn(c, device=device, dtype=torch.half)
+    args = ([1, 1], [k // 2] * 2, [1, 1], False, [0, 0], c, False, False, True, True)
+    rng = torch.cuda.get_rng_state(device)
+    conv = _cuda._depthwise((x, weight, bias, *args), fuse)
+    assert torch.equal(rng, torch.cuda.get_rng_state(device))
+    if conv is None:
+        pytest.skip("backend selected the reference convolution")
+    for scale in (1, 0.0001, 256):
+        x.normal_(std=scale)
+        offset = bias + scale
+        ref = _cuda._CONV(x, weight, offset, *args)
+        if fuse:
+            ref = torch.nn.functional.silu(ref)
+        exact(conv(x, offset), ref)
+    for other in (x.float(), x.contiguous(), x[:, :, :-1], x[:, :, :, :-1]):
+        assert _cuda._depthwise((other, weight, bias, *args), fuse) is None
+    assert _cuda._depthwise((x, weight, None, *args), fuse) is None
+    assert _cuda._depthwise((x, weight, bias, [2, 2], *args[1:]), fuse) is None
+
+
+@torch.inference_mode()
+def test_depthwise_probe_rejects_inexact_layer_even_on_flat_warmup(device, monkeypatch):
+    x = torch.zeros((1, 8, 8, 16), device=device, dtype=torch.half).permute(0, 3, 1, 2)
+    w = torch.ones((16, 1, 3, 3), device=device, dtype=torch.half)
+    b = torch.zeros_like(w[:, 0, 0, 0]).contiguous()
+    args = (x, w, b, [1, 1], [1, 1], [1, 1], False, [0, 0], 16, False, False, True, True)
+    monkeypatch.setattr(_cuda, "_launcher", lambda *_: lambda tensors, *_: tensors[-1].zero_())
+    assert _cuda._depthwise(args, True) is None

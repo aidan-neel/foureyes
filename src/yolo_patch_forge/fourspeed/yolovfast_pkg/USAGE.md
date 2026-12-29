@@ -61,6 +61,12 @@ evaluation. A mismatch keeps the lookup table. The spatial kernels require
 aligned FP16 channels. Packed max pooling and class maxima require compute
 capability 8.0 or later. Compatible feature-map sums run in storage order
 and restore the expected layout before the next convolution.
+
+For eligible 3×3 and 7×7 depthwise convolutions, each thread processes
+four neighboring pixels with shared filter values. The kernel accumulates
+in FP32 and rounds to FP16 before bias and optional SiLU. During warmup
+each layer must match PyTorch on a separate test input and on its actual
+activations. Any mismatch keeps the original convolution for that layer.
 The graph optimizations compare every raw output against the original warmup
 pass before capture. A mismatch disables the corresponding optimization.
 Missing compiler support leaves the standard PyTorch operations available.
