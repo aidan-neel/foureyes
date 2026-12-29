@@ -1,14 +1,15 @@
 """Cross-platform PyTorch CUDA Graph (FP16) and CPU (FP32) backend."""
 
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, nullcontext, suppress
 
 import numpy as np
 import torch
 from torch.nn import functional
 
-from ._coreml import _axis, _resize
+from ._coreml import _axis, _resize, _sample_centers
 
 _PAD = 114.0 / 255.0
+_OPTIONAL_CUDA_ERRORS = (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError)
 
 
 class Model:
@@ -62,9 +63,15 @@ class Model:
                 self._ids = torch.empty(capacity + 1, dtype=torch.long, pin_memory=True)
                 self._rows = torch.empty((capacity, channels), dtype=dtype, pin_memory=True)
             with torch.inference_mode():
+                self._fusion = None
+                with suppress(*_OPTIONAL_CUDA_ERRORS):
+                    from ._cuda import prepare
+
+                    self._fusion = prepare(self._model, self.input, outputs)
                 graph = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(graph):
-                    self._static_out = self._model(self.input)
+                    with self._fusion or nullcontext():
+                        self._static_out = self._model(self.input)
                     if self._ids is not None:
                         self._pack(self._static_out, capture=True)
                 torch.cuda.synchronize(self.device)
@@ -123,15 +130,30 @@ class Letterbox:
         self._pinned = None
         self._gpu_u8 = None
         self._axes = None
+        self._resize_kernel = None
+        if self.is_cuda and exact:
+            with suppress(*_OPTIONAL_CUDA_ERRORS):
+                from ._cuda import _launcher
 
-    def _resize_exact(self, nw, nh):
+                self._resize_kernel = _launcher(torch.cuda.current_device(), b"resize")
+
+    def _resize_exact(self, dest, swap):
         source = self._gpu_u8
         h, w, _ = source.shape
-        if (w, h) == (3 * nw, 3 * nh):
-            return source[1::3, 1::3]
+        _, nh, nw = dest.shape
         if self._axes is None:
             arrays = (*_axis(w, nw, True), *_axis(h, nh, False))
             self._axes = tuple(torch.as_tensor(a, device=self.device) for a in arrays)
+        if (
+            self._resize_kernel
+            and dest.dtype == torch.float16
+            and dest.stride(0) == 1
+            and dest.stride(2) == 3
+        ):
+            self._resize_kernel(
+                (source, dest, *self._axes), dest.numel(), 3 * nw, 3 * w, dest.stride(1), int(swap)
+            )
+            return None
         a, b, frac, y, z, t = self._axes
 
         # Match the two integer rounding steps of the portable resizer.
@@ -154,7 +176,17 @@ class Letterbox:
             m.input.fill_(_PAD)
             self.last = (nw, nh)
         # Bound the pinned upload buffer for large camera frames.
-        if (nw, nh) != (w, h) and (not self.is_cuda or (self.exact and w * h > 9 * size**2)):
+        factor = w // nw
+        centers = (
+            self.is_cuda
+            and self.exact
+            and factor > 1
+            and factor % 2
+            and (w, h) == (factor * nw, factor * nh)
+        )
+        if centers:
+            h, w = nh, nw
+        elif (nw, nh) != (w, h) and (not self.is_cuda or (self.exact and w * h > 9 * size**2)):
             arr = _resize(arr, nw, nh)
             h, w = nh, nw
         dest = m.input[0, :, top : top + nh, left : left + nw]
@@ -163,11 +195,17 @@ class Letterbox:
                 self._pinned = torch.empty((h, w, 3), dtype=torch.uint8, pin_memory=True)
                 self._gpu_u8 = torch.empty((h, w, 3), dtype=torch.uint8, device=self.device)
                 self._axes = None
-            self._pinned.numpy()[:] = arr
+            upload = self._pinned.numpy()
+            if centers:
+                _sample_centers(arr, upload, factor)
+            else:
+                upload[:] = arr
             self._gpu_u8.copy_(self._pinned, non_blocking=True)
             pixels = self._gpu_u8
             if self.exact and (nw, nh) != (w, h):
-                pixels = self._resize_exact(nw, nh)
+                pixels = self._resize_exact(dest, swap)
+                if pixels is None:
+                    return
             img = pixels.permute(2, 0, 1)
             if swap:
                 img = img.flip(0)

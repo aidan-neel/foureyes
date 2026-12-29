@@ -189,6 +189,13 @@ def _anchors(imgsz, strides):
     return np.concatenate(levels)
 
 
+@lru_cache(maxsize=16)
+def _geometry(w, h, imgsz):
+    limits = np.array([w, h, w, h])
+    pad = (imgsz - np.rint(limits * (imgsz / max(w, h)))) * 0.5
+    return limits, pad, max(w, h) / imgsz
+
+
 def _decode_sparse(
     ids, boxes, logits, gate, conf, iou, out, w, h, imgsz, strides, reg_max, end2end, agnostic
 ):
@@ -202,9 +209,8 @@ def _decode_sparse(
     boxes[:, :2] *= -1
     coords = (anchors[:, :4] + boxes) * anchors[:, 4:]
     result = _select(coords, logits, gate, conf, iou, agnostic, end2end, out)
-    limits, ratio = np.array([w, h, w, h]), imgsz / max(w, h)
-    pad = (imgsz - np.rint(limits * ratio)) * 0.5
-    result[:, :4] = np.clip((result[:, :4] - pad) * (max(w, h) / imgsz), 0, limits)
+    limits, pad, scale = _geometry(w, h, imgsz)
+    result[:, :4] = np.clip((result[:, :4] - pad) * scale, 0, limits)
     return result
 
 
@@ -222,23 +228,28 @@ def decode(heads, conf, iou, out, w, h, **meta):
     agnostic = meta.get("agnostic_nms", False)
     gate = _logit(conf)
     nl = len(strides)
-    maxima = np.concatenate([m[0].ravel() for m in heads[2 * nl :]]).astype(np.float32)
+    maxima = np.concatenate([m[0] for m in heads[2 * nl :]], axis=None, dtype=np.float32)
     ids = np.flatnonzero(maxima > gate)
     if not len(ids):
         return out[:0]
+    sorted_ids = ids
     if end2end:
         ids = ids[np.argsort(-_sigmoid(maxima[ids]), kind="stable")[: len(out)]]
+        by_level = ids.argsort()
+        sorted_ids = ids[by_level]
         out = out[: len(maxima)]
     boxes = np.empty((len(ids), len(heads[0])), np.float32)
     logits = np.empty((len(ids), len(heads[nl])), np.float32)
-    start = 0
+    start = lo = 0
     for i, stride in enumerate(strides):
         side = imgsz // stride
-        rows = np.flatnonzero((ids >= start) & (ids < start + side**2))
-        if len(rows):
-            y, x = divmod(ids[rows] - start, side)
+        hi = sorted_ids.searchsorted(start + side**2)
+        if hi > lo:
+            rows = by_level[lo:hi] if end2end else slice(lo, hi)
+            y, x = divmod(sorted_ids[lo:hi] - start, side)
             boxes[rows] = heads[i][:, y, x].T
             logits[rows] = heads[i + nl][:, y, x].T
+        lo = hi
         start += side**2
     return _decode_sparse(
         ids, boxes, logits, gate, conf, iou, out, w, h, imgsz, strides, reg_max, end2end, agnostic

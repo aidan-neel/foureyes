@@ -52,6 +52,20 @@ CUDA graphs transfer up to 128 candidate rows in one pass. If more qualify,
 the detector gathers all qualifying rows from the same inference. Older
 PyTorch builds can use dynamic filtering, and `fast=False` disables graph capture.
 
+On CUDA, v1.4 checks convolution weight layouts during warmup. If the
+environment already provides NVIDIA's `cuda.bindings` and NVRTC, it also
+compiles two small kernels in memory for resizing and fused bias plus SiLU.
+The graph optimizations compare every raw output against the original warmup
+pass before capture. A mismatch disables the corresponding optimization.
+Missing compiler support leaves the standard PyTorch operations available.
+No compiler setup, new weights or cache conversion is required.
+
+On Apple Silicon, v1.4 compiles a Metal resize pass in memory when the
+first eligible frame arrives. It writes directly to the Core ML input
+surface. Accelerate handles native-size and 3× sampling, with a portable
+fallback for other sizes when Metal is unavailable. Include a frame at your
+target resolution in warmup before measuring steady-state latency.
+
 `yolovfast.YOLO` and `Detector` accept the same models and options as `speedup`.
 Use one detector per thread. Pass `H x W x 3` uint8 arrays; results are `N x 6`
 float32 `[x1, y1, x2, y2, score, class_id]` in original image coordinates.

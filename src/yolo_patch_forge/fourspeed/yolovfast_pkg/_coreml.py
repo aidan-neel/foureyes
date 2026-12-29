@@ -57,6 +57,12 @@ if sys.platform == "darwin":
         if status:
             raise RuntimeError(f"Apple image operation failed ({status})")
 
+    def _sample_planes(ptr, buffers, pitch, step):
+        planes = (B * 3)(*map(c.pointer, buffers[:3]))
+        channels = (P * 3)(ptr, ptr + 1, ptr + 2)
+        w, h = buffers[0].width, buffers[0].height
+        check(unpack(channels, planes, 3, step, w, h, pitch, 0))
+
     def _half_planes(arr, buffers):
         h, w, _ = arr.shape
         pitch = w * 3
@@ -78,8 +84,7 @@ if sys.platform == "darwin":
         average(arr.ctypes.data, 3, pitch, horizontal, h)
         average(horizontal, pitch, 2 * pitch, vertical, h // 2)
         # A six-byte stride keeps only the even columns, directly in the lookup planes.
-        channels = (P * 3)(vertical, vertical + 1, vertical + 2)
-        check(unpack(channels, pointers(*buffers[:3]), 3, 6, w // 2, h // 2, pitch, 0))
+        _sample_planes(vertical, buffers, pitch, 6)
 
     def numbers(items):
         at = method("objectAtIndex:", P, Long)
@@ -215,6 +220,7 @@ class Letterbox:
         self.exact, self.last, self.table = exact, None, table.ctypes.data
         self.planes = np.empty((4, size, size), np.uint8)
         self.scaled = None if exact else np.empty_like(self.planes)
+        self.metal = None
 
     def __call__(self, m, arr, swap):
         size, h, w = m.imgsz, *arr.shape[:2]
@@ -223,8 +229,27 @@ class Letterbox:
         if not nw or not nh:
             raise ValueError("Empty resize")
         top, left = (size - nh) // 2, (size - nw) // 2
-        halve = self.exact and not m.image and (w, h) == (2 * nw, 2 * nh)
-        if self.exact and not halve and (nw, nh) != (w, h):
+        planar_resize = self.exact and not m.image
+        if (
+            planar_resize
+            and self.metal is not False
+            and (w, h) != (nw, nh)
+            and arr.nbytes <= 12 * size**2
+        ):
+            # Metal writes padding too. The next CPU frame must reset its borders.
+            self.last = None
+            try:
+                if self.metal is None:
+                    from ._metal import Resizer
+
+                    self.metal = Resizer(m)
+                self.metal(m, arr, swap, nw, nh)
+                return
+            except (ImportError, AttributeError, OSError, RuntimeError):
+                self.metal = False
+        halve = planar_resize and (w, h) == (2 * nw, 2 * nh)
+        third = planar_resize and (w, h) == (3 * nw, 3 * nh)
+        if self.exact and not (halve or third) and (nw, nh) != (w, h):
             arr = _resize(arr, nw, nh)
             w, h = nw, nh
         source = Buffer(arr.ctypes.data, h, w, w * 3)
@@ -240,6 +265,8 @@ class Letterbox:
                 self.last = nw, nh
             if halve:
                 _half_planes(arr, self.buffers)
+            elif third:
+                _sample_planes(arr.ctypes.data + 3 * (w + 1), self.buffers, 9 * w, 9)
             elif not m.image and (w, h) == (nw, nh):
                 check(planar(source, *self.buffers[:3], 0))
             else:
@@ -287,6 +314,12 @@ def _axis(src, dst, horizontal):
     return a, b, frac[:, None]
 
 
+def _sample_centers(arr, result, factor):
+    mid = factor // 2
+    for channel in range(3):
+        result[:, :, channel] = arr[mid::factor, mid::factor, channel]
+
+
 def _resize(arr, nw, nh):
     def mix(a, b, frac):
         delta = np.subtract(b, a, dtype=np.int32)
@@ -297,8 +330,32 @@ def _resize(arr, nw, nh):
         return delta.astype(np.uint8)
 
     h, w, _ = arr.shape
-    if w == 3 * nw and h == 3 * nh:
-        return arr[1::3, 1::3].copy()
+    factor = w // nw
+    if factor >= 3 and (w, h) == (factor * nw, factor * nh):
+        result = np.empty((nh, nw, 3), np.uint8)
+        if factor % 2:
+            _sample_centers(arr, result, factor)
+            return result
+
+        # Even factors use just the four central pixels in each block.
+        left = factor // 2 - 1
+        right = left + 1
+
+        def horizontal(plane, row):
+            rows = plane[row::factor]
+            pair = np.add(rows[:, left::factor], rows[:, right::factor], dtype=np.uint16)
+            pair += 1
+            pair >>= 1
+            return pair
+
+        for channel in range(3):
+            plane = arr[:, :, channel]
+            top = horizontal(plane, left)
+            top += horizontal(plane, right)
+            top += 1
+            top >>= 1
+            result[:, :, channel] = top
+        return result
     if w == 2 * nw and h == 2 * nh:
         # Contiguous pair sums vectorize better than strided RGB gathers.
         result = np.empty((nh, nw, 3), np.uint8)
