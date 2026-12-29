@@ -67,11 +67,12 @@ class Pointwise:
             self.strides = ()
             self.launch = self.partial.launch
             return True
+        grid = area in (49, 196, 784) and not self.pack and x.is_contiguous()
         if (
             w.shape != (c, x.size(1), 1, 1)
             or c % 32
             or k % 32
-            or area % 8
+            or (area % 8 and not grid)
             or not 0 < c * area < 2**31
         ):
             return False
@@ -86,7 +87,13 @@ class Pointwise:
             and (parts is not None or (c >= 512 and k < 2 * c) or (c == 128 and k >= 768))
         )
         span, threads = 64, 256
-        if small:
+        if grid:
+            if k > 384 or (parts and parts[0].shape[2:] != x.shape[2:]):
+                return False
+            if area == 49 and not parts and k >= 192 and (c != 128 and c < 512):
+                return False
+            tile, span, threads = 32, 32, 128
+        elif small:
             choice = _small_tile(c, k, parts is not None)
             if (
                 choice is None
@@ -131,7 +138,7 @@ class Pointwise:
             k // 8,
             area,
             c,
-            pitch // 8,
+            pitch if grid else pitch // 8,
             grids,
             (2**31 - 1) // grids,
         )
@@ -152,7 +159,9 @@ class Pointwise:
             else:
                 name = b"point_jpack" if self.pack else f"point_j{tile}".encode()
                 self.params += tuple(sum(self.sizes[:j]) for j in (1, 2, 3))
-        if small:
+        if grid:
+            name = b"point_gridj" if parts else b"point_grid"
+        elif small:
             prefix = "sj" if parts else "s"
             name = f"point_{prefix}{tile}x{span}".encode()
         elif wide:
@@ -216,7 +225,7 @@ __device__ void fetch16(uint4 *dst, const uint4 *src) {
 
 enum Layout { Planes, PackedOutput, ChannelsLast };
 
-enum Input { Dense, Joined, Expanded, Head, Tail, TailJoin };
+enum Input { Dense, Joined, Expanded, Grid, GridJoin, Head, Tail, TailJoin };
 struct Sources {
     const uint4 *b,*c,*d;
     int i,j,k,base,sa,sb,sc,sd;
@@ -257,6 +266,25 @@ __device__ void stage(uint4 *sm, const uint4 *weights,
                                 (v.y&65535)*65537u,(v.y>>16)*65537u);
             } else fetch16(dst, parts.b+(ch-parts.i)*pitch+p);
         }
+    } else if (Join==Grid || Join==GridJoin) {
+        int ch=offset*8+i/4, pos=parts.base*8+i%4*8;
+        const unsigned short *src;
+        if (Join==Grid || ch<parts.i) src=(const unsigned short*)image+ch*pitch;
+        else if (ch<parts.j) src=(const unsigned short*)parts.b+(ch-parts.i)*pitch;
+        else if (ch<parts.k) src=(const unsigned short*)parts.c+(ch-parts.j)*pitch;
+        else src=(const unsigned short*)parts.d+(ch-parts.k)*pitch;
+        int r=pos<pitch?pos:0;
+        uint4 v;
+        if (pitch%4==0) {
+            auto p=(const uint2 *)(src+r);
+            uint2 a=p[0], h=r+4<pitch?p[1]:make_uint2(0,0);
+            v=make_uint4(a.x,a.y,h.x,h.y);
+        } else {
+            #pragma unroll
+            for(int q=0;q<8;++q)
+                ((unsigned short*)&v)[q]=(r+q<pitch?src[r+q]:0);
+        }
+        b[index<4>(i/4,i%4)]=v;
     } else if (Edge || Threads<256) {
         constexpr int V=N/8;
         #pragma unroll
@@ -271,7 +299,8 @@ __device__ void stage(uint4 *sm, const uint4 *weights,
             int vi=t%V;
             if(Edge && parts.base+vi>=pitch) vi=0;
             auto dst=b+index<V>(t/V,t%V);
-            if ((Join==Head || Join==Tail || Join==TailJoin) && ch>=parts.sa) *dst=make_uint4(0,0,0,0);
+            if ((Join==Head || Join==Tail || Join==TailJoin) && ch>=parts.sa)
+                *dst=make_uint4(0,0,0,0);
             else fetch16(dst,p+vi);
         }
     // Keep the unguarded loads separate. Sharing the tail loop changes
@@ -304,7 +333,8 @@ __device__ void point(const uint4 *x, const uint4 *weight,
     weight += (Pack ? col*N : row*M)*k;
     parts.base=Pack ? row*8 : col*(N/8);
     if (Mode==ChannelsLast && Join==Joined) parts.base=row*M;
-    else if (Join!=Expanded) x += Mode==ChannelsLast ? row*M*pitch : parts.base;
+    else if (Join!=Expanded && Join!=Grid && Join!=GridJoin)
+        x += Mode==ChannelsLast ? row*M*pitch : parts.base;
     int width = Pack ? channels : pixels;
     float4 acc[H/16][L/8] = {};
     stage<M,N,Mode,Join,Threads,Edge>(sm, weight, x, k, pitch, 0, parts);
@@ -361,7 +391,11 @@ __device__ void point(const uint4 *x, const uint4 *weight,
                     lo = normalize(lo, stats[Pack ? n : m+i*8], act);
                     hi = normalize(hi, stats[Pack ? n+1 : m+i*8], act);
                 }
-                out[((m+i*8)*width+n)/2] = lo | (hi<<16);
+                if((Join==Grid || Join==GridJoin) && (width&1)) {
+                    auto dst=((unsigned short*)out)+(m+i*8)*width+n;
+                    dst[0]=lo;
+                    if(n+1<width) dst[1]=hi;
+                } else out[((m+i*8)*width+n)/2] = lo | (hi<<16);
             }
         }
     }
@@ -445,4 +479,13 @@ extern "C" __global__ void NAME(const uint4 *a,const uint4 *b,const uint4 *c,con
 }
 PARTS(point_parts32,32)
 PARTS(point_parts64,64)
+extern "C" __global__ void point_grid(const uint4 *x, const uint4 *w, const float4 *s,
+        unsigned *out, int count, int k, int pixels, int c, int pitch, int g, int inv, int act) {
+    point<32,32,2,Planes,Grid,128,true>(x,w,s,out,k,pixels,c,pitch,g,inv,act);
+}
+extern "C" __global__ void point_gridj(const uint4 *a,const uint4 *b,const uint4 *c,const uint4 *d,
+        const uint4 *w,const float4 *s,unsigned *out,int count,int k,int pixels,
+        int channels,int pitch,int g,int inv,int i,int j,int l,int act) {
+    point<32,32,2,Planes,GridJoin,128,true>(a,w,s,out,k,pixels,channels,pitch,g,inv,act,{b,c,d,i,j,l,0});
+}
 """

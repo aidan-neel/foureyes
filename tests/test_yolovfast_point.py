@@ -422,6 +422,12 @@ def test_join_pixels_with_independent_strides(device, sizes, out, split):
 @pytest.mark.parametrize(
     "h,w,k,c",
     [
+        (7, 7, 128, 64),
+        (7, 7, 256, 128),
+        (7, 7, 256, 1280),
+        (14, 14, 128, 128),
+        (14, 14, 64, 32),
+        (28, 28, 128, 64),
         (20, 20, 64, 32),
         (17, 24, 128, 96),
         (20, 20, 128, 256),
