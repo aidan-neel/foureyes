@@ -12,6 +12,88 @@ _PAD = 114.0 / 255.0
 _OPTIONAL_CUDA_ERRORS = (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError)
 
 
+class Captured:
+    """Fixed-shape raw outputs for models with their own preprocessing and decoder."""
+
+    @torch.inference_mode()
+    def __init__(self, model, example):
+        from torch.utils._pytree import tree_flatten
+
+        if not isinstance(model, torch.nn.Module) or any(m.training for m in model.modules()):
+            raise ValueError("Expected an eval-mode torch module")
+        if (
+            not isinstance(example, torch.Tensor)
+            or not example.is_cuda
+            or example.dtype not in (torch.float16, torch.float32)
+            or example.ndim != 4
+            or example.size(1) != 3
+            or not example.numel()
+        ):
+            raise ValueError("Expected a CUDA FP16 or FP32 tensor shaped [batch, 3, height, width]")
+        if any(t.device != example.device for t in (*model.parameters(), *model.buffers())):
+            raise ValueError("Place the model and example on the same CUDA device")
+        # A replay uses the original parameter addresses. Keep the module alive.
+        self._model = model
+        self._input = example.clone()
+        self._stream = torch.cuda.current_stream(example.device)
+        with torch.cuda.device(example.device):
+            stream = torch.cuda.Stream()
+            stream.wait_stream(self._stream)
+            with torch.cuda.stream(stream):
+                for _ in range(3):
+                    self._input.copy_(example)
+                    reference, spec = tree_flatten(model(self._input))
+                if not reference or not all(
+                    isinstance(t, torch.Tensor) and t.device == example.device for t in reference
+                ):
+                    raise ValueError("Expected raw CUDA tensor outputs")
+                reference = [t.clone() for t in reference]
+
+                def matches(result):
+                    values, layout = tree_flatten(result)
+                    return layout == spec and all(
+                        x.dtype == y.dtype and torch.equal(x, y)
+                        for x, y in zip(reference, values, strict=True)
+                    )
+
+                mode = nullcontext()
+                if example.dtype == torch.float16:
+                    with suppress(*_OPTIONAL_CUDA_ERRORS):
+                        from ._cuda import _Fuse
+
+                        # Only spatial copies and pooling. Never repack caller-owned weights.
+                        self._input.copy_(example)
+                        with _Fuse(set(), None) as trial:
+                            candidate = model(self._input)
+                        if matches(candidate):
+                            mode = trial
+                        del candidate
+            self._graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self._graph, stream=stream), mode:
+                self._output = model(self._input)
+            self._input.copy_(example)
+            self._graph.replay()
+            if not matches(self._output):
+                raise ValueError("CUDA replay differs from warmup. Use a stateless, static model.")
+
+    def __call__(self, image, *, copy=True):
+        from torch.utils._pytree import tree_map
+
+        x = self._input
+        if not isinstance(image, torch.Tensor) or (image.shape, image.dtype, image.device) != (
+            x.shape,
+            x.dtype,
+            x.device,
+        ):
+            raise ValueError("Expected the captured shape, dtype and device")
+        if torch.cuda.current_stream(x.device) != self._stream:
+            raise RuntimeError("Use the CUDA stream that created the capture")
+        with torch.inference_mode():
+            x.copy_(image)
+            self._graph.replay()
+        return tree_map(torch.clone, self._output) if copy else self._output
+
+
 class Model:
     def __init__(self, path, fast, load_meta, *, device, gate):
         self.resources = ExitStack()

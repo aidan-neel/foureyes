@@ -24,7 +24,7 @@ Copy the extracted `yolovfast` folder into your project.
 
 ## Supported models
 
-Use a three-channel Ultralytics object detector with a `Detect` or `v10Detect`
+For `speedup`, use a three-channel Ultralytics object detector with a `Detect` or `v10Detect`
 head. Tested families include YOLOv3u, v5u (including P6), v8, v9, v10, 11,
 12 and 26. YOLOv6 was tested with initialized configurations only. Older
 anchor-based implementations, segmentation, pose, classification and
@@ -52,19 +52,25 @@ CUDA graphs transfer up to 128 candidate rows in one pass. If more qualify,
 the detector gathers all qualifying rows from the same inference. Older
 PyTorch builds can use dynamic filtering, and `fast=False` disables graph capture.
 
-On CUDA, v1.4 checks convolution weight layouts during warmup. If the
+On CUDA, the runtime checks convolution weight layouts during warmup. If the
 environment already provides NVIDIA's `cuda.bindings` and NVRTC, it also
-compiles two small kernels in memory for resizing and fused bias plus SiLU.
+compiles kernels in memory for resizing, fused bias plus SiLU, nearest-neighbor
+upsampling, pooling and channel concatenation. The spatial kernels require
+aligned FP16 channels. The pooling kernel requires compute capability 8.0 or later.
 The graph optimizations compare every raw output against the original warmup
 pass before capture. A mismatch disables the corresponding optimization.
 Missing compiler support leaves the standard PyTorch operations available.
 No compiler setup, new weights or cache conversion is required.
 
-On Apple Silicon, v1.4 compiles a Metal resize pass in memory when the
+On Apple Silicon, the runtime compiles a Metal resize pass in memory when the
 first eligible frame arrives. It writes directly to the Core ML input
 surface. Accelerate handles native-size and 3× sampling, with a portable
 fallback for other sizes when Metal is unavailable. Include a frame at your
 target resolution in warmup before measuring steady-state latency.
+
+For large source frames, both GPU backends can upload just the source rows
+needed for interpolation. With a 640-pixel model, 4K UHD uses a 7.91 MiB
+upload buffer. CUDA also keeps a pinned host buffer of that size.
 
 `yolovfast.YOLO` and `Detector` accept the same models and options as `speedup`.
 Use one detector per thread. Pass `H x W x 3` uint8 arrays; results are `N x 6`
@@ -76,6 +82,31 @@ with speedup("custom.pt", imgsz=416, conf=0.25, iou=0.45) as det:
         print(det.names[int(label)], score, x1, y1, x2, y2)
     det.benchmark()
 ```
+
+## Raw PyTorch detectors on CUDA
+
+Use `capture_cuda` when a model has its own head or decoder, including older
+anchor-based YOLO variants. Supply an already loaded, stateless PyTorch module
+in eval mode. Keep your existing preprocessing and postprocessing.
+
+```python
+from yolovfast import capture_cuda
+
+# example and frame are preprocessed FP16 or FP32 CUDA tensors in BCHW order.
+fast = capture_cuda(model.eval(), example)
+predictions = fast(frame)
+```
+
+The module must accept a single three-channel tensor and return CUDA tensors
+or nested lists, tuples or dictionaries of tensors. The operation sequence,
+shapes and output structure must be fixed and CUDA Graph compatible. Keep
+data-dependent filtering, CPU transfers and NMS outside the captured module.
+The first replay must match the warmup output on the example.
+
+Use the same CUDA stream, input shape, dtype and device for subsequent calls.
+Keep weights and buffers fixed. Each call returns independent tensors by default.
+Use `fast(frame, copy=False)` only if you finish reading the outputs before
+the next call, which overwrites them. Release the callable to free its graph.
 
 ## Export directly
 
