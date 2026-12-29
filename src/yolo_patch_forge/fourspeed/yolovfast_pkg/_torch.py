@@ -69,7 +69,12 @@ class Captured:
                     self._input.copy_(example)
                     with trial:
                         candidate = model(self._input)
-                    if trial.used and trial.expected is None and matches(candidate):
+                    if (
+                        trial.used
+                        and trial.expected is None
+                        and trial.resize.pending is None
+                        and matches(candidate)
+                    ):
                         mode = trial
                         # Graph replay reads the packed statistics at fixed addresses.
                         self._norms = trial.layers
