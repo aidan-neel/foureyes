@@ -134,7 +134,6 @@ class Model:
         error = c.byref(self.error)
         string = method("stringWithUTF8String:", P, S)
         ns = cls(b"NSString")
-        dictionary = method("dictionaryWithObject:forKey:")
         config = self.checked(send(b"MLModelConfiguration", "new"))
         method("setComputeUnits:", None, Long)(config, 2)
         if fast:
@@ -147,6 +146,40 @@ class Model:
         model = load(cls(b"MLModel"), url, config, error)
         self.model = self.checked(send(model, "retain"))
         desc = send(model, "modelDescription")
+        self._input(desc)
+        self.spare = None
+        size = self.imgsz
+        outputs = send(desc, "outputDescriptionsByName")
+        count = method("count", Long)(outputs)
+        if not count or count % 3:
+            raise ValueError("Expected boxes, classes and maxima per detection level")
+        self.keys, self.views, specs = [], [], []
+        self.options = self.checked(send(b"MLPredictionOptions", "new"))
+        buffers = send(b"NSMutableDictionary", "dictionary")
+        init = method("initWithShape:dataType:error:", P, P, Long, P)
+        self.backings, self.verify = backings, True
+        for i in range(count):
+            key = string(ns, f"head{i}".encode())
+            desc = send(outputs, "objectForKey:", key)
+            if not desc and i >= 2 * count // 3:
+                key = string(ns, f"p{i - count // 3}_max".encode())
+                desc = send(outputs, "objectForKey:", key)
+            self.keys.append(self.checked(send(key, "retain")))
+            specs.append(shape_of(desc))
+        self.meta = load_meta(path, size, [shape for _, shape in specs])
+        for key, (dims, shape) in zip(self.keys, specs, strict=True):
+            array = self.checked(init(send(b"MLMultiArray", "alloc"), dims, FP16, error))
+            method("setObject:forKey:", None)(buffers, array, key)
+            self.views.append(view(array, *shape[1:3]))
+        if backings:
+            method("setOutputBackings:", None)(self.options, buffers)
+        self.predict = method("predictionFromFeatures:options:error:")
+
+    def _input(self, desc):
+        error = c.byref(self.error)
+        string = method("stringWithUTF8String:", P, S)
+        ns = cls(b"NSString")
+        dictionary = method("dictionaryWithObject:forKey:")
         key = string(ns, b"rgb")
         inp = send(send(desc, "inputDescriptionsByName"), "objectForKey:", key)
         self.image = image = send(inp, "imageConstraint")
@@ -175,31 +208,41 @@ class Model:
         provider = send(b"MLDictionaryFeatureProvider", "alloc")
         inputs = dictionary(cls(b"NSDictionary"), value, key)
         self.features = self.checked(send(provider, "initWithDictionary:error:", inputs, error))
-        outputs = send(desc, "outputDescriptionsByName")
-        count = method("count", Long)(outputs)
-        if not count or count % 3:
-            raise ValueError("Expected boxes, classes and maxima per detection level")
-        self.keys, self.views, specs = [], [], []
-        self.options = self.checked(send(b"MLPredictionOptions", "new"))
-        buffers = send(b"NSMutableDictionary", "dictionary")
-        init = method("initWithShape:dataType:error:", P, P, Long, P)
-        self.backings, self.verify = backings, True
-        for i in range(count):
-            key = string(ns, f"head{i}".encode())
-            desc = send(outputs, "objectForKey:", key)
-            if not desc and i >= 2 * count // 3:
-                key = string(ns, f"p{i - count // 3}_max".encode())
-                desc = send(outputs, "objectForKey:", key)
-            self.keys.append(self.checked(send(key, "retain")))
-            specs.append(shape_of(desc))
-        self.meta = load_meta(path, size, [shape for _, shape in specs])
-        for key, (dims, shape) in zip(self.keys, specs, strict=True):
-            array = self.checked(init(send(b"MLMultiArray", "alloc"), dims, FP16, error))
-            method("setObject:forKey:", None)(buffers, array, key)
-            self.views.append(view(array, *shape[1:3]))
-        if backings:
-            method("setOutputBackings:", None)(self.options, buffers)
-        self.predict = method("predictionFromFeatures:options:error:")
+
+    def pipeline(self, frames, letterbox, swap, decode):
+        from concurrent.futures import ThreadPoolExecutor
+        from copy import copy
+
+        def predict(ctx, w, h):
+            pool = push()
+            try:
+                return decode(ctx.forward(), w, h).copy()
+            finally:
+                pop(pool)
+
+        results = []
+        pending = None
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            for i, frame in enumerate(frames):
+                pool = push()
+                try:
+                    if i == 1 and self.spare is None:
+                        # Share the model and outputs. Only preparation of the next
+                        # input can overlap the one outstanding prediction.
+                        spare = copy(self)
+                        spare.pixel, spare.error = P(), P()
+                        spare._input(send(self.model, "modelDescription"))
+                        self.spare = spare, Letterbox(self.imgsz, letterbox.exact)
+                    ctx, resize = self.spare if i % 2 else (self, letterbox)
+                    resize(ctx, frame, swap)
+                finally:
+                    pop(pool)
+                if pending:
+                    results.append(pending.result())
+                pending = worker.submit(predict, ctx, frame.shape[1], frame.shape[0])
+            if pending:
+                results.append(pending.result())
+        return results
 
     def forward(self):
         result = self.predict(self.model, self.features, self.options, c.byref(self.error))

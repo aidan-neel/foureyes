@@ -345,10 +345,17 @@ class Detector(AbstractContextManager):
             self._params["agnostic_nms"],
         )
 
+    def _decode_dense(self, heads, w, h):
+        return decode(heads, self._conf, self._iou, self._out, w, h, **self._params)
+
     def detect_many(self, frames, *, bgr=False):
         """Return independent detections in input order for a finite sequence of frames."""
         if not self._ctx:
             raise RuntimeError("detector is closed")
+        if self.backend == "coreml":
+            return self._ctx.pipeline(
+                map(self._frame, frames), self._letterbox, bgr, self._decode_dense
+            )
         if self.backend != "cuda" or self._ctx._ids is None:
             return [self._detect(frame, bgr, True) for frame in frames]
         return self._ctx.pipeline(map(self._frame, frames), self._letterbox, bgr, self._decode_cuda)
@@ -371,7 +378,7 @@ class Detector(AbstractContextManager):
             else:
                 heads = self._ctx.forward()
                 end = perf_counter()
-                result = decode(heads, self._conf, self._iou, self._out, w, h, **self._params)
+                result = self._decode_dense(heads, w, h)
             self._ms = (mid - start, end - mid, perf_counter() - end)
             return result.copy() if copy else result
 
