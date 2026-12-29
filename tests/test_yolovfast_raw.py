@@ -124,7 +124,8 @@ def test_raw_normalization_rejects_bad_kernel_on_zero_warmup(fault, device, monk
 
 
 @pytest.mark.parametrize(
-    "channels,h,w", [(8, 1, 4), (24, 7, 12), (64, 8, 8), (72, 12, 28), (256, 80, 80)]
+    "channels,h,w",
+    [(16, 160, 160), (32, 83, 80), (8, 1, 4), (24, 7, 12), (64, 8, 8), (72, 12, 28), (256, 80, 80)],
 )
 def test_tiled_transpose_edges_and_all_half_patterns(device, channels, h, w):
     x = torch.arange(channels * h * w, device=device, dtype=torch.int32).short().view(torch.half)
@@ -288,7 +289,10 @@ def test_depthwise_plane_conv_keeps_other_layouts_on_pytorch(device):
 
 
 @pytest.mark.parametrize("activation", [0, 1, 2])
-@pytest.mark.parametrize("shape", [(8, 1, 4), (48, 20, 20), (128, 40, 40)])
+@pytest.mark.parametrize(
+    "shape",
+    [(16, 164, 160), (24, 160, 160), (32, 160, 160), (8, 1, 4), (48, 20, 20), (128, 40, 40)],
+)
 def test_transpose_norm_preserves_planes(device, shape, activation):
     channels, h, w = shape
     x = torch.randn(1, h, w, channels, device=device, dtype=torch.half).permute(0, 3, 1, 2)
@@ -296,6 +300,9 @@ def test_transpose_norm_preserves_planes(device, shape, activation):
     out = _raw._transpose(x, False, (stats, activation))
     planes = x.contiguous()
     ref = _raw._normalize(planes, stats, activation)
+    skip = torch.randn_like(planes)
+    summed = _raw._transpose(x, False, (stats, activation), skip)
+    assert torch.equal(_bits(summed), _bits(ref + skip))
     packed = _raw._transpose(planes, True, (stats, activation))
     assert packed.is_contiguous(memory_format=torch.channels_last)
     assert torch.equal(_bits(packed), _bits(ref))

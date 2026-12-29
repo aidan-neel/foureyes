@@ -2,6 +2,7 @@
 
 from ._tf32 import SOURCE as _TF32
 from ._tiles import SOURCE as _TILES
+from ._transpose import SOURCE as _TRANSPOSE
 
 _COMMON = b"""
 __device__ float as_float(unsigned short bits) {
@@ -491,6 +492,7 @@ extern "C" __global__ void resize(const unsigned char *src, unsigned short *dst,
     dst[row * stride + col] = as_half(pixel);
 }
 """
+    + _TRANSPOSE
     + _TILES
     + _TF32
 )
