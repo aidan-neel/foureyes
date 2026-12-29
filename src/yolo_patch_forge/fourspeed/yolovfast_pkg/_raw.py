@@ -53,6 +53,77 @@ def _normalize(x, stats, activation=0):
     return result
 
 
+def _transpose(x, to_pixels):
+    _, c, h, w = x.shape
+    rows, cols = (c, h * w) if to_pixels else (h * w, c)
+    fmt = torch.channels_last if to_pixels else torch.contiguous_format
+    out = torch.empty_like(x, memory_format=fmt)
+    width = (cols + 63) // 64
+    tiles = width * ((rows + 63) // 64)
+    _launcher(x.get_device(), b"transpose64")(
+        (x, out), tiles * 256, rows // 4, cols // 4, width, (2**31 - 1) // width
+    )
+    return out
+
+
+def _convolve(args, plan):
+    x, _, *params = args
+    weight, pixels = plan
+    if not pixels:
+        x = _transpose(x, True)
+    result = _CONV(x, weight, *params)
+    if not result.is_contiguous(memory_format=torch.channels_last):
+        raise RuntimeError("Unexpected convolution layout")
+    return result if pixels else _transpose(result, False)
+
+
+def _pack(args, out, generator):
+    x, w, *params = args
+    if (
+        x.ndim != 4
+        or x.size(0) != 1
+        or x.dtype != torch.half
+        or not x.is_cuda
+        or w.dtype != torch.half
+        or w.size(1) % 8
+        or w.size(0) % 8
+        or w.size(2) < 3
+        or w.size(3) < 3
+        or not w.is_contiguous()
+        or out.dtype != torch.half
+    ):
+        return None
+    pixels = x.is_contiguous(memory_format=torch.channels_last) and out.is_contiguous(
+        memory_format=torch.channels_last
+    )
+    if not pixels and any(
+        not a.is_contiguous()
+        or a.size(2) * a.size(3) % 4
+        or a.data_ptr() % 8
+        or not 0 < a.numel() < 2**31
+        for a in (x, out)
+    ):
+        return None
+    # Changing layout may change cuDNN's reduction order. Check preactivation
+    # bits with the real weights before committing a private packed copy.
+    plan = w.contiguous(memory_format=torch.channels_last), pixels
+
+    def exact(image, ref):
+        y = _convolve((image, w, *params), plan)
+        return y.stride() == ref.stride() and torch.equal(
+            y.view(torch.int16), ref.view(torch.int16)
+        )
+
+    if not exact(x, out):
+        return None
+    probe = torch.empty_like(x)
+    for scale in (1.0, 16.0):
+        probe.normal_(std=scale, generator=generator)
+        if not exact(probe, _CONV(probe, w, *params)):
+            return None
+    return plan
+
+
 def _bias_leaky(args):
     x, w, bias, *params = args
     before = _CONV(x, w, None, *params)
@@ -115,6 +186,15 @@ class _Trace(TorchDispatchMode):
             for m in model.modules()
             if isinstance(m, torch.nn.Conv2d) and m.bias is not None
         }
+        self.filters = {
+            m.weight
+            for m in model.modules()
+            if isinstance(m, torch.nn.Conv2d)
+            and m.bias is None
+            and m.groups == 1
+            and min(m.kernel_size) >= 3
+        }
+        self.packed = {}
         self.leaky = set()
         self.conv = None
         self.last = None
@@ -123,7 +203,16 @@ class _Trace(TorchDispatchMode):
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         out = func(*args, **(kwargs or {}))
         conv, self.conv = self.conv, None
-        if func is _CONV and not kwargs and args[1:3] in self.convs:
+        if func is _CONV and not kwargs and args[1] in self.filters:
+            w = args[1]
+            if w in self.seen:
+                self.packed.pop(w, None)
+            else:
+                self.seen.add(w)
+                plan = _pack(args, out, self.generator)
+                if plan is not None:
+                    self.packed[w] = plan
+        elif func is _CONV and not kwargs and args[1:3] in self.convs:
             if args[1:3] in self.seen:
                 self.leaky.discard(args[1:3])
             else:
@@ -180,9 +269,14 @@ class RawMode(_Fuse):
     def __init__(self, model, image):
         super().__init__(set(), None)
         trace = _Trace(model, image.device)
-        if trace.registered or any(isinstance(m, torch.nn.LeakyReLU) for m in model.modules()):
+        if (
+            trace.registered
+            or trace.filters
+            or any(isinstance(m, torch.nn.LeakyReLU) for m in model.modules())
+        ):
             with trace:
                 model(image)
+        self.packed = trace.packed
         self.leaky = trace.leaky
         self.layers = trace.layers
         self.activations = trace.activations
@@ -205,6 +299,9 @@ class RawMode(_Fuse):
             ):
                 raise RuntimeError("Unexpected operation after a fused layer")
             return out
+        if func is _CONV and not kwargs and args[1] in self.packed:
+            self.used = True
+            return _convolve(args, self.packed[args[1]])
         if func is _CONV and not kwargs and args[1:3] in self.leaky:
             before, after = _bias_leaky(args)
             self.expected = before, _LEAKY, after
