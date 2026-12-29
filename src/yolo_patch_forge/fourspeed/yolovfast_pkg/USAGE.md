@@ -97,11 +97,12 @@ fast = capture_cuda(model.eval(), example)
 predictions = fast(frame)
 ```
 
-The module must accept a single three-channel tensor and return CUDA tensors
+The module must accept a single BCHW tensor and return CUDA tensors
 or nested lists, tuples or dictionaries of tensors. The operation sequence,
 shapes and output structure must be fixed and CUDA Graph compatible. Keep
 data-dependent filtering, CPU transfers and NMS outside the captured module.
-The first replay must match the warmup output on the example.
+The first replay must match the warmup output on the example. Raw capture
+also supports grayscale inputs. The image-based `speedup` API expects RGB or BGR.
 
 Use the same CUDA stream, input shape, dtype and device for subsequent calls.
 Keep weights and buffers fixed. Each call returns independent tensors by default.

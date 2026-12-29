@@ -19,17 +19,20 @@ class Captured:
     def __init__(self, model, example):
         from torch.utils._pytree import tree_flatten
 
-        if not isinstance(model, torch.nn.Module) or any(m.training for m in model.modules()):
+        if not isinstance(model, torch.nn.Module) or any(
+            getattr(m, "training", False) for m in model.modules()
+        ):
             raise ValueError("Expected an eval-mode torch module")
         if (
             not isinstance(example, torch.Tensor)
             or not example.is_cuda
             or example.dtype not in (torch.float16, torch.float32)
             or example.ndim != 4
-            or example.size(1) != 3
             or not example.numel()
         ):
-            raise ValueError("Expected a CUDA FP16 or FP32 tensor shaped [batch, 3, height, width]")
+            raise ValueError(
+                "Expected a CUDA FP16 or FP32 tensor shaped [batch, channels, height, width]"
+            )
         if any(t.device != example.device for t in (*model.parameters(), *model.buffers())):
             raise ValueError("Place the model and example on the same CUDA device")
         # A replay uses the original parameter addresses. Keep the module alive.

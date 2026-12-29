@@ -294,6 +294,17 @@ def test_capture_cuda_requires_eval_and_cuda_input():
         capture_cuda(module.eval(), image)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA GPU")
+def test_capture_cuda_frozen_grayscale_model():
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import capture_cuda
+
+    x = torch.randn(1, 1, 32, 32, device="cuda")
+    module = torch.nn.Conv2d(1, 8, kernel_size=3).eval().cuda()
+    frozen = torch.jit.freeze(torch.jit.trace(module, x))
+    fast = capture_cuda(frozen, x)
+    torch.testing.assert_close(fast(x + 1), frozen(x + 1), rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("height,nh", [(217, 41), (600, 100), (2161, 360)])
 def test_compact_upload_preserves_vertical_samples(height, nh):
     from yolo_patch_forge.fourspeed.yolovfast_pkg._coreml import _axis, _row_pairs
