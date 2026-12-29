@@ -49,7 +49,7 @@ def _module(device, point=False):
 
 
 @cache
-def _launcher(device, name):
+def _launcher(device, name, threads=256):
     from cuda.bindings import driver
 
     module = _module(device, True) if name.startswith(b"point_") else _module(device)
@@ -61,7 +61,17 @@ def _launcher(device, name):
         types = (c.c_void_p,) * len(tensors) + (c.c_int,) * (1 + len(params))
         _check(
             driver.cuLaunchKernel(
-                function, (n + 255) // 256, 1, 1, 256, 1, 1, 0, stream, (args, types), 0
+                function,
+                (n + threads - 1) // threads,
+                1,
+                1,
+                threads,
+                1,
+                1,
+                0,
+                stream,
+                (args, types),
+                0,
             )
         )
 

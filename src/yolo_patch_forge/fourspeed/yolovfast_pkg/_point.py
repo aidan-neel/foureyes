@@ -6,6 +6,20 @@ from ._cuda import _launcher, _packed
 from ._uses import pitches
 
 
+def _small_tile(c, k, joined):
+    # Streaming many different layers changes the crossover relative to
+    # repeating the same input and weights in cache.
+    if (k <= 192 and c < 256) or (joined and k == 256 and c == 128):
+        return 32, 64, 256
+    if c % 64:
+        return None
+    if c >= 768 and k >= 1536:
+        return 64, 64, 128
+    if 256 <= c <= 512 and k <= (2 * c if joined else c):
+        return 64, 32, 256
+    return None
+
+
 class Pointwise:
     def __init__(self, key, stats, act, pack=False):
         self.pack = pack
@@ -45,13 +59,27 @@ class Pointwise:
             w.shape != (c, x.size(1), 1, 1)
             or c % 32
             or k % 32
-            or area % 64
-            or area < 1600
+            or area % 8
             or not 0 < c * area < 2**31
         ):
             return False
         pixels = not x.is_contiguous()
-        if pixels:
+        small = area < 1600
+        span, threads = 64, 256
+        if small:
+            choice = _small_tile(c, k, parts is not None)
+            if (
+                choice is None
+                or pixels
+                or self.pack
+                or not 256 <= area <= 576
+                or (parts and parts[0].shape[2:] != x.shape[2:])
+            ):
+                return False
+            tile, span, threads = choice
+        elif area % 64:
+            return False
+        elif pixels:
             if not _packed(x) or self.pack or not k <= x.stride(3) <= 4 * k or k > 768:
                 return False
             tile = 32 if c % 64 else 64
@@ -72,11 +100,19 @@ class Pointwise:
             self.format = torch.channels_last
             name = f"point_c{tile}".encode() if pixels else b"point_pack"
         else:
-            grids, rows = area // 64, c // tile
+            grids, rows = (area + span - 1) // span, c // tile
             self.format = torch.contiguous_format
             name = f"point_n{tile}".encode()
         pitch = x.stride(3) if pixels else area
-        self.params = (256 * rows * grids, k // 8, area, c, pitch // 8, grids, (2**31 - 1) // grids)
+        self.params = (
+            threads * rows * grids,
+            k // 8,
+            area,
+            c,
+            pitch // 8,
+            grids,
+            (2**31 - 1) // grids,
+        )
         self.shape = (1, c, x.size(2), x.size(3))
         self.sizes = None
         self.expand = bool(parts and parts[0].shape[2:] != x.shape[2:])
@@ -94,7 +130,10 @@ class Pointwise:
             else:
                 name = b"point_jpack" if self.pack else f"point_j{tile}".encode()
                 self.params += tuple(sum(self.sizes[:j]) for j in (1, 2, 3))
-        self.launch = _launcher(x.get_device(), name)
+        if small:
+            prefix = "sj" if parts else "s"
+            name = f"point_{prefix}{tile}x{span}".encode()
+        self.launch = _launcher(x.get_device(), name, threads)
         # cuDNN may use a different reduction order. Inspect the convolution
         # before any normalization, activation or downstream clipping.
         gen = torch.Generator(device=x.device).manual_seed(51)
@@ -159,14 +198,14 @@ struct Sources {
     int i,j,k,base,sa,sb,sc,sd;
 };
 
-template<int M, int N, Layout Mode, Input Join>
+template<int M, int N, Layout Mode, Input Join, int Threads, bool Edge>
 __device__ void stage(uint4 *sm, const uint4 *weights,
         const uint4 *image, int k, int pitch, int offset, Sources parts) {
     constexpr bool pack = Mode!=Planes;
     uint4 *a = pack ? sm+M*4 : sm;
     uint4 *b = pack ? sm : sm+M*4;
     #pragma unroll
-    for (int i=threadIdx.x; i<(pack ? N : M)*4; i+=256)
+    for (int i=threadIdx.x; i<(pack ? N : M)*4; i+=Threads)
         fetch16(a+index<4>(i/4,i%4), weights+i/4*k+offset+i%4);
     int i = threadIdx.x;
     if (Mode==ChannelsLast && Join==Joined) {
@@ -188,6 +227,23 @@ __device__ void stage(uint4 *sm, const uint4 *weights,
             *dst=make_uint4((v.x&65535)*65537u,(v.x>>16)*65537u,
                             (v.y&65535)*65537u,(v.y>>16)*65537u);
         } else fetch16(dst, parts.b+(ch-parts.i)*pitch+p);
+    } else if (Edge) {
+        constexpr int V=N/8;
+        #pragma unroll
+        for(int t=i; t<32*V; t+=Threads) {
+            int ch=offset*8+t/V;
+            const uint4 *p=Join!=Joined || ch<parts.i ? image+ch*pitch :
+                ch<parts.j ? parts.b+parts.base+(ch-parts.i)*pitch :
+                ch<parts.k ? parts.c+parts.base+(ch-parts.j)*pitch :
+                             parts.d+parts.base+(ch-parts.k)*pitch;
+            // Inactive columns still participate in the warp MMA. Read a
+            // valid vector from this tile and suppress the final store.
+            int vi=t%V;
+            if(parts.base+vi>=pitch) vi=0;
+            fetch16(b+index<V>(t/V,t%V),p+vi);
+        }
+    // Keep the unguarded loads separate. Sharing the tail loop changes
+    // code generation even for full tiles on SM86.
     } else if (Join==Joined) {
         int ch=offset*8+i/8;
         const uint4 *p=ch<parts.i ? image+ch*pitch :
@@ -202,30 +258,30 @@ __device__ void stage(uint4 *sm, const uint4 *weights,
 
 // Alternate two buffers so the next 32 input channels load while the current
 // tile runs. Swapping the operands produces pixels directly for a packed consumer.
-template<int M, int N, int W, Layout Mode, Input Join=Dense>
+template<int M, int N, int W, Layout Mode, Input Join=Dense, int Threads=256, bool Edge=false>
 __device__ void point(const uint4 *x, const uint4 *weight,
         const float4 *stats, unsigned *out, int k, int pixels, int channels,
         int pitch, int grids, int inv, int act, Sources parts={}) {
     constexpr bool Pack = Mode!=Planes;
-    constexpr int D = (M+N)*4, H = M/W, L = N/(8/W);
-    static_assert((Pack ? M : N)==64 && H%16==0 && L%16==0, "invalid point tile");
+    constexpr int D = (M+N)*4, H = M/W, L = N/(Threads/32/W);
+    static_assert((!Pack || M==64) && H%16==0 && L%16==0, "invalid point tile");
     __shared__ uint4 sm[2*D];
     int warp = threadIdx.x/32, lane = threadIdx.x%32;
     int row = quotient(blockIdx.x,grids,inv), col = blockIdx.x-row*grids;
     int mr = (warp%W)*H, nc = (warp/W)*L;
     weight += (Pack ? col*N : row*M)*k;
-    parts.base=(Pack ? row : col)*8;
+    parts.base=Pack ? row*8 : col*(N/8);
     if (Mode==ChannelsLast && Join==Joined) parts.base=row*M;
     else if (Join!=Expanded) x += Mode==ChannelsLast ? row*M*pitch : parts.base;
     int width = Pack ? channels : pixels;
     float4 acc[H/16][L/8] = {};
-    stage<M,N,Mode,Join>(sm, weight, x, k, pitch, 0, parts);
+    stage<M,N,Mode,Join,Threads,Edge>(sm, weight, x, k, pitch, 0, parts);
     for (int t=0; t<k; t+=4) {
         int off = ((t/4)&1)*D;
         uint4 *a = sm+off, *b = a+M*4;
         asm volatile("cp.async.wait_group 0;");
         __syncthreads();
-        if (t+4<k) stage<M,N,Mode,Join>(sm+D-off, weight, x, k, pitch, t+4, parts);
+        if (t+4<k) stage<M,N,Mode,Join,Threads,Edge>(sm+D-off, weight, x, k, pitch, t+4, parts);
         #pragma unroll
         for (int j=0; j<4; j+=2) {
             uint4 left[H/16], right[L/16];
@@ -241,7 +297,7 @@ __device__ void point(const uint4 *x, const uint4 *weight,
                 if (Pack)
                     right[c] = read4<false>(b+index<4>(nc+c*16+lane%8+lane/16*8,j+lane/8%2));
                 else
-                    right[c] = read4<true>(b+index<8>(j*8+lane%16,nc/8+c*2+lane/16));
+                    right[c] = read4<true>(b+index<N/8>(j*8+lane%16,nc/8+c*2+lane/16));
             }
             #pragma unroll
             for (int r=0; r<H/16; ++r) {
@@ -258,6 +314,7 @@ __device__ void point(const uint4 *x, const uint4 *weight,
         #pragma unroll
         for (int c=0; c<L/8; ++c) {
             int m = row*M+mr+r*16+lane/4, n = col*N+nc+c*8+(lane%4)*2;
+            if(Edge && n>=pixels) continue;
             float4 v = acc[r][c];
             #pragma unroll
             for (int i=0; i<2; ++i) {
@@ -272,28 +329,35 @@ __device__ void point(const uint4 *x, const uint4 *weight,
     }
 }
 
-#define POINT(NAME, M, N, W, MODE) \
+#define POINT(NAME, M, N, W, MODE, T, E) \
 extern "C" __global__ void NAME(const uint4 *x, const uint4 *w, const float4 *s, \
         unsigned *out, int count, int k, int pixels, int c, int pitch, int g, int inv, int act) { \
-    point<M,N,W,MODE>(x,w,s,out,k,pixels,c,pitch,g,inv,act); \
+    point<M,N,W,MODE,Dense,T,E>(x,w,s,out,k,pixels,c,pitch,g,inv,act); \
 }
-POINT(point_n32, 32, 64, 2, Planes)
-POINT(point_n64, 64, 64, 2, Planes)
-POINT(point_n128, 128, 64, 4, Planes)
-POINT(point_pack, 64, 64, 2, PackedOutput)
-POINT(point_c32, 64, 32, 4, ChannelsLast)
-POINT(point_c64, 64, 64, 2, ChannelsLast)
+POINT(point_n32, 32, 64, 2, Planes,256,false)
+POINT(point_n64, 64, 64, 2, Planes,256,false)
+POINT(point_n128, 128, 64, 4, Planes,256,false)
+POINT(point_pack, 64, 64, 2, PackedOutput,256,false)
+POINT(point_c32, 64, 32, 4, ChannelsLast,256,false)
+POINT(point_c64, 64, 64, 2, ChannelsLast,256,false)
 
-#define JOINED(NAME, M, N, W, MODE) \
+#define JOINED(NAME, M, N, W, MODE, T, E) \
 extern "C" __global__ void NAME(const uint4 *a,const uint4 *b,const uint4 *c,const uint4 *d, \
         const uint4 *w,const float4 *s,unsigned *out,int count,int k,int pixels, \
         int channels,int pitch,int g,int inv,int i,int j,int l,int act) { \
-    point<M,N,W,MODE,Joined>(a,w,s,out,k,pixels,channels,pitch,g,inv,act,{b,c,d,i,j,l,0}); \
+    point<M,N,W,MODE,Joined,T,E>(a,w,s,out,k,pixels,channels,pitch,g,inv,act,{b,c,d,i,j,l,0}); \
 }
-JOINED(point_j32,32,64,2,Planes)
-JOINED(point_j64,64,64,2,Planes)
-JOINED(point_j128,128,64,4,Planes)
-JOINED(point_jpack,64,64,2,PackedOutput)
+JOINED(point_j32,32,64,2,Planes,256,false)
+JOINED(point_j64,64,64,2,Planes,256,false)
+JOINED(point_j128,128,64,4,Planes,256,false)
+JOINED(point_jpack,64,64,2,PackedOutput,256,false)
+
+POINT(point_s32x64,32,64,2,Planes,256,true)
+POINT(point_s64x32,64,32,4,Planes,256,true)
+POINT(point_s64x64,64,64,2,Planes,128,true)
+JOINED(point_sj32x64,32,64,2,Planes,256,true)
+JOINED(point_sj64x32,64,32,4,Planes,256,true)
+JOINED(point_sj64x64,64,64,2,Planes,128,true)
 
 #define PIXELS(NAME, N, W) \
 extern "C" __global__ void NAME(const uint4 *a,const uint4 *b,const uint4 *c,const uint4 *d, \
