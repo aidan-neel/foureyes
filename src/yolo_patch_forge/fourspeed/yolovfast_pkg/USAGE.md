@@ -143,13 +143,17 @@ or nested lists, tuples or dictionaries of tensors. The operation sequence,
 shapes and output structure must be fixed and CUDA Graph compatible. Keep
 data-dependent filtering, CPU transfers and NMS outside the captured module.
 The first replay must match the warmup output on the example. Raw capture
-also supports grayscale inputs. The image-based `speedup` API expects RGB or BGR.
+also supports grayscale inputs. Replay copies each input into an aligned
+clone. For an offset view, compare outputs against the same aligned layout
+because pointer alignment can change cuDNN algorithm selection.
+The image-based `speedup` API expects RGB or BGR.
 
 With CUDA bindings and NVRTC, capture can precompute evaluation statistics
 for single-use BatchNorm2d layers. This works with eligible FP16 inputs in
 either common layout and aligned, contiguous NCHW FP32 inputs. The kernels
 preserve the original normalization precision and can apply an immediate
-in-place SiLU or ReLU in the same pass. For channels-last FP16 convolutions
+in-place SiLU or ReLU in the same pass. On large channels-last maps,
+four spatial positions can share the same normalization parameters. For channels-last FP16 convolutions
 followed by LeakyReLU with slope 0.1, the bias and activation can run together
 while preserving the output before activation if another consumer needs it.
 When only a 2×2 stride-two max pool reads the activation, a single kernel
@@ -168,13 +172,18 @@ normalization, activation and a private residual addition. Consecutive
 packed convolutions can share a channels-last intermediate when its storage
 has no other consumers. Exposed outputs keep their original layout. The
 private copies stay alive with the graph, so budget extra GPU memory up
-to the size of the eligible weights.
+to the size of the eligible spatial filters. Some 1×1 filters need extra
+storage for a padded copy with up to 31 more input and 63 more output channels.
 
 On compute capability 8.0 or newer, eligible FP16 1×1 convolutions can
 use Tensor Cores and apply normalization and activation in one pass. This
 supports batch one, unit stride, aligned inputs in either layout and some
 channels-last splits. Tiling also covers short spatial grids such as 20×20
-with a partial final tile, and wider projections on 40×40 maps.
+with a partial final tile, wider projections on 40×40 maps and classification
+maps with 49, 196 or 784 positions. Partial channel tiles can accommodate
+uneven splits and prediction heads. Eligible NCHW projections with bias
+round the convolution to FP16 before the addition. Narrow outputs with
+fewer than four channels keep the native operation.
 Capture checks the convolution bits before normalization
 on the example and two generated inputs. A different reduction result keeps
 the original convolution. The first use compiles these kernels in memory.
