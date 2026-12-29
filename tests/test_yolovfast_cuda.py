@@ -93,3 +93,79 @@ def test_sum_keeps_reduction_precision_and_output_layout(device):
         exact(result, x.sum(0))
         assert _cuda._spatial(_cuda._SUM, (x.contiguous(), [0])) is None
         assert _cuda._spatial(_cuda._SUM, (x, [1])) is None
+
+
+@pytest.mark.parametrize("width", [2, 24, 40, 80, 152, 600])
+def test_bias_indexing_for_irregular_channels(device, width):
+    run = _cuda._kernel(device)
+    for n in (4096, 102400, 450560):
+        x = torch.randn((n // width, width), device=device, dtype=torch.half)
+        bias = torch.linspace(-4, 4, width, device=device, dtype=torch.half)
+        expected = torch.nn.functional.silu(x + bias)
+        run(x, bias)
+        exact(x, expected)
+
+
+@pytest.mark.parametrize("size", [2, 5, 9, 13])
+def test_square_pool_keeps_first_tie_and_last_nan(device, size):
+    shape = (1, 18, 26, 24)
+    args = ([2, 2], [2, 2]) if size == 2 else ([size, size], [1, 1], [size // 2] * 2)
+    x = torch.randn(shape, device=device, dtype=torch.half).permute(0, 3, 1, 2)
+    x[:, :8].copy_(torch.copysign(torch.zeros_like(x[:, :8]), x[:, :8]))
+    x[:, 8:16] = -torch.inf
+    bits = x.view(torch.int16)
+    bits[:, 16:, ::2, ::3] = 0x7E01
+    bits[:, 16:, 1::2, ::2] = 0x7E02
+    actual = _cuda._spatial(_cuda._POOL, (x, *args))
+    if torch.cuda.get_device_capability(device)[0] < 8:
+        assert actual is None
+        return
+    assert actual.is_contiguous(memory_format=torch.channels_last)
+    ref = torch.nn.functional.max_pool2d(x, *args)
+    assert torch.equal(actual.view(torch.int16), ref.view(torch.int16))
+    assert _cuda._spatial(_cuda._POOL, (x.contiguous(), *args)) is None
+    assert _cuda._spatial(_cuda._POOL, (x, *args, [1, 1], True)) is None
+
+
+def test_square_pool_rejects_unsupported_geometry(device):
+    x = torch.empty(1, 13, 13, 32, device=device, dtype=torch.half).permute(0, 3, 1, 2)
+    for args in (
+        ([2, 2], [2, 2]),
+        ([2, 2], [1, 1]),
+        ([5, 5], [1, 1], [1, 1]),
+        ([9, 9], [2, 2], [4, 4]),
+        ([13, 13], [1, 1], [6, 6], [2, 2]),
+    ):
+        assert _cuda._spatial(_cuda._POOL, (x, *args)) is None
+
+
+@pytest.mark.parametrize("bgr", [False, True])
+def test_compact_color_words_match_portable_resize(device, bgr):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from yolo_patch_forge.fourspeed.yolovfast_pkg._coreml import _resize
+    from yolo_patch_forge.fourspeed.yolovfast_pkg._torch import Letterbox
+
+    op = Letterbox(96, True)
+    assert op._resize_kernel
+    model = SimpleNamespace(
+        input=torch.empty(
+            (1, 3, 96, 96), device=device, dtype=torch.half, memory_format=torch.channels_last
+        )
+    )
+    rng = np.random.default_rng(55)
+    for factor in (3, 4, 6, 5, 8, 2, 3):
+        for h, w in ((57, 96), (96, 63), (1, 96), (96, 96)):
+            x = rng.integers(256, size=(h * factor, w * factor, 3), dtype=np.uint8)
+            x.flags.writeable = False
+            op(model, x, bgr)
+            expected = np.full((96, 96, 3), 114, dtype=np.uint8)
+            y, z = (96 - h) // 2, (96 - w) // 2
+            scaled = _resize(x, w, h)
+            expected[y : y + h, z : z + w] = scaled[..., ::-1] if bgr else scaled
+            ref = torch.from_numpy(expected).to(device).permute(2, 0, 1).half() * (1 / 255)
+            exact(model.input[0], ref)
+            pixels = 12 if factor == 2 else 4 if factor % 2 else 16
+            assert op._pinned.nbytes == h * w * pixels
