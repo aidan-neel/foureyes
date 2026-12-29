@@ -2,7 +2,7 @@
 
 import torch
 
-from ._cuda import _AVG, _POOL, _launcher, _plane_conv
+from ._cuda import _AVG, _POOL, _launcher, _packed, _plane_conv
 
 
 def _plane(x):
@@ -49,13 +49,33 @@ def _pool(func, x, args):
         or not x.is_cuda
         or x.ndim != 4
         or x.size(0) != 1
-        or not x.is_contiguous()
         or not 0 < x.numel() < 2**31
     ):
         return None
     if func is _POOL and torch.cuda.get_device_capability(x.device)[0] < 8:
         return None
     _, c, h, w = x.shape
+    if not x.is_contiguous():
+        if (
+            func is not _POOL
+            or args != ([2, 2], [2, 2])
+            or h % 2
+            or w % 2
+            or not _packed(x)
+            or x.stride(3) != c
+        ):
+            return None
+        out = x.new_empty((1, h // 2, w // 2, c)).permute(0, 3, 1, 2)
+        width, pitch = c // 8, w * c // 8
+        _launcher(x.get_device(), b"pool2_wide")(
+            (x, out),
+            out.numel() // 8,
+            width,
+            pitch,
+            (2**31 - 1) // width,
+            (2**31 - 1) // (pitch // 2),
+        )
+        return out
     if func is _POOL and args == ([3, 3], [2, 2], [1, 1]) and h % 2 == w % 2 == 1:
         # ADown max-pools the odd grid produced by an unpadded moving average.
         oh, ow = (h + 1) // 2, (w + 1) // 2
