@@ -315,3 +315,63 @@ def test_cascade_uses_shared_inputs_and_refines_before_exit(tmp_path, monkeypatc
         primary[:, :, 200:240, 300:340] = 9
         assert guard(image).stage == "primary"
         assert calls == [("primary", "full")]
+
+
+def test_torch_backend_cascade_and_single(tmp_path):
+    class Primary(torch.nn.Module):
+        def full(self, rgb):
+            logits = rgb[:, :1, ::4, ::4] * 16.0 - 11.0
+            ev = rgb[:, :1, ::8, ::8]
+            return logits, ev
+
+        def roi(self, rgb):
+            return rgb[:, :1, ::4, ::4] * 16.0 - 11.0
+
+    class Secondary(torch.nn.Module):
+        def full(self, rgb, ev):
+            return rgb[:, :1, ::4, ::4] * 14.0 - 10.0 + ev.mean() * 0.0
+
+        def roi(self, rgb):
+            return rgb[:, :1, ::4, ::4] * 14.0 - 10.0
+
+    x_full = torch.zeros(1, 3, 64, 64)
+    x_roi = torch.zeros(1, 3, 32, 32)
+    x_ev = torch.zeros(1, 1, 8, 8)
+    torch.jit.trace_module(Primary().eval(), {"full": (x_full,), "roi": (x_roi,)}).half().save(
+        str(tmp_path / "primary.ts")
+    )
+    torch.jit.trace_module(
+        Secondary().eval(), {"full": (x_full, x_ev), "roi": (x_roi,)}
+    ).half().save(str(tmp_path / "secondary.ts"))
+
+    meta = dict(
+        model="foureyes_v1",
+        input_size=64,
+        weights=[0.55, 0.45],
+        fusion_mode="prob",
+        cascade_gray_zone=[None, 4.0],
+        cascade_fade_width=1.5,
+        thr_at_5=-0.8,
+        thr_at_1=6.5,
+        flagged_pixel_threshold=0.15,
+        dilation_px=12,
+        stages=[{"name": "primary"}, {"name": "secondary"}],
+        roi=dict(
+            trigger_prob=0.06,
+            max_rois=2,
+            crop_size=160,
+            roi_input_size=32,
+            blend_alpha=0.3,
+            skip_above_logit=4.0,
+        ),
+    )
+    (tmp_path / "foureyes_meta.json").write_text(json.dumps(meta))
+    clean = np.zeros((48, 64, 3), np.uint8)
+    hit = np.full((48, 64, 3), 255, np.uint8)
+    with Guard(tmp_path, backend="cpu") as guard:
+        assert guard.backend == "cpu"
+        r_clean = guard(clean)
+        r_hit = guard(hit)
+        assert not r_clean.flagged and r_clean.stage == "cascade"
+        assert r_hit.flagged and r_hit.stage == "primary" and r_hit.mask.shape == (48, 64)
+        np.testing.assert_array_equal(r_hit.mask, guard.scan_bgr(hit[..., ::-1]).mask)

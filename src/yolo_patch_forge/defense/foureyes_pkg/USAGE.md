@@ -1,10 +1,16 @@
-# Foureyes on Apple Silicon
+# Foureyes (Apple Silicon + NVIDIA CUDA / CPU)
 
 Choose `foureyes_v1.zip` for the flagship cascade or `foureyes_flash_v1.zip` for the
-faster single model. Both include FP16 weights and the YOLO evidence extractor.
-Unzip one archive next to your application and keep `foureyes/_models` intact.
+faster single model. Both archives ship FP16 weights for **both** Apple Silicon Core ML
+(`.mlmodelc`) and NVIDIA CUDA / CPU TorchScript (`.ts`) with the YOLO evidence extractor
+baked in. Unzip one archive next to your application and keep `foureyes/_models` intact.
 Both archives extract to `foureyes/`, so use separate directories to try both.
-Scanning works offline on macOS 15 or later with Python 3.12 and NumPy 2.
+
+- **Apple Silicon (macOS 15+, arm64):** Runs Core ML automatically via pure-Python `ctypes`
+  and **NumPy only** (zero `torch`, `ultralytics`, `timm`, `cv2`, or `.dylib` files).
+- **NVIDIA CUDA / CPU (Linux, Windows, x86_64):** Runs TorchScript automatically via
+  **PyTorch + NumPy only** (FP16 autocast on CUDA, FP32 on CPU; zero `ultralytics`, `timm`,
+  `cv2`, or `.so` files). Pass `Guard(backend="coreml" | "cuda" | "cpu")` to override auto.
 
 ```python
 import numpy as np

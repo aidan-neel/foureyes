@@ -1,6 +1,8 @@
 import hashlib
 import json
 import os
+import platform
+import sys
 from contextlib import AbstractContextManager, ExitStack
 from inspect import signature
 from operator import index
@@ -23,6 +25,30 @@ _COCO = (
     "oven,toaster,sink,refrigerator,book,clock,vase,scissors,teddy bear,hair drier,toothbrush"
 )
 COCO_NAMES = tuple(_COCO.split(","))
+
+
+def _is_apple_silicon():
+    return sys.platform == "darwin" and platform.machine() == "arm64"
+
+
+def _select_backend(backend, model):
+    if backend not in ("auto", "coreml", "cuda", "cpu"):
+        raise ValueError(f"Unsupported backend {backend!r}; expected auto, coreml, cuda or cpu")
+    if backend != "auto":
+        return backend
+    if isinstance(model, (str, Path)):
+        suffix = Path(model).suffix
+        if suffix == ".mlmodelc":
+            return "coreml"
+        if suffix == ".torch":
+            import torch
+
+            return "cuda" if torch.cuda.is_available() else "cpu"
+    if _is_apple_silicon():
+        return "coreml"
+    import torch
+
+    return "cuda" if torch.cuda.is_available() else "cpu"
 
 
 def metadata(model_name, imgsz, nc, reg_max, strides, names, end2end, agnostic_nms, tanh_modules):
@@ -61,25 +87,29 @@ def load_meta(path, size, shapes):
     channels = (4 * meta["reg_max"], meta["nc"], 1)
     expected = [(1, c, n, n) for c in channels for n in meta["grid_sizes"]]
     if size != meta["imgsz"] or shapes != expected:
-        raise ValueError("Core ML shapes disagree with metadata")
+        raise ValueError("Model shapes disagree with metadata")
     return meta
 
 
-def _resolve_model(model, imgsz, cache_dir=None, tanh_modules="auto", end2end=None):
+def _resolve_model(model, imgsz, backend, cache_dir=None, tanh_modules="auto", end2end=None):
+    target = "coreml" if backend == "coreml" else "torch"
+    ext = ".mlmodelc" if target == "coreml" else ".torch"
+    marker = "coremldata.bin" if target == "coreml" else "model.ts"
     size = 640 if imgsz is None else imgsz
     options = dict(imgsz=size, tanh_modules=tanh_modules, end2end=end2end)
     if isinstance(model, (str, Path)):
         path = Path(model).expanduser()
         if not path.suffix and path.name and path.parent == Path("."):
-            for suffix in ("_ane.mlmodelc", ".mlmodelc"):
+            suffixes = ("_ane.mlmodelc", ".mlmodelc") if target == "coreml" else (".torch",)
+            for suffix in suffixes:
                 bundle = _MODELS / (path.name + suffix)
                 if bundle.is_dir():
                     return bundle
             path = path.with_suffix(".pt")
-        if path.suffix == ".mlmodelc" and path.is_dir():
+        if path.suffix == ext and path.is_dir():
             return path.resolve()
         if path.suffix != ".pt" or not path.is_file():
-            raise FileNotFoundError(f"{model!s} unavailable. Pass a local .pt or .mlmodelc path.")
+            raise FileNotFoundError(f"{model!s} unavailable. Pass a local .pt or {ext} path.")
         model = path.resolve()
         with model.open("rb") as f:
             content = hashlib.file_digest(f, "sha256").hexdigest()[:12]
@@ -88,14 +118,14 @@ def _resolve_model(model, imgsz, cache_dir=None, tanh_modules="auto", end2end=No
         from .export import fingerprint
 
         name, key = fingerprint(model, **options)
-    key.update(json.dumps([2, options], sort_keys=True).encode())
+    key.update(json.dumps([2, target, options], sort_keys=True).encode())
     root = Path(cache_dir or os.getenv("YOLOVFAST_CACHE_DIR", "~/.cache/yolovfast")).expanduser()
-    dest = root / f"{name}-{key.hexdigest()[:12]}.mlmodelc"
-    if (dest / "coremldata.bin").is_file() and (dest / FILENAME).is_file():
+    dest = root / f"{name}-{key.hexdigest()[:12]}{ext}"
+    if (dest / marker).is_file() and (dest / FILENAME).is_file():
         return dest.resolve()
     from .export import export_weights
 
-    return export_weights(model, dest, **options).resolve()
+    return export_weights(model, dest, target=target, **options).resolve()
 
 
 @np.errstate(over="ignore")
@@ -130,6 +160,33 @@ def _select(coords, logits, gate, conf, iou, agnostic, end2end, out):
     return rows
 
 
+def _decode_sparse(
+    ids, boxes, logits, gate, conf, iou, out, w, h, imgsz, strides, reg_max, end2end, agnostic
+):
+    coords = np.empty((len(ids), 4), np.float32)
+    bins = np.arange(reg_max, dtype=np.float32) if reg_max > 1 else None
+    start = 0
+    for stride in strides:
+        side = imgsz // stride
+        rows = np.flatnonzero((ids >= start) & (ids < start + side**2))
+        if len(rows):
+            y, x = divmod(ids[rows] - start, side)
+            d = boxes[rows].astype(np.float32, copy=True)
+            if reg_max > 1:
+                d = d.reshape(-1, 4, reg_max)
+                d -= d.max(axis=2, keepdims=True)
+                np.exp(d, dtype=np.float64, out=d)
+                d = (d * bins).cumsum(2)[:, :, -1] / d.cumsum(2)[:, :, -1]
+            d[:, :2] *= -1
+            coords[rows] = (np.stack((x, y, x, y), 1).astype(np.float32) + 0.5 + d) * stride
+        start += side**2
+    result = _select(coords, logits, gate, conf, iou, agnostic, end2end, out)
+    limits, ratio = np.array([w, h, w, h]), imgsz / max(w, h)
+    pad = (imgsz - np.rint(limits * ratio)) * 0.5
+    result[:, :4] = np.clip((result[:, :4] - pad) * (max(w, h) / imgsz), 0, limits)
+    return result
+
+
 def decode(heads, conf, iou, out, w, h, **meta):
     imgsz, strides = meta.get("imgsz", 640), meta.get("strides", (8, 16, 32))
     reg_max, end2end = meta.get("reg_max", 16), meta.get("end2end", False)
@@ -143,7 +200,7 @@ def decode(heads, conf, iou, out, w, h, **meta):
     if end2end:
         ids = ids[np.argsort(-_sigmoid(maxima[ids]), kind="stable")[: len(out)]]
         out = out[: len(maxima)]
-    coords = np.empty((len(ids), 4), np.float32)
+    boxes = np.empty((len(ids), len(heads[0])), np.float32)
     logits = np.empty((len(ids), len(heads[nl])), np.float32)
     start = 0
     for i, stride in enumerate(strides):
@@ -151,35 +208,44 @@ def decode(heads, conf, iou, out, w, h, **meta):
         rows = np.flatnonzero((ids >= start) & (ids < start + side**2))
         if len(rows):
             y, x = divmod(ids[rows] - start, side)
+            boxes[rows] = heads[i][:, y, x].T
             logits[rows] = heads[i + nl][:, y, x].T
-            d = heads[i][:, y, x].T.astype(np.float32)
-            if reg_max > 1:
-                d = d.reshape(-1, 4, reg_max)
-                d -= d.max(axis=2, keepdims=True)
-                np.exp(d, dtype=np.float64, out=d)
-                weighted = d * np.arange(reg_max, dtype=np.float32)
-                d = weighted.cumsum(2)[:, :, -1] / d.cumsum(2)[:, :, -1]
-            d[:, :2] *= -1
-            coords[rows] = (np.stack((x, y, x, y), 1).astype(np.float32) + 0.5 + d) * stride
         start += side**2
-    result = _select(coords, logits, gate, conf, iou, agnostic, end2end, out)
-    limits, ratio = np.array([w, h, w, h]), imgsz / max(w, h)
-    pad = (imgsz - np.rint(limits * ratio)) * 0.5
-    result[:, :4] = np.clip((result[:, :4] - pad) * (max(w, h) / imgsz), 0, limits)
-    return result
+    return _decode_sparse(
+        ids, boxes, logits, gate, conf, iou, out, w, h, imgsz, strides, reg_max, end2end, agnostic
+    )
 
 
 class Detector(AbstractContextManager):
-    def __init__(self, model=None, conf=0.25, iou=0.45, max_det=None, *, imgsz=None, **options):
+    def __init__(
+        self,
+        model=None,
+        conf=0.25,
+        iou=0.45,
+        max_det=None,
+        *,
+        imgsz=None,
+        backend="auto",
+        **options,
+    ):
         self._ctx = None
         fast, backings = options.pop("fast", True), options.pop("backings", True)
         exact = options.pop("exact_resize", True)
         if not (0 <= conf <= 1 and 0 <= iou <= 1):
             raise ValueError("conf and iou must be in [0, 1]")
+        self.backend = _select_backend(backend, model)
         if model is None:
-            model = options.pop("model_path", None) or _MODELS / "yolo11s_ane.mlmodelc"
-        path = _resolve_model(model, imgsz, **options)
-        self._ctx = _coreml.Model(path, fast, backings, load_meta)
+            default = "yolo11s_ane.mlmodelc" if self.backend == "coreml" else "yolo11s.torch"
+            model = options.pop("model_path", None) or _MODELS / default
+        path = _resolve_model(model, imgsz, self.backend, **options)
+        if self.backend == "coreml":
+            self._ctx = _coreml.Model(path, fast, backings, load_meta)
+            self._letterbox = _coreml.Letterbox(self._ctx.meta["imgsz"], exact)
+        else:
+            from . import _torch
+
+            self._ctx = _torch.Model(path, fast, backings, load_meta, device=self.backend)
+            self._letterbox = _torch.Letterbox(self._ctx.meta["imgsz"], exact, device=self.backend)
         self.meta = meta = self._ctx.meta
         keys = ("imgsz", "strides", "reg_max", "end2end", "agnostic_nms")
         self._params = {k: meta[k] for k in keys}
@@ -193,7 +259,6 @@ class Detector(AbstractContextManager):
         if not 1 <= capacity <= total:
             self.close()
             raise ValueError(f"max_det must be in [1, {total}]")
-        self._letterbox = _coreml.Letterbox(self.imgsz, exact)
         self._conf, self._iou = float(conf), float(iou)
         self._out = np.empty((capacity, 6), np.float32)
 
@@ -214,13 +279,50 @@ class Detector(AbstractContextManager):
         if not (0 < h <= 16384 and 0 < w <= 16384):
             raise ValueError("expected dimensions in [1, 16384]")
         with ExitStack() as pool:
-            pool.callback(_coreml.pop, _coreml.push())
+            if self.backend == "coreml":
+                pool.callback(_coreml.pop, _coreml.push())
             start = perf_counter()
             self._letterbox(self._ctx, np.ascontiguousarray(arr), bgr)
             mid = perf_counter()
-            heads = self._ctx.forward()
-            end = perf_counter()
-            result = decode(heads, self._conf, self._iou, self._out, w, h, **self._params)
+            if self.backend == "cuda":
+                gate = (
+                    np.log(self._conf / (1 - self._conf))
+                    if 0 < self._conf < 1
+                    else (-np.inf if self._conf == 0 else np.inf)
+                )
+                sparse = self._ctx.extract_sparse(
+                    gate,
+                    self.end2end,
+                    len(self._out),
+                    self._params["strides"],
+                    self.imgsz,
+                )
+                end = perf_counter()
+                if sparse is None:
+                    result = self._out[:0]
+                else:
+                    ids, boxes, logits, total = sparse
+                    out = self._out[:total] if self.end2end else self._out
+                    result = _decode_sparse(
+                        ids,
+                        boxes,
+                        logits,
+                        gate,
+                        self._conf,
+                        self._iou,
+                        out,
+                        w,
+                        h,
+                        self.imgsz,
+                        self._params["strides"],
+                        self._params["reg_max"],
+                        self.end2end,
+                        self._params["agnostic_nms"],
+                    )
+            else:
+                heads = self._ctx.forward()
+                end = perf_counter()
+                result = decode(heads, self._conf, self._iou, self._out, w, h, **self._params)
             self._ms = (mid - start, end - mid, perf_counter() - end)
             return result.copy() if copy else result
 
@@ -257,5 +359,7 @@ class Detector(AbstractContextManager):
 YOLO = Detector
 
 
-def speedup(model=None, *, conf=0.25, iou=0.45, max_det=None, imgsz=None, **options) -> Detector:
-    return Detector(model, conf, iou, max_det, imgsz=imgsz, **options)
+def speedup(
+    model=None, *, conf=0.25, iou=0.45, max_det=None, imgsz=None, backend="auto", **options
+) -> Detector:
+    return Detector(model, conf, iou, max_det, imgsz=imgsz, backend=backend, **options)

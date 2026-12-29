@@ -1,6 +1,8 @@
 """A synchronous, single-stream Foureyes detector."""
 
 import json
+import platform
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -8,6 +10,21 @@ from time import perf_counter
 import numpy as np
 
 from . import _ops as ops
+
+
+def _select_backend(backend, root):
+    if backend not in ("auto", "coreml", "cuda", "cpu"):
+        raise ValueError(f"Unsupported backend {backend!r}; expected auto, coreml, cuda or cpu")
+    if backend != "auto":
+        return backend
+    is_mac_arm = sys.platform == "darwin" and platform.machine() == "arm64"
+    if is_mac_arm and (root / "primary.mlmodelc").is_dir():
+        return "coreml"
+    if (root / "primary.ts").is_file():
+        import torch
+
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    return "coreml"
 
 
 @dataclass
@@ -42,7 +59,16 @@ def _predict(model):
 
 
 class Guard:
-    def __init__(self, model_dir=None, gate="recall", *, roi=True, stabilize=False, fast=True):
+    def __init__(
+        self,
+        model_dir=None,
+        gate="recall",
+        *,
+        roi=True,
+        stabilize=False,
+        fast=True,
+        backend="auto",
+    ):
         if gate not in ("recall", "strict"):
             raise ValueError("gate must be recall or strict")
         root = Path(model_dir) if model_dir else Path(__file__).with_name("_models")
@@ -51,6 +77,7 @@ class Guard:
         self.gate = gate
         self.threshold = meta["thr_at_5" if gate == "recall" else "thr_at_1"]
         self.roi = meta["roi"] if roi else None
+        self.backend = _select_backend(backend, root)
         self.lookup = None
         if "normalization" in meta:
             mean, std = np.array(meta["normalization"], np.float16)
@@ -62,16 +89,46 @@ class Guard:
             from .stabilizer import Stabilizer
 
             self.tracker = Stabilizer()
-        from ._coreml import Model
-
         self.models = {}
         try:
-            for index, stage in enumerate(meta["stages"]):
-                path = root / (stage["name"] + ".mlmodelc")
-                shared = self.models.get((0, "full"))
-                self.models[index, "full"] = Model(path, "full", fast, shared, gpu=gpu)
-                if self.roi:
-                    self.models[index, "roi"] = Model(path, "roi", fast)
+            if self.backend == "coreml":
+                from ._coreml import Model
+
+                for index, stage in enumerate(meta["stages"]):
+                    path = root / (stage["name"] + ".mlmodelc")
+                    shared = self.models.get((0, "full"))
+                    self.models[index, "full"] = Model(path, "full", fast, shared, gpu=gpu)
+                    if self.roi:
+                        self.models[index, "roi"] = Model(path, "roi", fast)
+            else:
+                from ._torch import Model, load_module
+
+                size = meta["input_size"]
+                roi_size = self.roi["roi_input_size"] if self.roi else 320
+                multi = len(meta["stages"]) > 1
+                out_key = "logits" if self.lookup is not None else "logits_s4"
+                for index, stage in enumerate(meta["stages"]):
+                    module = load_module(root / (stage["name"] + ".ts"), self.backend, fast=fast)
+                    shared = self.models.get((0, "full"))
+                    self.models[index, "full"] = Model(
+                        module,
+                        "full",
+                        size,
+                        device=self.backend,
+                        fast=fast,
+                        shared=shared,
+                        output_key=out_key,
+                        shares_evidence=(index == 0 and multi),
+                    )
+                    if self.roi:
+                        self.models[index, "roi"] = Model(
+                            module,
+                            "roi",
+                            roi_size,
+                            device=self.backend,
+                            fast=fast,
+                            output_key=out_key,
+                        )
         except BaseException:
             self.close()
             raise

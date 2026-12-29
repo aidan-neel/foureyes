@@ -1,6 +1,6 @@
 from .detector import COCO_NAMES, YOLO, Detector, speedup
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __all__ = ["COCO_NAMES", "YOLO", "Detector", "__version__", "export_weights", "speedup"]
 
 

@@ -1,18 +1,19 @@
-"""Build fixed-shape Core ML programs from the frozen Forge catalog (export host only)."""
+"""Build fixed-shape Core ML and TorchScript bundles from the frozen Forge catalog."""
 
 import argparse
 import copy
 import hashlib
 import json
+import platform
 import shutil
 import subprocess
+import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
-import coremltools as ct
 import numpy as np
 import torch
-from coremltools.converters.mil.mil.scope import ScopeSource
 from torch import nn
 from torch.nn import functional
 
@@ -125,21 +126,23 @@ class _Statistics(nn.Module):
 class _Stage(nn.Module):
     """Expose the native fused grid before the final two reference interpolations."""
 
-    def __init__(self, model, detector, share, roi):
+    def __init__(self, model, detector, share, roi, size=576):
         super().__init__()
         self.model = model
         self.detector = detector
         self.stats = _Statistics()
         self.share = share
         self.roi = roi
+        self.size = int(size)
+        self.grid = self.size // 4
 
     def forward(self, rgb, *shared):
         model = self.model
         if model.arch == "resnet18_tinyfpn":
-            return _resize(model.net(rgb), rgb.shape[-2:])
+            return _resize(model.net(rgb), (self.size, self.size))
         if not isinstance(model, PatchSegNetV11):
             return model(rgb, skip_yolo=self.roi)
-        grid = rgb.shape[-1] // 4
+        grid = self.grid
         appearance = model.net((rgb - model.mean) / model.std)
         coarse = _resize(appearance, (grid, grid))
         if self.detector is not None:
@@ -158,7 +161,64 @@ class _Stage(nn.Module):
         return (logits, *shared) if self.share else logits
 
 
+def _clone_swin_shared(model, size):
+    """Shallow-clone SwinV2 structure for a target size while sharing every parameter tensor."""
+    if model.arch != "swinv2_t_fpn":
+        return model
+    cloned = copy.copy(model)
+    net = copy.copy(model.net)
+    backbone = copy.copy(model.net.backbone)
+    backbone._modules = dict(model.net.backbone._modules)
+    for level, index in enumerate((1, 3, 5, 7)):
+        seq = copy.copy(backbone._modules[str(index)])
+        seq._modules = dict(seq._modules)
+        for key, block in seq._modules.items():
+            blk = copy.copy(block)
+            blk._modules = dict(block._modules)
+            blk._modules["attn"] = _StaticAttention(block.attn, size // (4 << level))
+            seq._modules[key] = blk
+        backbone._modules[str(index)] = seq
+    net._modules = dict(model.net._modules)
+    net._modules["backbone"] = backbone
+    cloned._modules = dict(model._modules)
+    cloned._modules["net"] = net
+    return cloned
+
+
+class _MultiStage(nn.Module):
+    """Weight-shared full + roi wrapper traced into one self-contained TorchScript file."""
+
+    def __init__(self, model, detector, share, full_size, roi_size=None):
+        super().__init__()
+        self.full_stage = _Stage(
+            _clone_swin_shared(model, full_size), detector, share, roi=False, size=full_size
+        )
+        self.roi_stage = (
+            _Stage(_clone_swin_shared(model, roi_size), None, False, roi=True, size=roi_size)
+            if roi_size
+            else None
+        )
+
+    def full(self, rgb, *shared):
+        return self.full_stage(rgb, *shared)
+
+    def roi(self, rgb):
+        return self.roi_stage(rgb)
+
+
+def _stage_inputs(size, secondary, roi, is_v11):
+    inputs = {"rgb": torch.rand(1, 3, size, size)}
+    if secondary and not roi and is_v11:
+        for name, channels, stride in zip(
+            EVIDENCE, (64, 128, 256, 24, 7), (8, 16, 32, 8, 4), strict=True
+        ):
+            inputs[name] = torch.zeros(1, channels, size // stride, size // stride)
+    return inputs
+
+
 def _half_precision(op):
+    from coremltools.converters.mil.mil.scope import ScopeSource
+
     modules = op.scopes.get(ScopeSource.TORCHSCRIPT_MODULE_TYPE, ())
     return not {"SafeForensicBranch", "ForensicDiscrepancyBranch", "_Statistics"}.intersection(
         modules
@@ -166,12 +226,9 @@ def _half_precision(op):
 
 
 def _convert(stage, size, secondary, compress):
-    inputs = {"rgb": torch.rand(1, 3, size, size)}
-    if secondary and not stage.roi and isinstance(stage.model, PatchSegNetV11):
-        for name, channels, stride in zip(
-            EVIDENCE, (64, 128, 256, 24, 7), (8, 16, 32, 8, 4), strict=True
-        ):
-            inputs[name] = torch.zeros(1, channels, size // stride, size // stride)
+    import coremltools as ct
+
+    inputs = _stage_inputs(size, secondary, stage.roi, isinstance(stage.model, PatchSegNetV11))
     outputs = ["logits_s4" if isinstance(stage.model, PatchSegNetV11) else "logits"]
     if stage.share:
         outputs.extend(EVIDENCE)
@@ -209,7 +266,9 @@ def _convert(stage, size, secondary, compress):
     )
 
 
-def _compile(model, detector, name, spec, compress, target):
+def _compile_coreml(model, detector, name, spec, compress, target_dir):
+    import coremltools as ct
+
     descriptor = ct.utils.MultiFunctionDescriptor()
     secondary = name == "secondary"
     share = detector is not None and spec.cascade_gray_zone is not None
@@ -220,7 +279,7 @@ def _compile(model, detector, name, spec, compress, target):
             functions["roi"] = 320
         for function, size in functions.items():
             roi = function == "roi"
-            stage = _Stage(model, None if roi else detector, share and not roi, roi)
+            stage = _Stage(model, None if roi else detector, share and not roi, roi, size=size)
             program = _convert(stage, size, secondary, compress)
             path = str(root / f"{function}.mlpackage")
             program.save(path)
@@ -229,7 +288,7 @@ def _compile(model, detector, name, spec, compress, target):
         package = root / f"{name}.mlpackage"
         ct.utils.save_multifunction(descriptor, str(package))
         subprocess.run(["xcrun", "coremlcompiler", "compile", str(package), str(root)], check=True)
-        shutil.move(root / f"{name}.mlmodelc", target / f"{name}.mlmodelc")
+        shutil.move(root / f"{name}.mlmodelc", target_dir / f"{name}.mlmodelc")
     return {
         "name": name,
         "functions": list(functions),
@@ -237,10 +296,58 @@ def _compile(model, detector, name, spec, compress, target):
     }
 
 
+def _strip_debug_pkl(path):
+    """Remove TorchScript .debug_pkl entries so archives carry zero local filesystem paths."""
+    tmp = path.with_suffix(".ts.tmp")
+    with zipfile.ZipFile(path, "r") as src, zipfile.ZipFile(tmp, "w") as dst:
+        for info in src.infolist():
+            if not info.filename.endswith(".debug_pkl"):
+                dst.writestr(info, src.read(info.filename))
+    tmp.replace(path)
+
+
+def _compile_torch(model, detector, name, spec, target_dir):
+    secondary = name == "secondary"
+    share = detector is not None and spec.cascade_gray_zone is not None
+    has_roi = bool(spec.use_roi or spec.name == "v8_fable")
+    roi_size = 320 if has_roi else None
+    is_v11 = isinstance(model, PatchSegNetV11)
+    wrapper = _MultiStage(model, detector, share, spec.input_size, roi_size).eval()
+    example_inputs = {
+        "full": tuple(_stage_inputs(spec.input_size, secondary, False, is_v11).values())
+    }
+    if has_roi:
+        example_inputs["roi"] = (torch.rand(1, 3, roi_size, roi_size),)
+    traced = torch.jit.trace_module(wrapper, example_inputs, check_trace=False)
+    # Save weights as FP16 (50% disk size); _torch.py upcasts to FP32 on load and uses CUDA AMP.
+    ts_path = target_dir / f"{name}.ts"
+    traced.half().save(str(ts_path))
+    _strip_debug_pkl(ts_path)
+    return {
+        "name": name,
+        "functions": list(example_inputs),
+        "shared_outputs": list(EVIDENCE) if share else [],
+    }
+
+
 @torch.no_grad()
-def export_model(checkpoint, out_dir, *, tier="auto", yolo_weights=None, compress="fp16"):
-    """Export a catalog checkpoint to a new bundle. W8 is an evaluation candidate only."""
+def export_model(
+    checkpoint,
+    out_dir,
+    *,
+    tier="auto",
+    yolo_weights=None,
+    compress="fp16",
+    target="auto",
+    add_to=False,
+):
+    """Export a catalog checkpoint to Core ML (.mlmodelc), TorchScript (.ts), or both."""
     checkpoint, out_dir = Path(checkpoint), Path(out_dir)
+    if target == "auto":
+        is_mac_arm = sys.platform == "darwin" and platform.machine() == "arm64"
+        target = "coreml" if is_mac_arm else "torch"
+    if target not in ("coreml", "torch", "both"):
+        raise ValueError(f"Expected target auto, coreml, torch, or both; got {target!r}")
     digest = _digest(checkpoint)
     tier = source_tier(tier)
     if tier == "auto":
@@ -262,6 +369,14 @@ def export_model(checkpoint, out_dir, *, tier="auto", yolo_weights=None, compres
     models = load_v3_models([checkpoint], "cpu")
     if len(models) != (2 if spec.cascade_gray_zone else 1):
         raise ValueError("Checkpoint model count disagrees with tier")
+    if add_to:
+        if target != "torch" or not (out_dir / "foureyes_meta.json").is_file():
+            raise ValueError("--add-to requires --target torch and an existing bundle directory")
+        for index, model in enumerate(models):
+            model = fold_bn_eval(model) if spec.is_haiku else collapse_fpn_eval(model)
+            name = ("primary", "secondary")[index]
+            _compile_torch(model, detector if index == 0 else None, name, spec, out_dir)
+        return out_dir
     meta = {
         key: getattr(spec, key)
         for key in (
@@ -296,8 +411,6 @@ def export_model(checkpoint, out_dir, *, tier="auto", yolo_weights=None, compres
         else None,
     )
     if spec.is_haiku:
-        # A fused reciprocal in Core ML changes marginal mask pixels. Preserve both
-        # half-precision normalization roundings in a 256-entry input lookup instead.
         meta["normalization"] = [
             models[0].mean.flatten().tolist(),
             models[0].std.flatten().tolist(),
@@ -306,15 +419,20 @@ def export_model(checkpoint, out_dir, *, tier="auto", yolo_weights=None, compres
         raise FileExistsError(out_dir)
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out_dir.parent) as temp:
-        target = Path(temp) / "bundle"
-        target.mkdir()
+        bundle = Path(temp) / "bundle"
+        bundle.mkdir()
         for index, model in enumerate(models):
             model = fold_bn_eval(model) if spec.is_haiku else collapse_fpn_eval(model)
             name = ("primary", "secondary")[index]
-            stage = _compile(model, detector if index == 0 else None, name, spec, compress, target)
+            det = detector if index == 0 else None
+            stage = None
+            if target in ("coreml", "both"):
+                stage = _compile_coreml(model, det, name, spec, compress, bundle)
+            if target in ("torch", "both"):
+                stage = _compile_torch(model, det, name, spec, bundle)
             meta["stages"].append(stage)
-        (target / "foureyes_meta.json").write_text(json.dumps(meta, indent=2) + "\n")
-        target.replace(out_dir)
+        (bundle / "foureyes_meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+        bundle.replace(out_dir)
     return out_dir
 
 
@@ -327,4 +445,6 @@ if __name__ == "__main__":
     )
     parser.add_argument("--yolo-weights")
     parser.add_argument("--compress", default="fp16", choices=("fp16", "w8"))
+    parser.add_argument("--target", default="auto", choices=("auto", "coreml", "torch", "both"))
+    parser.add_argument("--add-to", action="store_true")
     export_model(**vars(parser.parse_args()))

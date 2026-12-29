@@ -1,10 +1,13 @@
-"""Compile trusted local Ultralytics Detect weights for Apple Silicon."""
+"""Compile trusted local Ultralytics Detect weights for Apple Silicon or CUDA/CPU."""
 
 import argparse
 import copy
 import ctypes
 import hashlib
 import json
+import shutil
+import sys
+import zipfile
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +16,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from .detector import FILENAME, Detector, metadata
+from .detector import FILENAME, Detector, _is_apple_silicon, metadata
 
 
 def _raw(model):
@@ -178,14 +181,47 @@ def _prepare(model, meta, x):
     return model
 
 
-def _verify(path, x):
-    with Detector(path) as detector:
+def _verify(path, x, target):
+    backend = "coreml" if target == "coreml" else ("cuda" if torch.cuda.is_available() else "cpu")
+    with Detector(path, backend=backend) as detector:
         detector((x[0].permute(1, 2, 0).numpy() * 255).astype(np.uint8))
-        if not all(float(np.abs(a).max()) < 65504 for a in detector._ctx.views):
+        views = detector._ctx.views if backend == "coreml" else detector._ctx.forward()
+        if not all(float(np.abs(a).max()) < 65504 for a in views):
             raise ValueError("Invalid compiled FP16 heads")
 
 
-def export_weights(model_or_pt, out_dir=None, *, imgsz=640, tanh_modules="auto", end2end=None):
+def _strip_debug_pkl(path):
+    """Remove TorchScript .debug_pkl entries so archives carry zero local filesystem paths."""
+    tmp = path.with_suffix(".ts.tmp")
+    with zipfile.ZipFile(path, "r") as src, zipfile.ZipFile(tmp, "w") as dst:
+        for info in src.infolist():
+            if not info.filename.endswith(".debug_pkl"):
+                dst.writestr(info, src.read(info.filename))
+    tmp.replace(path)
+
+
+def _replace_dir(compiled, dest, tmp):
+    if not dest.exists():
+        return compiled.rename(dest)
+    if sys.platform == "darwin":
+        if ctypes.CDLL(None, use_errno=True).renamex_np(bytes(compiled), bytes(dest), 2):
+            raise OSError(ctypes.get_errno(), f"Cannot replace {dest}")
+        return dest
+    backup = Path(tmp) / "previous"
+    dest.rename(backup)
+    try:
+        compiled.rename(dest)
+    except OSError:
+        if backup.exists():
+            backup.rename(dest)
+        raise
+    shutil.rmtree(backup, ignore_errors=True)
+    return dest
+
+
+def export_weights(
+    model_or_pt, out_dir=None, *, imgsz=640, tanh_modules="auto", end2end=None, target="auto"
+):
     live = not isinstance(model_or_pt, (str, Path))
     source = getattr(_raw(model_or_pt), "pt_path", None) if live else model_or_pt
     weights = Path(source).expanduser().resolve() if source else None
@@ -193,13 +229,22 @@ def export_weights(model_or_pt, out_dir=None, *, imgsz=640, tanh_modules="auto",
         raise FileNotFoundError("Expected a local .pt file")
     if not out_dir and not weights:
         raise ValueError("Pass out_dir for a model without a checkpoint path")
-    dest = Path(out_dir).expanduser() if out_dir else weights.with_suffix(".mlmodelc")
-    if dest.suffix != ".mlmodelc":
-        raise ValueError("Expected a .mlmodelc output directory")
-    if dest.exists() and not any((dest / f).is_file() for f in ("coremldata.bin", FILENAME)):
+    if target == "auto":
+        if out_dir and Path(out_dir).suffix == ".torch":
+            target = "torch"
+        elif out_dir and Path(out_dir).suffix == ".mlmodelc":
+            target = "coreml"
+        else:
+            target = "coreml" if _is_apple_silicon() else "torch"
+    if target not in ("coreml", "torch"):
+        raise ValueError(f"Expected target 'auto', 'coreml', or 'torch', got {target!r}")
+    ext = ".mlmodelc" if target == "coreml" else ".torch"
+    dest = Path(out_dir).expanduser() if out_dir else weights.with_suffix(ext)
+    if dest.suffix != ext:
+        raise ValueError(f"Expected a {ext} output directory")
+    markers = ("coremldata.bin", FILENAME) if target == "coreml" else ("model.ts", FILENAME)
+    if dest.exists() and not any((dest / f).is_file() for f in markers):
         raise FileExistsError(f"Refusing to replace unrelated path {dest}")
-
-    import coremltools as ct
 
     if live:
         model = copy.deepcopy(_raw(model_or_pt)).cpu().float().eval()
@@ -208,39 +253,45 @@ def export_weights(model_or_pt, out_dir=None, *, imgsz=640, tanh_modules="auto",
 
         model = YOLO(str(weights)).model
     name = weights.stem if weights else type(model).__name__
-    meta = _metadata(model, name, imgsz, tanh_modules, end2end)
+    meta_tanh = () if target == "torch" else tanh_modules
+    meta = _metadata(model, name, imgsz, meta_tanh, end2end)
     with torch.no_grad():
         x = torch.rand(1, 3, imgsz, imgsz, generator=torch.Generator().manual_seed(0))
         traced = torch.jit.trace(_prepare(model, meta, x), x, check_trace=False)
-    count = 3 * len(meta["strides"])
-    package = ct.convert(
-        traced,
-        inputs=[ct.TensorType(name="rgb", shape=x.shape, dtype=np.float16)],
-        outputs=[ct.TensorType(name=f"head{i}", dtype=np.float16) for i in range(count)],
-        minimum_deployment_target=ct.target.macOS15,
-        skip_model_load=True,
-    )
     dest.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=dest.parent) as tmp:
-        compiled = Path(tmp) / "model.mlmodelc"
-        ct.models.utils.compile_model(package.package_path, str(compiled))
+        compiled = Path(tmp) / f"model{ext}"
+        if target == "coreml":
+            import coremltools as ct
+
+            count = 3 * len(meta["strides"])
+            package = ct.convert(
+                traced,
+                inputs=[ct.TensorType(name="rgb", shape=x.shape, dtype=np.float16)],
+                outputs=[ct.TensorType(name=f"head{i}", dtype=np.float16) for i in range(count)],
+                minimum_deployment_target=ct.target.macOS15,
+                skip_model_load=True,
+            )
+            ct.models.utils.compile_model(package.package_path, str(compiled))
+        else:
+            compiled.mkdir()
+            ts_path = compiled / "model.ts"
+            traced.half().save(str(ts_path))
+            _strip_debug_pkl(ts_path)
         (compiled / FILENAME).write_text(json.dumps(meta, indent=2) + "\n")
-        _verify(compiled, x)
-        if not dest.exists():
-            return compiled.rename(dest)
-        # Darwin RENAME_SWAP replaces even a nonempty directory atomically.
-        if ctypes.CDLL(None, use_errno=True).renamex_np(bytes(compiled), bytes(dest), 2):
-            raise OSError(ctypes.get_errno(), f"Cannot replace {dest}")
+        _verify(compiled, x, target)
+        _replace_dir(compiled, dest, tmp)
     return dest
 
 
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model_or_pt")
-    parser.add_argument("--out", dest="out_dir", help="Destination .mlmodelc directory")
+    parser.add_argument("--out", dest="out_dir", help="Destination .mlmodelc or .torch directory")
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--tanh-modules", nargs="*", type=int, default=None)
     parser.add_argument("--end2end", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--target", default="auto", choices=("auto", "coreml", "torch"))
     return parser.parse_args(argv, namespace=argparse.Namespace(tanh_modules="auto"))
 
 

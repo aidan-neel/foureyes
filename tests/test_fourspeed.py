@@ -370,21 +370,21 @@ def test_yolovfast_cache_and_local_resolution(monkeypatch, tmp_path):
     monkeypatch.setattr(export, "export_weights", compile_model)
     monkeypatch.setattr(detector._coreml, "Model", load)
     with pytest.raises(FileNotFoundError, match="local"):
-        speedup("unavailable")
+        speedup("unavailable", backend="coreml")
     pt = tmp_path / "local.pt"
     pt.write_bytes(b"first")
-    with speedup(pt, cache_dir=tmp_path / "cache") as det:
+    with speedup(pt, cache_dir=tmp_path / "cache", backend="coreml") as det:
         assert det.names == ("cat",)
-    with YOLO("local", conf=0.5):
+    with YOLO("local", conf=0.5, backend="coreml"):
         assert len(calls) == 1
     assert calls[0][0] == pt and calls[0][2]["imgsz"] == 640
     assert len(calls[0][1].stem.split("-")[-1]) == 12
     pt.write_bytes(b"second")
     for options in ({}, {"tanh_modules": ()}, {"end2end": True}):
-        speedup(pt, **options).close()
+        speedup(pt, backend="coreml", **options).close()
     assert len({dest for _, dest, _ in calls}) == 4
     with pytest.raises(ValueError, match="imgsz"):
-        speedup(calls[0][1], imgsz=416)
+        speedup(calls[0][1], imgsz=416, backend="coreml")
 
 
 def test_yolovfast_live_cache_identity():
