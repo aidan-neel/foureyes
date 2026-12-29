@@ -1,0 +1,89 @@
+"""Pointwise projections with partial channel tiles in a static CUDA graph."""
+
+import torch
+
+from ._cuda import _launcher
+
+_CONV = torch.ops.aten.conv2d.default
+
+
+class Projection:
+    def __init__(self, x, w, params, kernel, tile, span):
+        c, k = w.shape[:2]
+        area = x.size(2) * x.size(3)
+        rows = (c + tile - 1) // tile
+        grids = (area + span - 1) // span
+        self.launch = _launcher(x.get_device(), kernel)
+        self.weight = w
+        # The same padded rows can be reused throughout the graph lifetime.
+        if c % tile or k % 32:
+            self.weight = torch.nn.functional.pad(w.view(c, k), (0, -k % 32, 0, -c % tile))
+        self.shape = (1, c, *x.shape[2:])
+        self.params = params
+        self.args = (
+            256 * grids * rows,
+            self.weight.size(1) // 8,
+            area,
+            c,
+            area // 8,
+            grids,
+            (2**31 - 1) // grids,
+            k,
+        )
+
+    def __call__(self, x, act=0):
+        y = x.new_empty(self.shape)
+        self.launch((x, self.weight, self.params, y), *self.args, act)
+        return y
+
+
+def compatible(x, w):
+    c, k = w.shape[:2]
+    return (
+        x.ndim == 4
+        and x.size(0) == 1
+        and x.is_cuda
+        and torch.cuda.get_device_capability(x.device)[0] >= 8
+        and x.size(1) == k
+        and w.shape[2:] == (1, 1)
+        and 16 <= k <= 384
+        and 4 <= c <= 128
+        and 256 <= x.size(2) * x.size(3) <= 25600
+        and x.size(2) * x.size(3) % 8 == 0
+        and all(
+            t.dtype == torch.half and t.is_contiguous() and t.data_ptr() % 16 == 0 for t in (x, w)
+        )
+    )
+
+
+def exact(actual, expected):
+    return actual.stride() == expected.stride() and torch.equal(
+        actual.view(torch.short), expected.view(torch.short)
+    )
+
+
+def head(args, out):
+    if len(args) != 3 or args[2] is None:
+        return None
+    x, w, b = args
+    # Single-channel angle projections may use scalar reductions even when
+    # the small example and both probes happen to round identically.
+    if not compatible(x, w) or not b.is_contiguous() or b.dtype != torch.half:
+        return None
+    c, k = w.shape[:2]
+    area = x.size(2) * x.size(3)
+    if area >= 6400 and c > 64:
+        op = Projection(x, w, b, b"point_head128", 32, 128)
+    elif area >= 6400 and 32 < c <= 64 and k >= 96:
+        op = Projection(x, w, b, b"point_head64", 64, 64)
+    else:
+        op = Projection(x, w, b, b"point_head32", 32, 64)
+    gen = torch.Generator(device=x.device).manual_seed(69)
+    # Bias can hide rounding differences, so compare the contribution before it too.
+    for scale in (None, 1.0, 16.0):
+        z = x if scale is None else torch.empty_like(x).normal_(std=scale, generator=gen)
+        if not exact(op(z, -1), _CONV(z, w)) or not exact(
+            op(z), out if scale is None else _CONV(z, w, b)
+        ):
+            return None
+    return op
