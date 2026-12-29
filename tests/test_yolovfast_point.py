@@ -342,3 +342,38 @@ def test_join_point_keeps_observable_storage(device, case):
         for actual, ref in zip(output, model(x), strict=True):
             assert actual.stride() == ref.stride()
             assert torch.equal(actual.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("side,channels,out", [(40, 64, 32), (80, 64, 128), (80, 96, 128)])
+@pytest.mark.parametrize("reuse", [True, False])
+def test_resize_join_projection(device, side, channels, out, reuse):
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up = nn.Upsample(scale_factor=2, mode="nearest")
+            self.layer = point_layer(2 * channels, out, device, nn.SiLU(inplace=True))
+            self.layer[0].weight[1::2, 0] = 0
+            self.layer[0].weight[1::2, channels] = 1
+            self.register_buffer("high", torch.randn(1, channels, side, side))
+
+        def forward(self, x):
+            y = torch.cat((self.up(x), self.high), 1)
+            result = self.layer(y)
+            return (result, y) if reuse else (result,)
+
+    model = Block().eval().to(device=device, dtype=torch.half)
+    x = torch.randn(1, channels, side // 2, side // 2, device=device, dtype=torch.half)
+    mode = _raw.RawMode(model, x)
+    with mode:
+        model(x)
+    op = mode.points[model.layer[0].weight]
+    assert op.expand == (not reuse)
+    assert op.sizes == (None if reuse else (channels, channels))
+    cap = capture_cuda(model, x)
+    for _ in range(5):
+        x.normal_()
+        model.high.normal_()
+        for actual, ref in zip(cap(x), model(x), strict=True):
+            assert actual.stride() == ref.stride()
+            assert torch.equal(actual.view(torch.short), ref.view(torch.short))

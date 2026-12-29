@@ -19,7 +19,9 @@ class Pointwise:
 
     def _run(self, x, w, act):
         y = torch.empty(self.shape, dtype=w.dtype, device=w.device, memory_format=self.format)
-        images = x + (x[0],) * (4 - len(x)) if self.sizes else (x,)
+        images = x if self.sizes else (x,)
+        if self.sizes and not self.expand:
+            images += (x[0],) * (4 - len(x))
         self.launch((*images, w, self.stats, y), *self.params, act)
         return y
 
@@ -76,10 +78,16 @@ class Pointwise:
         self.params = (256 * rows * grids, k // 8, area, c, pitch // 8, grids, (2**31 - 1) // grids)
         self.shape = (1, c, x.size(2), x.size(3))
         self.sizes = None
+        self.expand = bool(parts and parts[0].shape[2:] != x.shape[2:])
         if parts:
             self.sizes = tuple(x.size(1) for x in parts)
-            name = b"point_jpack" if self.pack else f"point_j{tile}".encode()
-            self.params += tuple(sum(self.sizes[:j]) for j in (1, 2, 3))
+            if self.expand:
+                width = x.size(3) // 8
+                name = f"point_up{tile}".encode()
+                self.params += (self.sizes[0], width, (2**31 - 1) // width)
+            else:
+                name = b"point_jpack" if self.pack else f"point_j{tile}".encode()
+                self.params += tuple(sum(self.sizes[:j]) for j in (1, 2, 3))
         self.launch = _launcher(x.get_device(), name)
         # cuDNN may use a different reduction order. Inspect the convolution
         # before any normalization, activation or downstream clipping.
@@ -89,10 +97,15 @@ class Pointwise:
             if scale is not None:
                 image = torch.empty_strided(x.shape, x.stride(), device=x.device, dtype=x.dtype)
                 image.normal_(std=scale, generator=gen)
-            ref = torch.ops.aten.conv2d.default(image, w)
             sources = image
             if parts:
                 sources = parts if scale is None else image.split(self.sizes, dim=1)
+                if self.expand and scale is not None:
+                    expanded, high = sources
+                    low = expanded[:, :, ::2, ::2].contiguous()
+                    expanded.copy_(low.repeat_interleave(2, dim=2).repeat_interleave(2, dim=3))
+                    sources = low, high
+            ref = torch.ops.aten.conv2d.default(image, w)
             actual = self._run(sources, w, -1)
             layout = ref.is_contiguous() if self.pack else ref.stride() == actual.stride()
             if not layout or not torch.equal(ref.view(torch.short), actual.view(torch.short)):
@@ -134,12 +147,13 @@ __device__ void fetch16(uint4 *dst, const uint4 *src) {
 
 enum Layout { Planes, PackedOutput, ChannelsLast };
 
+enum Input { Dense, Joined, Expanded };
 struct Sources {
     const uint4 *b,*c,*d;
     int i,j,k,base;
 };
 
-template<int M, int N, Layout Mode, bool Join>
+template<int M, int N, Layout Mode, Input Join>
 __device__ void stage(uint4 *sm, const uint4 *weights,
         const uint4 *image, int k, int pitch, int offset, Sources parts) {
     constexpr bool pack = Mode!=Planes;
@@ -151,7 +165,17 @@ __device__ void stage(uint4 *sm, const uint4 *weights,
     int i = threadIdx.x;
     if (Mode==ChannelsLast)
         fetch16(b+index<4>(i/4,i%4), image+i/4*pitch+offset+i%4);
-    else if (Join) {
+    else if (Join==Expanded) {
+        int ch=offset*8+i/8, p=parts.base+i%8;
+        uint4 *dst=b+index<8>(i/8,i%8);
+        if (ch<parts.i) {
+            // The low-resolution row advances on alternate output rows.
+            int row=quotient(p,parts.j,parts.k);
+            uint2 v=((const uint2*)image)[ch*(pitch/2)+p-((row+1)/2)*parts.j];
+            *dst=make_uint4((v.x&65535)*65537u,(v.x>>16)*65537u,
+                            (v.y&65535)*65537u,(v.y>>16)*65537u);
+        } else fetch16(dst, parts.b+(ch-parts.i)*pitch+p);
+    } else if (Join==Joined) {
         int ch=offset*8+i/8;
         const uint4 *p=ch<parts.i ? image+ch*pitch :
             ch<parts.j ? parts.b+parts.base+(ch-parts.i)*pitch :
@@ -165,7 +189,7 @@ __device__ void stage(uint4 *sm, const uint4 *weights,
 
 // Alternate two buffers so the next 32 input channels load while the current
 // tile runs. Swapping the operands produces pixels directly for a packed consumer.
-template<int M, int N, int W, Layout Mode, bool Join=false>
+template<int M, int N, int W, Layout Mode, Input Join=Dense>
 __device__ void point(const uint4 *x, const uint4 *weight,
         const float4 *stats, unsigned *out, int k, int pixels, int channels,
         int pitch, int grids, int inv, int act, Sources parts={}) {
@@ -178,7 +202,7 @@ __device__ void point(const uint4 *x, const uint4 *weight,
     int mr = (warp%W)*H, nc = (warp/W)*L;
     weight += (Pack ? col*N : row*M)*k;
     parts.base=(Pack ? row : col)*8;
-    x += Mode==ChannelsLast ? row*M*pitch : parts.base;
+    if (Join!=Expanded) x += Mode==ChannelsLast ? row*M*pitch : parts.base;
     int width = Pack ? channels : pixels;
     float4 acc[H/16][L/8] = {};
     stage<M,N,Mode,Join>(sm, weight, x, k, pitch, 0, parts);
@@ -250,10 +274,21 @@ POINT(point_c64, 64, 64, 2, ChannelsLast)
 extern "C" __global__ void NAME(const uint4 *a,const uint4 *b,const uint4 *c,const uint4 *d, \
         const uint4 *w,const float4 *s,unsigned *out,int count,int k,int pixels, \
         int channels,int pitch,int g,int inv,int i,int j,int l,int act) { \
-    point<M,N,W,MODE,true>(a,w,s,out,k,pixels,channels,pitch,g,inv,act,{b,c,d,i,j,l,0}); \
+    point<M,N,W,MODE,Joined>(a,w,s,out,k,pixels,channels,pitch,g,inv,act,{b,c,d,i,j,l,0}); \
 }
 JOINED(point_j32,32,64,2,Planes)
 JOINED(point_j64,64,64,2,Planes)
 JOINED(point_j128,128,64,4,Planes)
 JOINED(point_jpack,64,64,2,PackedOutput)
+
+#define EXPANDED(NAME, M, W) \
+extern "C" __global__ void NAME(const uint4 *a,const uint4 *b, \
+        const uint4 *w,const float4 *s,unsigned *out,int count,int k,int pixels, \
+        int c,int pitch,int g,int inv,int low,int width,int iw,int act) { \
+    Sources parts={b,nullptr,nullptr,low,width,iw,0}; \
+    point<M,64,W,Planes,Expanded>(a,w,s,out,k,pixels,c,pitch,g,inv,act,parts); \
+}
+EXPANDED(point_up32,32,2)
+EXPANDED(point_up64,64,2)
+EXPANDED(point_up128,128,4)
 """

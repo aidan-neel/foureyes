@@ -316,12 +316,9 @@ class RawMode(_Fuse):
             return _transpose(src, False, norm, args[side])
         parts = self.joins.take(func, args, kwargs)
         if func is _CAT:
-            if self.resize.pending is not None:
-                next(self.joins.sites, None)
-            else:
-                joined = self.joins.begin(args, kwargs, self.points)
-                if joined is not None:
-                    return joined
+            joined = self.joins.begin(args, kwargs, self.points, self.resize)
+            if joined is not None:
+                return joined
         if self.resize.pending is not None:
             self.used = True
             return self.resize.finish(func, args, kwargs)
