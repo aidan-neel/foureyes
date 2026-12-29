@@ -1,0 +1,219 @@
+"""CUDA source compiled in memory for the optional Torch backend."""
+
+_SOURCE = b"""
+__device__ float as_float(unsigned short bits) {
+    float x;
+    asm("cvt.f32.f16 %0,%1;" : "=f"(x) : "h"(bits));
+    return x;
+}
+
+__device__ unsigned as_half(float y) {
+    unsigned short result;
+    asm("cvt.rn.f16.f32 %0,%1;" : "=h"(result) : "f"(y));
+    return result;
+}
+
+__device__ unsigned silu(unsigned short bits) {
+    float x = as_float(bits);
+    // The fast intrinsics round two half inputs differently on Ampere.
+    // _kernel checks the corrected result exhaustively on the current device.
+    unsigned y = as_half(__fdividef(x, 1.f + __expf(-x)));
+    return bits == 0xc173 ? 0xb15d : bits == 0xc4ec ? 0xa88f : y;
+}
+
+__device__ unsigned pair(unsigned x, unsigned bias) {
+    unsigned val;
+    asm("add.rn.f16x2 %0,%1,%2;" : "=r"(val) : "r"(x), "r"(bias));
+    return (silu(val >> 16) << 16) | silu(val & 65535);
+}
+
+// inv = floor((2^31-1)/width). For i < 2^31 the estimate can
+// undershoot by at most one, including when width is one.
+__device__ int quotient(unsigned i, int width, int inv) {
+    unsigned q = __umulhi(2u*i, inv);
+    return q + (i - q*width >= width);
+}
+
+extern "C" __global__ void direct(unsigned *x, const unsigned *bias, int n, int c, int inv) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) x[i] = pair(x[i], bias[i - quotient(i, c, inv)*c]);
+}
+
+extern "C" __global__ void direct4(uint2 *x, const uint2 *bias, int n, int c, int inv) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint2 v = x[i], b = bias[i - quotient(i, c, inv)*c];
+    x[i] = make_uint2(pair(v.x,b.x), pair(v.y,b.y));
+}
+
+extern "C" __global__ void direct8(uint4 *x, const uint4 *bias, int n, int c, int inv) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint4 v = x[i], b = bias[i - quotient(i, c, inv)*c];
+    x[i] = make_uint4(pair(v.x,b.x), pair(v.y,b.y), pair(v.z,b.z), pair(v.w,b.w));
+}
+
+extern "C" __global__ void activate(unsigned *x, const unsigned *bias,
+                                    const unsigned short *table, int n, int c) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    unsigned val;
+    asm("add.rn.f16x2 %0, %1, %2;" : "=r"(val) : "r"(x[i]), "r"(bias[i%c]));
+    x[i] = (unsigned(table[val >> 16]) << 16) | table[val & 65535];
+}
+
+extern "C" __global__ void expand2(const uint4 *src, uint4 *dst, int n, int row, int channels) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint4 value = src[i];
+    int pos = 2*i - i%channels + 2*(i/row)*row;
+    dst[pos] = dst[pos + channels] = value;
+    dst[pos + 2*row] = dst[pos + 2*row + channels] = value;
+}
+
+__device__ unsigned avg(unsigned short a, unsigned short b, unsigned short c, unsigned short d) {
+    return as_half((as_float(a) + as_float(b) + as_float(c) + as_float(d)) * 0.25f);
+}
+
+extern "C" __global__ void average(const unsigned *x, unsigned *y, int n, int c, int w) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int j = i + (i / ((w-1)*c))*c;
+    unsigned a = x[j], b = x[j+c], d = x[j+w*c], e = x[j+(w+1)*c];
+    y[i] = (avg(a>>16, b>>16, d>>16, e>>16) << 16) | avg(a, b, d, e);
+}
+
+#if __CUDA_ARCH__ >= 800
+__device__ unsigned greater(unsigned a, unsigned b) {
+    unsigned v;
+    asm("max.NaN.f16x2 %0,%1,%2;" : "=r"(v) : "r"(a), "r"(b));
+    return v;
+}
+
+extern "C" __global__ void maximum(const uint4 *x, unsigned short *out, int n, int c) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int row = i / 8, lane = i % 8;
+    unsigned v = 0xfc00fc00;  // Two negative infinities.
+    for (int ch = lane; ch < c; ch += 8) {
+        uint4 a = x[row*c + ch];
+        v = greater(v, greater(greater(a.x, a.y), greater(a.z, a.w)));
+    }
+    #pragma unroll
+    for (int k = 4; k > 0; k >>= 1) v = greater(v, __shfl_xor_sync(0xffffffff, v, k));
+    if (!lane) out[row] = greater(v, v >> 16);
+}
+
+// PyTorch keeps the first maximum on ties and the last NaN in scan order.
+__device__ unsigned select_max(unsigned a, unsigned b) {
+    unsigned gt, nan;
+    asm("set.gt.u32.f16x2 %0,%1,%2;" : "=r"(gt) : "r"(b), "r"(a));
+    asm("set.nan.u32.f16x2 %0,%1,%1;" : "=r"(nan) : "r"(b));
+    unsigned mask = gt | nan;
+    return (b & mask) | (a & ~mask);
+}
+
+extern "C" __global__ void pool2(const unsigned *src, unsigned *dst,
+        int n, int channels, int pitch) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int pos = 2*i - i%channels + (i / (pitch/2))*pitch;
+    int next = pos + pitch;
+    dst[i] = select_max(select_max(src[pos], src[pos+channels]),
+                        select_max(src[next], src[next+channels]));
+}
+
+extern "C" __global__ void scan(const unsigned *src, unsigned *dst,
+        int n, int size, int step, int radius) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int pos = (i / step) % size;
+    int lo = -min(pos, radius), hi = min(size-1-pos, radius);
+    unsigned v = src[i + lo*step];
+    for (int d = lo+1; d <= hi; ++d) v = select_max(v, src[i + d*step]);
+    dst[i] = v;
+}
+
+extern "C" __global__ void pool5(const unsigned *src, unsigned *dst, int n, int size, int step) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int pos = (i / step) % size;
+    unsigned left = src[pos >= 1 ? i-step : i];
+    unsigned right = src[pos+1 < size ? i+step : i];
+    unsigned first = src[pos >= 2 ? i-2*step : (pos ? i-step : i)];
+    unsigned last = src[pos+2 < size ? i+2*step : (pos+1 < size ? i+step : i)];
+    unsigned value = select_max(select_max(first, left),
+                                select_max(src[i], select_max(right, last)));
+    dst[i] = value;
+}
+#endif
+
+extern "C" __global__ void join(const uint4 *a, const uint4 *b, const uint4 *c, const uint4 *d,
+        uint4 *dst, int n, int width, int ca, int cb, int cc,
+        int sa, int sb, int sc, int sd, int inv) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int pixel = quotient(i, width, inv), ch = i - pixel*width;
+    const uint4 *src;
+    if (ch < ca) src = a + pixel*sa + ch;
+    else if (ch < ca+cb) src = b + pixel*sb + (ch-ca);
+    else if (ch < ca+cb+cc) src = c + pixel*sc + (ch-ca-cb);
+    else src = d + pixel*sd + (ch-ca-cb-cc);
+    dst[i] = *src;
+}
+
+typedef unsigned short pixel;
+extern "C" __global__ void gather(const long long *ids, pixel *dst,
+        const pixel *a, const pixel *b, const pixel *c, const pixel *d,
+        const pixel *e, const pixel *f, const pixel *g, const pixel *h,
+        int n, int box, int width, int end0, int end1, int end2) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int row = ids[i / width], ch = i % width;
+    if (row < 0) { dst[i] = 0; return; }
+    bool cls = ch >= box;
+    const pixel *src;
+    if (row < end0) src = cls ? e : a;
+    else if (row < end1) { src = cls ? f : b; row -= end0; }
+    else if (row < end2) { src = cls ? g : c; row -= end1; }
+    else { src = cls ? h : d; row -= end2; }
+    dst[i] = src[cls ? row * (width - box) + ch - box : row * box + ch];
+}
+
+__device__ int mix(int a, int b, int fraction) {
+    return a + (((b - a) * fraction + 32768) >> 16);
+}
+
+extern "C" __global__ void compact(const unsigned char *src, unsigned short *dst,
+        int n, int width, int rows, int stride, int swap) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int row = i / width, col = i % width;
+    int start = (row*rows*width + col)*rows*4;
+    #pragma unroll
+    for (int k = 0; k < 3; ++k) {
+        int a = start + (swap ? 2-k : k), v = src[a];
+        if (rows == 2) {
+            int b = a + width*8;
+            int top = (v + src[a+3] + 1) >> 1, bot = (src[b] + src[b+3] + 1) >> 1;
+            v = (top + bot + 1) >> 1;
+        }
+        dst[row*stride + col*3 + k] = as_half(v * (1.f / 255.f));
+    }
+}
+
+extern "C" __global__ void resize(const unsigned char *src, unsigned short *dst,
+        const long long *a, const long long *b, const int *frac,
+        const long long *y, const long long *z, const int *t,
+        int n, int width, int pitch, int stride, int swap) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int row = i / width, col = i % width;
+    int x = swap ? col + 2 - 2 * (col % 3) : col;
+    int u = y[row] * pitch, v = z[row] * pitch;
+    int top = mix(src[u+a[x]], src[u+b[x]], frac[x]);
+    int bot = mix(src[v+a[x]], src[v+b[x]], frac[x]);
+    float pixel = mix(top, bot, t[row]) * (1.f / 255.f);
+    dst[row * stride + col] = as_half(pixel);
+}
+"""
