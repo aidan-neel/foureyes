@@ -414,3 +414,32 @@ def test_depthwise_float_preserves_bits(device, h, channels):
         assert ref.stride() == y.stride()
         assert torch.equal(_bits(ref), _bits(y))
         assert torch.equal(_bits(ref), _bits(cap(frame)))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("skip", [False, True])
+@pytest.mark.parametrize("activation", [nn.ReLU, nn.SiLU])
+def test_depthwise_float_norm_respects_consumers(device, skip, activation):
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(128, 128, 3, padding=1, groups=128, bias=False)
+            self.norm = nn.BatchNorm2d(128)
+            self.act = activation(inplace=True)
+
+        def forward(self, x):
+            if skip:
+                y = self.conv(x)
+                return self.act(self.norm(y)), y
+            return (self.act(self.norm(self.conv(x))),)
+
+    model = Block().eval().to(device)
+    x = torch.zeros(1, 128, 40, 40, device=device)
+    mode = _raw.RawMode(model, x)
+    assert len(mode.joined) == int(not skip)
+    cap = capture_cuda(model, x)
+    for scale in (0, 1, 16):
+        frame = torch.randn_like(x) * scale
+        for observed, ref in zip(cap(frame), model(frame), strict=True):
+            assert observed.stride() == ref.stride()
+            assert torch.equal(_bits(observed), _bits(ref))

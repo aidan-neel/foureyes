@@ -262,7 +262,7 @@ class _Profile(TorchDispatchMode):
         return result
 
 
-def _plane_conv(args):
+def _plane_conv(args, norm=None):
     if len(args) != 7:
         return None
     x, w, bias, stride, pad, dilation, groups = args
@@ -294,14 +294,13 @@ def _plane_conv(args):
     out = torch.empty_like(x)
     name = f"plane{k}_large" if large else f"plane{k}_small"
     launch = _launcher(x.get_device(), name.encode())
-    launch(
-        (x, w, w if bias is None else bias, out),
-        groups * grid * grid * 256,
-        h,
-        grid,
-        (2**31 - 1) // grid,
-        int(bias is not None),
-    )
+    values = (x, w, w if bias is None else bias, out)
+    params = (groups * grid * grid * 256, h, grid, (2**31 - 1) // grid, int(bias is not None))
+    if k == 3:
+        stats, act = norm if norm is not None else (x, -1)
+        launch((*values, stats), *params, act)
+    else:
+        launch(values, *params)
     return out
 
 

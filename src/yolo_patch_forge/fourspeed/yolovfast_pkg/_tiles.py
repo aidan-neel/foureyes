@@ -10,7 +10,7 @@ __device__ void store_value(float *p, float x) { *p = x; }
 // outputs share coefficients but accumulate in PyTorch's row-major order.
 template<int K, int T, int R, class F> __device__ void stencil(const F *src,
         const F *filter, const F *bias, F *dst,
-        int h, int grid, int inv, int biased) {
+        int h, int grid, int inv, int biased, const float4 *stats = nullptr, int act = 0) {
     constexpr int W = T+K-1;
     __shared__ float image[W*W], weights[K*K];
     int line = quotient(blockIdx.x, grid, inv), ch = quotient(line, grid, inv);
@@ -44,6 +44,10 @@ template<int K, int T, int R, class F> __device__ void stencil(const F *src,
     #pragma unroll
     for (int r=0; r<R; ++r) {
         int j = (ch*h+y0+y+r)*h+x0+x;
+        if (stats) {
+            sum[r][0] = normalize_float(sum[r][0], stats[ch], act);
+            sum[r][1] = normalize_float(sum[r][1], stats[ch], act);
+        }
         store_value(dst+j, sum[r][0]);
         store_value(dst+j+1, sum[r][1]);
     }
@@ -60,13 +64,15 @@ extern "C" __global__ void plane7_large(const unsigned short *src, const unsigne
 }
 
 extern "C" __global__ void plane3_small(const float *src, const float *w,
-        const float *b, float *out, int n, int h, int g, int inv, int biased) {
-    stencil<3,20,2>(src, w, b, out, h, g, inv, biased);
+        const float *b, float *out, const float4 *stats,
+        int n, int h, int g, int inv, int biased, int act) {
+    stencil<3,20,2>(src, w, b, out, h, g, inv, biased, act < 0 ? nullptr : stats, act);
 }
 
 extern "C" __global__ void plane3_large(const float *src, const float *w,
-        const float *b, float *out, int n, int h, int g, int inv, int biased) {
-    stencil<3,40,4>(src, w, b, out, h, g, inv, biased);
+        const float *b, float *out, const float4 *stats,
+        int n, int h, int g, int inv, int biased, int act) {
+    stencil<3,40,4>(src, w, b, out, h, g, inv, biased, act < 0 ? nullptr : stats, act);
 }
 
 __device__ uint2 norm4_tile(uint2 v, float4 p, int act) {

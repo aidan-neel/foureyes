@@ -241,7 +241,7 @@ class _Trace(TorchDispatchMode):
         self.conv = None
         self.last = None
         self.activations = {}
-        self.transposed = None
+        self.pending_conv = None
         self.pending_norm = None
         self.joined = {}
         self.activated = None
@@ -271,7 +271,7 @@ class _Trace(TorchDispatchMode):
                 self.joined[weight] = key
             self.pending_norm = None
         active, self.activated = self.activated, None
-        pair, self.transposed = self.transposed, None
+        pair, self.pending_conv = self.pending_conv, None
         out = func(*args, **(kwargs or {}))
         conv, self.conv = self.conv, None
         if func is _CONV and not kwargs and args[1] in self.filters:
@@ -287,13 +287,15 @@ class _Trace(TorchDispatchMode):
                         source = None
                         if active is not None and args[0] is active[1]:
                             source = active[0], w, StorageWeakRef(args[0].untyped_storage())
-                        self.transposed = w, out, source
+                        self.pending_conv = w, out, source
         elif func is _CONV and not kwargs and args[1] in self.planes:
             w = args[1]
             if w in self.seen:
                 self.depthwise.discard(w)
             elif _matches_plane_conv(args, out, self.generator):
                 self.depthwise.add(w)
+                if w.dtype == torch.float:
+                    self.pending_conv = w, out, None
             self.seen.add(w)
         elif func is _CONV and not kwargs and args[1:3] in self.convs:
             if args[1:3] in self.seen:
@@ -372,7 +374,9 @@ class RawMode(_Fuse):
         self.disposable = trace.disposable & self.leaky
         self.layers = trace.layers
         self.joined = {
-            w: k for w, k in trace.joined.items() if w in self.packed and k in self.layers
+            w: k
+            for w, k in trace.joined.items()
+            if (w in self.packed or w in self.depthwise) and k in self.layers
         }
         self.activations = trace.activations
         self.expected = None
@@ -427,8 +431,12 @@ class RawMode(_Fuse):
                 self.used = True
                 return out
         if func is _CONV and not kwargs and args[1] in self.depthwise:
-            result = _plane_conv(args)
+            key = self.joined.get(args[1])
+            norm = (self.layers[key], self.activations.get(key, 0)) if key is not None else None
+            result = _plane_conv(args, norm)
             if result is not None:
+                if key is not None:
+                    self.expected = result, _BN, key
                 self.used = True
                 return result
         if func is _CONV and not kwargs and args[1] in self.packed:
