@@ -14,6 +14,7 @@ _POOL = torch.ops.aten.max_pool2d.default
 _AVG = torch.ops.aten.avg_pool2d.default
 _CAT = torch.ops.aten.cat.default
 _MAX = torch.ops.aten.amax.default
+_SUM = torch.ops.aten.sum.dim_IntList
 
 _SOURCE = b"""
 __device__ float as_float(unsigned short bits) {
@@ -330,6 +331,14 @@ def _pool(x, kernel, stride, padding):
 
 
 def _spatial(func, args):
+    if func is _SUM and args[1:] == ([0],):
+        # CBFuse stacks channels-last feature maps. Reduce in physical order
+        # and transpose the result once to retain the next convolution's layout.
+        x = args[0]
+        if x.ndim == 5 and 2 <= x.size(0) <= 6 and _packed(x[0]):
+            maps = x.permute(0, 1, 3, 4, 2)
+            if maps.is_contiguous():
+                return maps.sum(0).permute(0, 3, 1, 2).contiguous()
     if func is _AVG and args[1:] == ([2, 2], [1, 1]):
         x = args[0]
         if _packed(x) and x.stride(3) == x.size(1) and min(x.shape[2:]) >= 2:
