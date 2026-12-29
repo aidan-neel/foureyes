@@ -1,5 +1,7 @@
 # yolovfast 1.7 benchmark
 
+[See the v1.8 CUDA benchmark](YOLOVFAST_V1_8.md) for rounds 28–33, three source resolutions and raw model timings.
+
 On the RTX 3060, CUDA graph throughput improved by a median **1.92%** over [v1.6](YOLOVFAST_V1_6.md). The final graph was faster in **59 of 59** pretrained detectors. At 4K, median end-to-end FPS changed by **+1.00% for single frames** and **+1.30% for groups of eight**. Each comparison uses the same API in both packages.
 
 The [217-row CSV](yolovfast_v17_measurements.csv) includes graph results for 71 configurations, end-to-end results at two source sizes for 59 trained detectors, and raw tensor checks for 28 more checkpoints. The first measurements and follow-ups have separate columns.
