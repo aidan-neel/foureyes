@@ -153,7 +153,10 @@ in-place SiLU or ReLU in the same pass. For channels-last FP16 convolutions
 followed by LeakyReLU with slope 0.1, the bias and activation can run together
 while preserving the output before activation if another consumer needs it.
 When only a 2×2 stride-two max pool reads the activation, a single kernel
-can apply all three operations. These checks add capture time.
+can apply all three operations. On compute capability 8.0 or newer, the
+first RGB convolution of some Tiny networks can also run inside this
+kernel. A separate FP32 path can combine normalization, activation and
+a private residual addition. These checks add capture time.
 Each candidate must match PyTorch on both the example and a separate probe.
 The model keeps its original weights, buffers and activation modules.
 
@@ -170,7 +173,9 @@ to the size of the eligible weights.
 On compute capability 8.0 or newer, eligible FP16 1×1 convolutions can
 use Tensor Cores and apply normalization and activation in one pass. This
 supports batch one, unit stride, aligned inputs in either layout and some
-channels-last splits. Capture checks the convolution bits before normalization
+channels-last splits. Tiling also covers short spatial grids such as 20×20
+with a partial final tile, and wider projections on 40×40 maps.
+Capture checks the convolution bits before normalization
 on the example and two generated inputs. A different reduction result keeps
 the original convolution. The first use compiles these kernels in memory.
 
@@ -183,6 +188,9 @@ another operation keep their original storage and values.
 
 Eligible FP16 3×3 RGB convolutions with stride two can load the input tile
 once and write normalized activations in the layout the next layer uses.
+For channels-last input and output, the implementation checks the
+accumulation order against the original convolution. A stride-one,
+16-channel RGB layer can also fuse a private 2×2 max pool.
 For square NCHW inputs with side lengths divisible by 20, depthwise tiles
 support 7×7 FP16 and 3×3 FP32 filters with unit stride, unit dilation and
 same padding. The 3×3 path can also run in FP16 for bias-free filters with
