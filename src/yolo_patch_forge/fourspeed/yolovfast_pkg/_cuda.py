@@ -79,6 +79,24 @@ extern "C" __global__ void join(const uint4 *a, const uint4 *b, const uint4 *c, 
     dst[i] = *src;
 }
 
+typedef unsigned short pixel;
+extern "C" __global__ void gather(const long long *ids, pixel *dst,
+        const pixel *a, const pixel *b, const pixel *c, const pixel *d,
+        const pixel *e, const pixel *f, const pixel *g, const pixel *h,
+        int n, int box, int width, int end0, int end1, int end2) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int row = ids[i / width], ch = i % width;
+    if (row < 0) { dst[i] = 0; return; }
+    bool cls = ch >= box;
+    const pixel *src;
+    if (row < end0) src = cls ? e : a;
+    else if (row < end1) { src = cls ? f : b; row -= end0; }
+    else if (row < end2) { src = cls ? g : c; row -= end1; }
+    else { src = cls ? h : d; row -= end2; }
+    dst[i] = src[cls ? row * (width - box) + ch - box : row * box + ch];
+}
+
 __device__ int mix(int a, int b, int fraction) {
     return a + (((b - a) * fraction + 32768) >> 16);
 }
@@ -158,6 +176,36 @@ def _kernel(device):
         return lambda x, b: direct((x, b), x.numel() // 2, b.numel() // 2)
     launch = _launcher(device, b"activate")
     return lambda x, b: launch((x, b, table), x.numel() // 2, b.numel() // 2)
+
+
+def gather_kernel(device):
+    launch = _launcher(device, b"gather")
+
+    def gather(outputs, ids):
+        levels = len(outputs) // 3
+        heads = outputs[: 2 * levels]
+        if not 1 <= levels <= 4 or any(
+            not x.is_contiguous(memory_format=torch.channels_last)
+            or x.dtype != torch.float16
+            or x.numel() >= 2**31
+            for x in heads
+        ):
+            return None
+        box = heads[0].size(1)
+        width = box + heads[levels].size(1)
+        if ids.numel() * width >= 2**31:
+            return None
+        result = heads[0].new_empty((ids.numel(), width))
+        if ids.numel():
+            # The selected anchor indices already follow level order. Skip the
+            # two dense concatenations, even on the overflow path.
+            boxes = tuple(heads[:levels]) + (heads[0],) * (4 - levels)
+            logits = tuple(heads[levels:]) + (heads[levels],) * (4 - levels)
+            a, b, c = (x.size(2) * x.size(3) for x in boxes[:3])
+            launch((ids, result, *boxes, *logits), result.numel(), box, width, a, a + b, a + b + c)
+        return result
+
+    return gather
 
 
 def _packed(x):

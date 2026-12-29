@@ -138,6 +138,7 @@ class Model:
         shapes = [tuple(int(d) for d in t.shape) for t in outputs]
         self.meta = load_meta(path, size, shapes)
         self._ids = None
+        self._gather = None
         self._gate = gate
         if self.fast:
             # Some PyTorch builds expose nonzero_static without a CUDA kernel.
@@ -151,9 +152,10 @@ class Model:
             with torch.inference_mode():
                 self._fusion = None
                 with suppress(*_OPTIONAL_CUDA_ERRORS):
-                    from ._cuda import prepare
+                    from ._cuda import gather_kernel, prepare
 
                     self._fusion = prepare(self._model, self.input, outputs)
+                    self._gather = gather_kernel(self.input.get_device())
                 graph = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(graph):
                     with self._fusion or nullcontext():
@@ -181,7 +183,7 @@ class Model:
         if capture:
             ids = torch.nonzero_static(active, size=self._ids.numel()).flatten()
             self._ids.copy_(ids, non_blocking=True)
-            ids = ids[:-1].clamp_min(0)
+            ids = ids[:-1]
         else:
             ids = torch.nonzero(active).flatten()
 
@@ -189,7 +191,11 @@ class Model:
             packed = torch.cat([t[0].flatten(1).T for t in levels])
             return packed.index_select(0, ids)
 
-        rows = torch.cat((gather(outputs[:nl]), gather(outputs[nl : 2 * nl])), 1)
+        rows = self._gather(outputs, ids) if self._gather else None
+        if rows is None:
+            if capture:
+                ids = ids.clamp_min(0)
+            rows = torch.cat((gather(outputs[:nl]), gather(outputs[nl : 2 * nl])), 1)
         if capture:
             self._rows.copy_(rows, non_blocking=True)
         else:
