@@ -152,7 +152,8 @@ preserve the original normalization precision and can apply an immediate
 in-place SiLU or ReLU in the same pass. For channels-last FP16 convolutions
 followed by LeakyReLU with slope 0.1, the bias and activation can run together
 while preserving the output before activation if another consumer needs it.
-These checks add capture time.
+When only a 2×2 stride-two max pool reads the activation, a single kernel
+can apply all three operations. These checks add capture time.
 Each candidate must match PyTorch on both the example and a separate probe.
 The model keeps its original weights, buffers and activation modules.
 
@@ -165,6 +166,13 @@ channels-last intermediate when its storage has no other consumers. Exposed
 outputs keep their original layout. The private copies stay alive with the
 graph, so budget extra GPU memory up to the size of the eligible weights.
 
+On compute capability 8.0 or newer, eligible FP16 1×1 convolutions can
+use Tensor Cores and apply normalization and activation in one pass. This
+supports batch one, unit stride, aligned inputs in either layout and some
+channels-last splits. Capture checks the convolution bits before normalization
+on the example and two generated inputs. A different reduction result keeps
+the original convolution. The first use compiles these kernels in memory.
+
 Eligible depthwise convolutions use shared-memory tiles on square NCHW inputs
 with side lengths divisible by 20. This covers 7×7 FP16 and 3×3 FP32 filters
 with unit stride, unit dilation and same padding. The FP32 kernel can also
@@ -172,7 +180,10 @@ apply normalization and activation before writing each output. Capture
 checks the convolution against PyTorch before using the tiled path.
 
 Contiguous NCHW tensors can use 2× nearest-neighbor upsampling in FP16
-or FP32. Eligible FP16 planes also support 2×2 average pooling with stride
+or FP32. When a two-input channel concatenation immediately consumes the
+expanded tensor and no other operation needs it, capture can write directly
+to the joined output. This also works with aligned channels-last inputs.
+Eligible FP16 planes also support 2×2 average pooling with stride
 one or two. On compatible GPUs, max pooling supports stride-two 2×2 and
 padded 3×3 windows and stride-one padded 5×5 windows. For channels-last
 FP16, max pooling supports 2×2 stride-two and padded 5×5, 9×9 and 13×13
