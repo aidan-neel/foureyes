@@ -175,6 +175,14 @@ private copies stay alive with the graph, so budget extra GPU memory up
 to the size of the eligible spatial filters. Some 1×1 filters need extra
 storage for a padded copy with up to 31 more input and 63 more output channels.
 
+On compute capability 8.6 with cuDNN 9.19.0 and benchmarking disabled,
+selected batch-one FP16 3×3 layers can use a 3D convolution with a size-one
+spatial dimension. This lets cuDNN select a different kernel without
+resampling the image. Capture checks the output strides and FP16 bits
+before normalization or bias on the example and two generated inputs.
+If the checks fail, capture tries the previous 2D path. Other hardware
+and cuDNN versions keep their existing dispatch.
+
 On compute capability 8.0 or newer, eligible FP16 1×1 convolutions can
 use Tensor Cores and apply normalization and activation in one pass. This
 supports batch one, unit stride, aligned inputs in either layout and some
