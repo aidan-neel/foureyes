@@ -1,5 +1,7 @@
 # yolovfast 1.3 benchmark
 
+See the [v1.4 benchmark](YOLOVFAST_V1_4.md) for rounds 7–12, including CUDA graph changes, Metal resizing, additional checkpoints and 1080p results.
+
 The comparison covers 44 pretrained RGB object detectors across YOLOv3u, v5u (including P6), v8, v9, v10, 11, 12 and 26. Each pair ran the same compiled weights on the same machine. A positive change means higher FPS. Each checkpoint contributes one value to its group median. The [measurements](yolovfast_measurements.csv) include every model, slower runs, forward times and per-stage timings.
 
 | Hardware | Input | Median FPS change | Faster models | Range |
