@@ -267,7 +267,9 @@ extern "C" __global__ void expand2(const uint4 *src, uint4 *dst, int n, int row,
 }
 
 __device__ unsigned avg(unsigned short a, unsigned short b, unsigned short c, unsigned short d) {
-    return as_half((as_float(a) + as_float(b) + as_float(c) + as_float(d)) * 0.25f);
+    // PyTorch starts the sum at +0 even when all four inputs are -0.
+    float sum = __fadd_rn(0.f, as_float(a));
+    return as_half((sum + as_float(b) + as_float(c) + as_float(d)) * 0.25f);
 }
 
 extern "C" __global__ void mean2(const unsigned short *src, unsigned short *out,
