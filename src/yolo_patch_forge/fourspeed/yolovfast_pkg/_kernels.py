@@ -197,6 +197,20 @@ extern "C" __global__ void norm_float(const float4 *src, const float4 *stats,
     dst[i] = v;
 }
 
+extern "C" __global__ void norm_add(const float4 *src, const float4 *stats, float4 *dst,
+        const float4 *skip, int n, int width, int inv, int activation) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    float4 p = stats[quotient(i, width, inv)];
+    float4 v = src[i], r = skip[i];
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        float a = normalize_float(((float *)&v)[j], p, activation);
+        ((float *)&v)[j] = __fadd_rn(a, ((float *)&r)[j]);
+    }
+    dst[i] = v;
+}
+
 extern "C" __global__ void norm_pixel(const unsigned *src, const float4 *stats,
         unsigned *dst, int n, int width, int inv, int activation) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;

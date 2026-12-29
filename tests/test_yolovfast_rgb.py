@@ -135,7 +135,8 @@ def test_depthwise_half_fuses_only_private_inputs(device, case):
     "case", ["left", "right", "alpha", "retained", "reuse", "alias", "broadcast"]
 )
 @pytest.mark.parametrize("side", [20, 80])
-def test_residual_transpose_checks_every_consumer(device, case, side):
+@pytest.mark.parametrize("dtype", [torch.half, torch.float])
+def test_residual_fusion_checks_every_consumer(device, case, side, dtype):
     class Block(nn.Module):
         def __init__(self):
             super().__init__()
@@ -159,10 +160,11 @@ def test_residual_transpose_checks_every_consumer(device, case, side):
                 return x + y, y.view_as(y)
             return (x + y if case == "left" else y + x,)
 
-    model = Block().eval().to(device=device, dtype=torch.half)
-    x = torch.zeros(1, 32, side, side, device=device, dtype=torch.half)
+    model = Block().eval().to(device=device, dtype=dtype)
+    x = torch.zeros(1, 32, side, side, device=device, dtype=dtype)
     mode = _raw.RawMode(model, x)
-    assert len(mode.skips) == int(case in ("left", "right"))
+    sites = mode.float_skips if dtype == torch.float else mode.skips
+    assert len(sites) == int(case in ("left", "right"))
     cap = capture_cuda(model, x)
     for scale in (0.0, 1.0, 16.0, 1e-4):
         x.normal_(std=scale)

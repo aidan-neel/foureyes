@@ -20,12 +20,12 @@ def residual_input(args, x):
     if (
         not isinstance(other, torch.Tensor)
         or x.shape != other.shape
-        or x.dtype != torch.half
+        or x.dtype not in (torch.half, torch.float)
         or other.dtype != x.dtype
         or x.device != other.device
         or not other.is_contiguous()
         or not x.is_contiguous()
-        or other.data_ptr() % 8
+        or other.data_ptr() % (4 * x.element_size())
     ):
         return None
     return side

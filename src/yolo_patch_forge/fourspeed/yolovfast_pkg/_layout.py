@@ -7,7 +7,7 @@ from ._cuda import _launcher
 _CONV = torch.ops.aten.conv2d.default
 
 
-def _normalize(x, stats, activation=0):
+def _normalize(x, stats, activation=0, skip=None):
     if x.ndim != 4 or x.size(0) != 1 or not x.is_cuda or x.dtype not in (torch.half, torch.float):
         return None
     if not 0 < x.numel() < 2**31 or x.size(1) != len(stats) or stats.device != x.device:
@@ -37,8 +37,14 @@ def _normalize(x, stats, activation=0):
     else:
         return None
     result = torch.empty_like(x)
+    tensors = (x, stats, result)
+    if skip is not None:
+        if name != b"norm_float":
+            return None
+        tensors += (skip,)
+        name = b"norm_add"
     _launcher(x.get_device(), name)(
-        (x, stats, result), x.numel() // k, width, (2**31 - 1) // width, activation
+        tensors, x.numel() // k, width, (2**31 - 1) // width, activation
     )
     return result
 
