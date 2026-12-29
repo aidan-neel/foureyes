@@ -1,5 +1,6 @@
 """Cross-platform PyTorch CUDA Graph (FP16) and CPU (FP32) backend."""
 
+import os
 from contextlib import ExitStack, nullcontext, suppress
 
 import numpy as np
@@ -212,6 +213,36 @@ class Model:
                 count = np.count_nonzero(ids >= 0)
                 return ids[:count], self._rows.numpy()[:count].astype(np.float32)
         return self._pack(outputs, capture=False)
+
+    @staticmethod
+    def can_pair():
+        # Allow for two logical CPUs per core. Concurrent forwards slow down
+        # when each PyTorch team already uses most of the physical cores.
+        cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+        return 4 * torch.get_num_threads() <= (cpus or 1)
+
+    def cpu_pairs(self, frames, letterbox, swap, decode):
+        from concurrent.futures import ThreadPoolExecutor
+        from copy import copy
+
+        spare = copy(self)
+        spare.input = torch.empty_like(self.input)
+        resize = Letterbox(self.imgsz, letterbox.exact, self.device)
+        results = []
+        # Consume each source before advancing an iterator that may reuse
+        # its camera buffer. Only the read-only graph and weights are shared.
+        with ThreadPoolExecutor(1, initializer=torch.init_num_threads) as worker:
+            for first in frames:
+                resize(spare, first, swap)
+                pending = worker.submit(spare.forward)
+                second = next(frames, None)
+                if second is not None:
+                    letterbox(self, second, swap)
+                    heads = self.forward()
+                results.append(decode(pending.result(), first.shape[1], first.shape[0]).copy())
+                if second is not None:
+                    results.append(decode(heads, second.shape[1], second.shape[0]).copy())
+        return results
 
     def pipeline(self, frames, letterbox, swap, decode):
         main = torch.cuda.current_stream(self.device)

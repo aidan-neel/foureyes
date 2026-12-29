@@ -356,7 +356,11 @@ class Detector(AbstractContextManager):
             return self._ctx.pipeline(
                 map(self._frame, frames), self._letterbox, bgr, self._decode_dense
             )
-        if self.backend != "cuda" or self._ctx._ids is None:
+        if self.backend == "cpu" and self._ctx.can_pair():
+            return self._ctx.cpu_pairs(
+                map(self._frame, frames), self._letterbox, bgr, self._decode_dense
+            )
+        if self._ctx._ids is None:
             return [self._detect(frame, bgr, True) for frame in frames]
         return self._ctx.pipeline(map(self._frame, frames), self._letterbox, bgr, self._decode_cuda)
 
