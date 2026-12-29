@@ -1,5 +1,7 @@
 # yolovfast 1.5 benchmark
 
+[See the v1.6 benchmark](YOLOVFAST_V1_6.md) for rounds 18–22 and grouped frame throughput on CUDA, Core ML and CPU.
+
 Across 59 pretrained detectors, v1.5 improved median end-to-end 4K throughput by **5.7% on an RTX 3060** and **15.3% on an Apple M2** over [v1.4](YOLOVFAST_V1_4.md). All paired detection outputs matched. The [300-row CSV](yolovfast_v15_measurements.csv) preserves the original results and the retests separately.
 
 | Hardware | Source frame | Median FPS gain | Faster in first run | FPS change range |
