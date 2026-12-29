@@ -145,6 +145,16 @@ data-dependent filtering, CPU transfers and NMS outside the captured module.
 The first replay must match the warmup output on the example. Raw capture
 also supports grayscale inputs. The image-based `speedup` API expects RGB or BGR.
 
+With CUDA bindings and NVRTC, capture can precompute evaluation statistics
+for single-use BatchNorm2d layers. This works with eligible FP16 inputs in
+either common layout and aligned, contiguous NCHW FP32 inputs. The kernels
+preserve the original normalization precision and can apply an immediate
+in-place SiLU or ReLU in the same pass. For channels-last FP16 convolutions
+followed by LeakyReLU with slope 0.1, the bias and activation can run together
+while preserving the output before activation. These checks add capture time.
+Each candidate must match PyTorch on both the example and a separate probe.
+The model keeps its original weights, buffers and activation modules.
+
 On compatible GPUs, a channels-last FP16 input can also accelerate
 2×2 stride-two max pooling and padded 5×5, 9×9 and 13×13 stride-one
 max pooling. Unsupported layouts keep the original PyTorch operations.
