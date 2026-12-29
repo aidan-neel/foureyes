@@ -281,6 +281,16 @@ __device__ unsigned select_max(unsigned a, unsigned b) {
     return (b & mask) | (a & ~mask);
 }
 
+extern "C" __global__ void horizontal5(const unsigned short *src, unsigned short *out,
+        int n, int w, int inv) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int j = i - quotient(i, w, inv)*w;
+    unsigned a = src[i-min(2,j)], b = src[i-min(1,j)], c = src[i];
+    unsigned d = src[i+min(1,w-1-j)], e = src[i+min(2,w-1-j)];
+    out[i] = select_max(select_max(a,b), select_max(c, select_max(d,e)));
+}
+
 extern "C" __global__ void pool2(const unsigned *src, unsigned *dst,
         int n, int channels, int pitch) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
