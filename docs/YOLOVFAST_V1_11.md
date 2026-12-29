@@ -1,5 +1,7 @@
 # yolovfast 1.11 benchmark
 
+[See the v1.12 CUDA benchmark](YOLOVFAST_V1_12.md) for rounds 51–56 and per-model comparisons with this version.
+
 Across 87 pretrained YOLO models on an RTX 3060, `capture_cuda` delivered **+5.15% median throughput** over [v1.10](YOLOVFAST_V1_10.md). With fresh captures and reversed input order, the median was **+5.10%**. Throughput improved on 87/87 models on the first pass and 87/87 on repeat. Median throughput was **2.07× eager PyTorch**.
 
 **All checked outputs matched** on the main and supplemental suites. YOLO11s and YOLO26s also matched over all 5,000 COCO val2017 images. The [main CSV](yolovfast_v111_measurements.csv) gives timings for each model and round, plus setup costs and profiles. The [supplemental CSV](yolovfast_v111_supplemental.csv) covers another 36 tests.
