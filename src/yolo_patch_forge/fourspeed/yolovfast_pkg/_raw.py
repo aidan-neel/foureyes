@@ -135,7 +135,7 @@ def _pack(args, out, generator):
     return plan
 
 
-def _bias_leaky(args):
+def _bias_leaky(args, reuse=False):
     x, w, bias, *params = args
     before = _CONV(x, w, None, *params)
     if (
@@ -144,7 +144,7 @@ def _bias_leaky(args):
         or before.dtype != torch.half
     ):
         raise RuntimeError("Expected aligned channels-last FP16 convolution output")
-    after = torch.empty_like(before)
+    after = before if reuse else torch.empty_like(before)
     wide = (
         before.numel() >= 131072
         and bias.numel() % 8 == 0
@@ -236,6 +236,8 @@ class _Trace(TorchDispatchMode):
         self.depth7 = set()
         self.packed = {}
         self.leaky = set()
+        self.disposable = set()
+        self.leaky_ref = None
         self.conv = None
         self.last = None
         self.activations = {}
@@ -247,8 +249,13 @@ class _Trace(TorchDispatchMode):
         self.links = {}
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-        # Only elide the intermediate if its storage (including any aliases)
-        # died immediately after BatchNorm, before another operator ran.
+        # Skip a write only if the tensor and every storage alias died
+        # immediately after the activation, before another operator ran.
+        if self.leaky_ref is not None:
+            key, ref = self.leaky_ref
+            if ref.expired():
+                self.disposable.add(key)
+            self.leaky_ref = None
         # A module keeps its input alive through its own norm and activation.
         # Commit a link only after that exact sequence and release of the input.
         if self.pending_input is not None:
@@ -257,6 +264,7 @@ class _Trace(TorchDispatchMode):
                 self.links[key] = weight
             self.pending_input = None
         link = None
+        # The convolution output must already be dead after BatchNorm.
         if self.pending_norm is not None:
             weight, key, ref, link = self.pending_norm
             if ref.expired():
@@ -301,7 +309,9 @@ class _Trace(TorchDispatchMode):
             and args[0] is conv[1]
             and _leaky_matches(*conv, out, self.generator)
         ):
-            self.leaky.add(conv[0][1:3])
+            key = conv[0][1:3]
+            self.leaky.add(key)
+            self.leaky_ref = key, StorageWeakRef(conv[1].untyped_storage())
         # Only in-place activations replace the normalization result for every
         # consumer. An out-of-place call may also return the unactivated tensor.
         if self.last and func in _ACT and not kwargs and args[0] is self.last[0]:
@@ -359,6 +369,7 @@ class RawMode(_Fuse):
         self.depth7 = trace.depth7
         self.packed = trace.packed
         self.leaky = trace.leaky
+        self.disposable = trace.disposable & self.leaky
         self.layers = trace.layers
         self.joined = {
             w: k for w, k in trace.joined.items() if w in self.packed and k in self.layers
@@ -431,7 +442,7 @@ class RawMode(_Fuse):
             self.expected = out, _BN, key
             return out
         if func is _CONV and not kwargs and args[1:3] in self.leaky:
-            before, after = _bias_leaky(args)
+            before, after = _bias_leaky(args, args[1:3] in self.disposable)
             self.expected = before, _LEAKY, after
             self.used = True
             return before
