@@ -53,7 +53,8 @@ def secondary():
     if not BUNDLE.is_file():
         pytest.skip("Frozen v13_fable.pt unavailable")
     previous = torch.get_num_threads()
-    torch.set_num_threads(min(previous, 4))
+    # Fix the CPU reduction order when comparing Swin and fused attention on flat images.
+    torch.set_num_threads(1)
     try:
         with torch.no_grad():
             yield collapse_fpn_eval(load_v3_models([BUNDLE], "cpu")[1])
