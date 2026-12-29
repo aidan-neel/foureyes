@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch import nn
 
-from yolo_patch_forge.fourspeed.yolovfast_pkg import _raw, capture_cuda
+from yolo_patch_forge.fourspeed.yolovfast_pkg import _leaky, _raw, capture_cuda
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 
@@ -229,19 +229,19 @@ def test_raw_pool_order_and_rounding(device, kind, h, w, args):
 
 @pytest.mark.parametrize("side,channels", [(8, 32), (64, 32), (128, 12)])
 def test_wide_leaky_keeps_both_results(device, side, channels, monkeypatch):
-    launcher = _raw._launcher
+    launcher = _leaky._launcher
     calls = []
 
     def observe(index, name):
         calls.append(name)
         return launcher(index, name)
 
-    monkeypatch.setattr(_raw, "_launcher", observe)
+    monkeypatch.setattr(_leaky, "_launcher", observe)
     x = torch.randn(1, side, side, 8, device=device, dtype=torch.half).permute(0, 3, 1, 2)
     w = torch.randn(channels, 8, 1, 1, device=device, dtype=x.dtype)
     bias = torch.randn(channels, device=device, dtype=x.dtype)
     expected = nn.functional.conv2d(x, w, bias)
-    pre, post = _raw._bias_leaky((x, w, bias))
+    pre, post = _leaky._bias_leaky((x, w, bias))
     assert torch.equal(_bits(pre), _bits(expected))
     assert torch.equal(_bits(post), _bits(nn.functional.leaky_relu(expected, 0.1)))
     assert calls == [b"bias_leaky8" if side == 64 else b"bias_leaky"]

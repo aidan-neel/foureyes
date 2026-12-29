@@ -135,4 +135,46 @@ extern "C" __global__ void norm_transpose(const uint2 *src, uint2 *dst, const fl
         int n, int rows, int cols, int width, int inv, int act) {
     transpose_tile<2>(src, dst, rows, cols, width, inv, stats, act);
 }
+
+#if __CUDA_ARCH__ >= 800
+__device__ unsigned activate_pair(unsigned x, unsigned b) {
+    unsigned v = add_bias(x,b);
+    return leaky(v) | (leaky(v >> 16) << 16);
+}
+
+template<bool Fuse> __device__ void pool_pixels(const uint4 *src, uint4 *dst,
+        const uint4 *bias, int n, int channels, int pitch, int inv, int row_inv) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int offset = quotient(i, channels, inv)*channels;
+    int pos = i + offset + quotient(i, pitch/2, row_inv)*pitch;
+    uint4 a = src[pos], b = src[pos+channels], c = src[pos+pitch], d = src[pos+pitch+channels];
+    uint4 result, shift;
+    if (Fuse) shift = bias[i-offset];
+    #pragma unroll
+    for (int j=0; j<4; ++j) {
+        unsigned s = ((unsigned*)&a)[j], t = ((unsigned*)&b)[j];
+        unsigned u = ((unsigned*)&c)[j], v = ((unsigned*)&d)[j];
+        if (Fuse) {
+            unsigned k = ((unsigned*)&shift)[j];
+            s = activate_pair(s,k);
+            t = activate_pair(t,k);
+            u = activate_pair(u,k);
+            v = activate_pair(v,k);
+        }
+        ((unsigned*)&result)[j] = select_max(select_max(s,t),select_max(u,v));
+    }
+    dst[i] = result;
+}
+
+extern "C" __global__ void pool2_wide(const uint4 *src, uint4 *dst,
+        int n, int channels, int pitch, int inv, int row_inv) {
+    pool_pixels<false>(src,dst,nullptr,n,channels,pitch,inv,row_inv);
+}
+
+extern "C" __global__ void pool2_leaky(const uint4 *src, uint4 *dst, const uint4 *bias,
+        int n, int channels, int pitch, int inv, int row_inv) {
+    pool_pixels<true>(src,dst,bias,n,channels,pitch,inv,row_inv);
+}
+#endif
 """
