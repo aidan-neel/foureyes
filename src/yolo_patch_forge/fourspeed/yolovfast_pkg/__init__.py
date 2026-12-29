@@ -1,15 +1,10 @@
-"""Ultralytics Detect inference for Apple Silicon."""
+from .detector import COCO_NAMES, YOLO, Detector, speedup
 
-from .detector import COCO_NAMES, YOLO, Detector
-
-__version__ = "1.0.0"
-__all__ = ["COCO_NAMES", "YOLO", "Detector", "__version__", "export_weights"]
+__version__ = "1.1.0"
+__all__ = ["COCO_NAMES", "YOLO", "Detector", "__version__", "export_weights", "speedup"]
 
 
-def export_weights(weights_pt, out_dir=None, *, imgsz=640, tanh_modules="auto", end2end=None):
-    """Compile a trusted Ultralytics checkpoint to a Core ML model directory."""
+def export_weights(model_or_pt, out_dir=None, **options):
     from .export import export_weights as compile_model
 
-    return compile_model(
-        weights_pt, out_dir, imgsz=imgsz, tanh_modules=tanh_modules, end2end=end2end
-    )
+    return compile_model(model_or_pt, out_dir, **options)

@@ -1,12 +1,18 @@
-"""Fast CPU unit tests for FourSpeed YOLO11s optimization pipeline."""
+"""CPU tests and optional Apple Silicon integration tests for FourSpeed."""
 
 from __future__ import annotations
 
 import ctypes
 import json
+import shutil
+import subprocess
+import sys
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
 
 from yolo_patch_forge.fourspeed.bench import compute_parity
@@ -141,7 +147,7 @@ def test_standalone_mac_buffers_and_color(monkeypatch) -> None:
 
 
 def test_yolovfast_sparse_nms_and_strides():
-    from yolo_patch_forge.fourspeed.yolovfast_pkg._decode import decode
+    from yolo_patch_forge.fourspeed.yolovfast_pkg.detector import decode
 
     # Core ML may pad each output row to a multiple of 32 elements.
     heads = [
@@ -161,7 +167,7 @@ def test_yolovfast_sparse_nms_and_strides():
 
 
 def test_yolovfast_resize_rounds_each_axis():
-    from yolo_patch_forge.fourspeed.yolovfast_pkg._resize import resize
+    from yolo_patch_forge.fourspeed.yolovfast_pkg._coreml import _resize as resize
 
     pixels = np.array([[0, 1], [0, 0]], np.uint8)
     rgb = np.repeat(pixels[:, :, None], 3, axis=2)
@@ -173,31 +179,31 @@ def test_yolovfast_resize_rounds_each_axis():
 
 
 def test_yolovfast_metadata_and_legacy_inference(tmp_path):
-    from yolo_patch_forge.fourspeed.yolovfast_pkg import COCO_NAMES, _meta
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import detector
 
     shapes = [(1, c, n, n) for c in (4, 3, 1) for n in (12, 6)]
-    meta = _meta.load(tmp_path, 96, shapes, COCO_NAMES)
+    meta = detector.load_meta(tmp_path, 96, shapes)
     assert meta["strides"] == [8, 16]
     assert meta["names"] == ["0", "1", "2"]
     assert meta["end2end"] and meta["reg_max"] == 1
     meta.update(names=["fox", "owl", "bird"], end2end=False)
-    path = tmp_path / _meta.FILENAME
+    path = tmp_path / detector.FILENAME
     path.write_text(json.dumps(meta))
-    assert _meta.load(tmp_path, 96, shapes, COCO_NAMES) == meta
+    assert detector.load_meta(tmp_path, 96, shapes) == meta
     for bad in (dict(nc=1), dict(grid_sizes=[12]), dict(format_version=1), dict(imgsz=95)):
         path.write_text(json.dumps(meta | bad))
         with np.testing.assert_raises(ValueError):
-            _meta.load(tmp_path, 96, shapes, COCO_NAMES)
+            detector.load_meta(tmp_path, 96, shapes)
     path.write_text(json.dumps(meta))
     with np.testing.assert_raises(ValueError):
-        _meta.load(tmp_path, 96, shapes[:-1], COCO_NAMES)
+        detector.load_meta(tmp_path, 96, shapes[:-1])
 
 
 @torch.no_grad()
 def test_yolovfast_topk_matches_detect():
     from ultralytics.nn.modules import Detect
 
-    from yolo_patch_forge.fourspeed.yolovfast_pkg._decode import decode
+    from yolo_patch_forge.fourspeed.yolovfast_pkg.detector import decode
 
     rng = np.random.default_rng(7)
     for nc in (1, 3, 80):
@@ -239,7 +245,7 @@ def test_yolovfast_topk_matches_detect():
 
 
 def test_yolovfast_stable_ties_and_custom_dfl():
-    from yolo_patch_forge.fourspeed.yolovfast_pkg._decode import decode
+    from yolo_patch_forge.fourspeed.yolovfast_pkg.detector import decode
 
     logits = np.ones((3, 2, 2), np.float16)
     gate = logits[:1]
@@ -339,3 +345,149 @@ def test_yolovfast_export_cli_activation_selection():
     assert _parse_args(["model.pt", "--tanh-modules"]).tanh_modules == []
     args = _parse_args(["model.pt", "--tanh-modules", "0", "10", "--imgsz", "416", "--end2end"])
     assert args.tanh_modules == [0, 10] and args.imgsz == 416 and args.end2end
+
+
+def test_yolovfast_cache_and_local_resolution(monkeypatch, tmp_path):
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import YOLO, detector, export, speedup
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("YOLOVFAST_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(detector, "_MODELS", tmp_path / "_models")
+    calls = []
+    meta = detector.metadata("local", 640, 1, 1, [8], ["cat"], True, False, [])
+
+    def compile_model(model, dest, **options):
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / detector.FILENAME).write_text(json.dumps(meta))
+        (dest / "coremldata.bin").touch()
+        calls.append((model, dest, options))
+        return dest
+
+    def load(path, *args):
+        assert path.is_dir()
+        return SimpleNamespace(meta=meta, resources=ExitStack())
+
+    monkeypatch.setattr(export, "export_weights", compile_model)
+    monkeypatch.setattr(detector._coreml, "Model", load)
+    with pytest.raises(FileNotFoundError, match="local"):
+        speedup("unavailable")
+    pt = tmp_path / "local.pt"
+    pt.write_bytes(b"first")
+    with speedup(pt, cache_dir=tmp_path / "cache") as det:
+        assert det.names == ("cat",)
+    with YOLO("local", conf=0.5):
+        assert len(calls) == 1
+    assert calls[0][0] == pt and calls[0][2]["imgsz"] == 640
+    assert len(calls[0][1].stem.split("-")[-1]) == 12
+    pt.write_bytes(b"second")
+    for options in ({}, {"tanh_modules": ()}, {"end2end": True}):
+        speedup(pt, **options).close()
+    assert len({dest for _, dest, _ in calls}) == 4
+    with pytest.raises(ValueError, match="imgsz"):
+        speedup(calls[0][1], imgsz=416)
+
+
+def test_yolovfast_live_cache_identity():
+    from ultralytics.nn.tasks import DetectionModel
+
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import export_weights
+    from yolo_patch_forge.fourspeed.yolovfast_pkg.export import fingerprint
+
+    cfg = {"nc": 1, "backbone": [[-1, 1, "Conv", [16, 3, 2]]], "head": [[[0], 1, "Detect", ["nc"]]]}
+    raw = DetectionModel(cfg, verbose=False)
+    with pytest.raises(ValueError, match="out_dir"):
+        export_weights(raw)
+
+    def digest(size=640):
+        return fingerprint(raw, imgsz=size, tanh_modules="auto", end2end=None)[1].hexdigest()
+
+    initial = digest()
+    assert digest() == initial != digest(320)
+    raw.names[0] = "fox"
+    renamed = digest()
+    assert renamed != initial
+    with torch.no_grad():
+        next(raw.parameters()).add_(1)
+    assert digest() != renamed
+
+
+_RUNS = Path("runs/fourspeed").resolve()
+_BUNDLE = _RUNS / "models/yolo11s_ane.mlmodelc"
+_on_mac = pytest.mark.skipif(
+    sys.platform != "darwin" or not _BUNDLE.is_dir(), reason="needs M2 bundle"
+)
+
+
+@_on_mac
+def test_yolovfast_numpy_only(tmp_path, monkeypatch):
+    from yolo_patch_forge.fourspeed import yolovfast_pkg
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import detector, export
+
+    src = Path(yolovfast_pkg.__file__).parent
+    package = tmp_path / "yolovfast"
+    shutil.copytree(src, package, ignore=shutil.ignore_patterns("__pycache__"))
+    (package / "_models").symlink_to(_BUNDLE.parent, target_is_directory=True)
+    script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+
+class Block:
+    def find_spec(self, name, *args):
+        if name.split('.')[0] in {'torch', 'ultralytics', 'coremltools', 'cv2', 'PIL'}:
+            raise AssertionError(name)
+sys.meta_path.insert(0,Block())
+import numpy as np
+from yolovfast import YOLO, speedup
+frame = np.zeros((480, 640, 3), np.uint8)
+for det in (YOLO(), speedup(), speedup("yolo11s"), speedup(sys.argv[2]), speedup("cold.pt")):
+    with det:
+        assert det.meta['model_name'] == 'yolo11s'
+        np.testing.assert_array_equal(det(frame), det.detect_bgr(frame))
+assert 'yolovfast.export' not in sys.modules
+"""
+    pt = tmp_path / "cold.pt"
+    pt.write_bytes(b"cached")
+
+    def compile_once(model, dest, **options):
+        dest.symlink_to(_BUNDLE, target_is_directory=True)
+        return dest
+
+    monkeypatch.setenv("YOLOVFAST_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(export, "export_weights", compile_once)
+    detector._resolve_model(pt, None)
+    subprocess.run(
+        [sys.executable, "-I", "-c", script, tmp_path, _BUNDLE], cwd=tmp_path, check=True
+    )
+
+
+@_on_mac
+@torch.no_grad()
+def test_yolovfast_live_and_checkpoint_parity(tmp_path, monkeypatch):
+    pytest.importorskip("coremltools")
+    import cv2
+    from ultralytics import YOLO
+    from ultralytics.utils import ASSETS
+
+    from yolo_patch_forge.fourspeed.yolovfast_pkg import export, speedup
+
+    pt = _RUNS / "yolo11s.pt"
+    if not pt.is_file():
+        pytest.skip("needs local YOLO11s checkpoint")
+    u = YOLO(pt)
+    x = torch.rand(1, 3, 320, 320)
+    before = u.model(x)
+    rgb = cv2.imread(str(ASSETS / "bus.jpg"))[..., ::-1]
+    with pytest.raises(ValueError, match="imgsz"):
+        speedup(_BUNDLE, imgsz=320)
+    with speedup(_BUNDLE) as ref:
+        expected = ref(rgb)
+        assert len(expected) > 1
+    for model in (pt, u):
+        with speedup(model, cache_dir=tmp_path) as det:
+            np.testing.assert_array_equal(det(rgb), expected)
+    assert type(u.model.model[-1]).__name__ == "Detect"
+    torch.testing.assert_close(before, u.model(x), atol=0, rtol=0)
+    monkeypatch.setattr(export, "export_weights", lambda *_a, **_kw: pytest.fail("recompiled"))
+    for model in (pt, u, u.model):
+        with speedup(model, cache_dir=tmp_path) as det:
+            np.testing.assert_array_equal(det(rgb), expected)

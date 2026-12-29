@@ -14,7 +14,7 @@ stage=$(mktemp -d "$runs/.yolovfast.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 out=$stage/yolovfast
 mkdir -p "$out/_models"
-cp "$src/yolovfast_pkg/"*.py "$src/yolovfast_pkg/USAGE.md" "$out/"
+cp "$src/yolovfast_pkg/"{__init__.py,_coreml.py,detector.py,export.py,USAGE.md} "$out/"
 for bundle in "$model" "$@"; do
   bundle=${bundle%/}
   name=${bundle##*/}
@@ -28,7 +28,8 @@ find "$out" -name __pycache__ -prune -exec rm -rf {} +
 find "$out" -name .DS_Store -delete
 
 types=$(find "$out" -type f -exec file {} +)
-if grep -Eq 'Mach-O|ELF |PE32|\.(so|dylib|metallib):' <<< "$types" || [[ -n "$(find "$out" -type f -perm +111)" ]]; then
+if grep -Eq 'Mach-O|ELF |PE32' <<< "$types" ||
+   [[ -n "$(find "$out" -type f \( -perm +111 -o -name '*.so' -o -name '*.dylib' -o -name '*.metallib' \))" ]]; then
   echo "Unexpected executable or native library" >&2
   exit 1
 fi
