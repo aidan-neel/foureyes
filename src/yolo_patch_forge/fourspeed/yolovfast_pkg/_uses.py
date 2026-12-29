@@ -31,7 +31,7 @@ def residual_input(args, x):
     return side
 
 
-def _planes(parts):
+def _planes(parts, pixels):
     if not 2 <= len(parts) <= 4:
         return False
     first = parts[0]
@@ -44,8 +44,7 @@ def _planes(parts):
         and x.shape[2:] == first.shape[2:]
         and x.size(1) > 0
         and x.numel() > 0
-        and x.is_contiguous()
-        and not x.data_ptr() % 16
+        and (_packed(x) if pixels else x.is_contiguous() and not x.data_ptr() % 16)
         for x in parts
     )
 
@@ -68,7 +67,7 @@ class Consumers:
 
     def record(self, args, kwargs, out):
         self.sites.append(None)
-        if not kwargs and args[1:] == (1,) and _planes(args[0]):
+        if not kwargs and args[1:] == (1,) and _planes(args[0], not out.is_contiguous()):
             self.cat = out
 
     def release(self):
@@ -112,6 +111,10 @@ class Consumers:
             self.watched[StorageWeakRef(x.untyped_storage())] = self.pooled, key, True
 
 
+def pitches(parts, pixels):
+    return tuple(t.stride(3) // 8 for t in parts) if pixels else ()
+
+
 class Joins:
     def __init__(self, sites):
         self.sites = cycle(sites)
@@ -121,16 +124,17 @@ class Joins:
         w = next(self.sites, None)
         if w is None or w not in points:
             return None
-        if kwargs or args[1:] != (1,) or not _planes(args[0]):
+        pixels = not args[0][0].is_contiguous()
+        if kwargs or args[1:] != (1,) or not _planes(args[0], pixels):
             raise RuntimeError("Unexpected pointwise input planes")
         parts = tuple(args[0])
         op = points[w]
-        if resize.pending is not None and (op.pack or parts[0].size(3) % 8):
+        if resize.pending is not None and (pixels or op.pack or parts[0].size(3) % 8):
             return None
         sizes = tuple(x.size(1) for x in parts)
         # The trial needs the dense input for the cuDNN comparison. During
         # capture only its metadata is visible until the very next convolution.
-        if op.launch is not None and op.sizes != sizes:
+        if op.launch is not None and (op.sizes != sizes or op.strides != pitches(parts, pixels)):
             raise RuntimeError("Unexpected pointwise channel split")
         if resize.pending is not None:
             parts = (resize.pending[0], parts[1])
@@ -139,7 +143,10 @@ class Joins:
             joined = torch.cat(parts, 1)
         else:
             x = parts[0]
-            joined = x.new_empty((1, sum(sizes), *x.shape[2:]))
+            fmt = torch.channels_last if pixels else torch.contiguous_format
+            joined = torch.empty(
+                (1, sum(sizes), *x.shape[2:]), dtype=x.dtype, device=x.device, memory_format=fmt
+            )
         self.pending = joined, w, parts
         return joined
 
