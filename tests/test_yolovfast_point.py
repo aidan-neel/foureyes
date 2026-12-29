@@ -414,3 +414,47 @@ def test_join_pixels_with_independent_strides(device, sizes, out, split):
         actual, ref = cap(x), model(x)
         assert actual.stride() == ref.stride()
         assert torch.equal(actual.view(torch.short), ref.view(torch.short))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize(
+    "h,w,k,c",
+    [
+        (20, 20, 64, 32),
+        (17, 24, 128, 96),
+        (20, 20, 128, 256),
+        (16, 24, 256, 512),
+        (20, 20, 1536, 768),
+    ],
+)
+@pytest.mark.parametrize("joined", [True, False])
+def test_small_point_partial_tiles(device, h, w, k, c, joined):
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layer = point_layer(k, c, device, nn.SiLU(inplace=True))
+            weights = self.layer[0].weight
+            weights.zero_()
+            j = torch.arange(c, device=device)
+            weights[j, (j * 29 + 3) % k] = 1
+
+        def forward(self, x):
+            if joined:
+                a, b = x.split([17, k - 17], dim=1)
+                x = torch.cat([a.clone(), b.clone()], 1)
+            return self.layer(x).clone()
+
+    x = torch.zeros(1, k, h, w, device=device, dtype=torch.half)
+    model = Block().eval()
+    mode = _raw.RawMode(model, x)
+    with mode:
+        model(x)
+    op = mode.points[model.layer[0].weight]
+    assert op.sizes == ((17, k - 17) if joined else None)
+    cap = capture_cuda(model, x)
+    for scale in (0.1, 1.0, 16.0):
+        x.normal_(std=scale)
+        actual = cap(x)
+        expected = model(x)
+        assert expected.stride() == actual.stride()
+        assert torch.equal(actual.view(torch.short), expected.view(torch.short))
