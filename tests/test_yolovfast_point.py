@@ -29,7 +29,9 @@ def point_layer(inputs, outputs, device, activation):
 
 
 @torch.inference_mode()
-@pytest.mark.parametrize("side,k,c", [(40, 64, 32), (80, 128, 128), (80, 192, 256)])
+@pytest.mark.parametrize(
+    "side,k,c", [(40, 64, 32), (80, 128, 128), (80, 192, 256), (160, 128, 128)]
+)
 @pytest.mark.parametrize("activation", [nn.Identity, nn.ReLU, nn.SiLU])
 def test_point_tiles_replay(device, side, k, c, activation):
     model = nn.Sequential(point_layer(k, c, device, activation(inplace=True)), nn.Flatten(2)).eval()
