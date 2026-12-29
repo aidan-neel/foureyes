@@ -56,10 +56,16 @@ The margin controls feathering. SVD can be expensive on large regions.
 
 ## Export and verification in a Forge checkout
 
-Conversion requires the Forge source and its training dependencies, Xcode and coremltools.
+Conversion requires the Forge source, its training dependencies and Xcode.
+For Core ML export, use a separate conversion environment. We tested Python 3.12,
+PyTorch 2.11.0, coremltools 9.0 and NumPy 2.3.5. With NumPy 2.5.5, coremltools 9.0
+failed during conversion. Running the packaged models requires no conversion tools
+or NumPy downgrade.
+
 Exporting `foureyes_v1` requires the frozen `v13_fable.pt` release checkpoint and the
-original `yolo11n.pt` checkpoint at conversion time. Use a fresh directory. On Apple Silicon the default export builds Core ML
-and TorchScript together. The explicit `target="both"` setting also builds both.
+original `yolo11n.pt` checkpoint at conversion time. Use a fresh directory. On Apple
+Silicon the default export builds Core ML and TorchScript together. The explicit
+`target="both"` setting also builds both.
 Other hosts default to TorchScript for CUDA and CPU. A release needs both formats.
 
 ```sh

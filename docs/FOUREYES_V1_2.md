@@ -39,6 +39,12 @@ Both versions missed the same seven visible frames at the strict threshold, at z
 
 These differences compare versions on the same backend. Scores and segmentation boundaries can differ across devices.
 
-## Artifact
+## Portable export and release verification
 
-`foureyes_v1.zip` contains 41 files and is 449,488,336 bytes. Its SHA-256 is `930fefc03744a4c8cfda0e279cfa78377dd217cc4aab1b9011773ac7fe30a4ac`. Only the package guide differs from the original M2 verification build. We compared all extracted files and ran the release candidate itself on all three backends.
+Earlier direct exports selected only the host format by default. On Apple Silicon, `export_model()` now builds both Core ML and TorchScript. Use `target="both"` to request the combined export explicitly. A fresh export in a Forge checkout produced five Core ML bundles and two TorchScript stages. We ran it on M2 Core ML and CPU, copied the folder to Linux, and checked automatic CUDA selection on a patch frame and two controls. Its decisions and box counts matched the packaged model on those three frames.
+
+For conversion we used Python 3.12, PyTorch 2.11.0, coremltools 9.0 and NumPy 2.3.5. With NumPy 2.5.5, the coremltools converter failed while casting an array to a scalar. The packaged inference models ran with NumPy 2.5.5. A separate CPU repeat differed by up to 0.00000122 in score, with identical decisions, box counts and stage selection.
+
+`foureyes_v1.zip` contains 41 files and is 449,488,749 bytes. Its SHA-256 is `3ca4188c17c969951099a05fbeb1af02e94a2d7140a9b321e13f5830ffe611b9`. All 28 model and metadata files match the M2 study bundle byte for byte. Changes since that build cover the public exporter, automatic selection and usage guide. The final guide update left all code and model files used for the 60-frame checks unchanged.
+
+Run [the release check](../scripts/check_release_backends.py) against the same trusted ZIP on each system. The M2 selected `coreml`, the RTX 3060 selected `cuda` and Linux with CUDA hidden selected `cpu`. Both Foureyes and yolovfast must pass these checks before publication.
