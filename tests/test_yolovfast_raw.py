@@ -121,3 +121,124 @@ def test_raw_normalization_rejects_bad_kernel_on_zero_warmup(fault, device, monk
     cap = capture_cuda(m, x)
     assert not getattr(cap, "_norms", {})
     assert torch.equal(cap(x + 1), m(x + 1))
+
+
+@pytest.mark.parametrize(
+    "channels,h,w", [(8, 1, 4), (24, 7, 12), (64, 8, 8), (72, 12, 28), (256, 80, 80)]
+)
+def test_tiled_transpose_edges_and_all_half_patterns(device, channels, h, w):
+    x = torch.arange(channels * h * w, device=device, dtype=torch.int32).short().view(torch.half)
+    x = x.reshape(1, channels, h, w)
+    packed = _raw._transpose(x, True)
+    assert packed.is_contiguous(memory_format=torch.channels_last)
+    assert torch.equal(_bits(x), _bits(packed))
+    restored = _raw._transpose(packed, False)
+    assert restored.is_contiguous() and torch.equal(_bits(restored), _bits(x))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("layout", ["planes", "pixels", "reuse", "odd", "fault"])
+def test_packed_filters_preserve_model_and_graph_outputs(device, layout, monkeypatch):
+    class Layer(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(32, 32, 3, padding=1, bias=False)
+
+        def forward(self, x):
+            out = self.conv(x)
+            return (out, self.conv(x * 2)) if layout == "reuse" else (out,)
+
+    if layout == "fault":
+        original = _raw._convolve
+
+        def zero(args, plan):
+            return original(args, plan).zero_()
+
+        monkeypatch.setattr(_raw, "_convolve", zero)
+    m = Layer().eval().to(device=device, dtype=torch.half)
+    # A single nonzero coefficient makes even a different reduction order exact.
+    w = m.conv.weight
+    w.zero_()
+    w[:, 0, 1, 1] = 1
+    address = w.data_ptr()
+    snapshot = w.clone()
+    side = 7 if layout == "odd" else 40
+    x = torch.zeros((1, 32, side, side), device=device, dtype=torch.half)
+    if layout == "pixels":
+        x = x.contiguous(memory_format=torch.channels_last)
+    rng = torch.cuda.get_rng_state(device)
+    cap = capture_cuda(m, x)
+    assert torch.equal(rng, torch.cuda.get_rng_state(device))
+    assert w.data_ptr() == address and torch.equal(w, snapshot)
+    assert w.is_contiguous()
+    assert len(getattr(cap, "_packed", {})) == int(layout in ("planes", "pixels"))
+    for _ in range(5):
+        x.normal_()
+        for observed, ref in zip(cap(x), m(x), strict=True):
+            assert observed.stride() == ref.stride()
+            assert torch.equal(_bits(observed), _bits(ref))
+
+
+@pytest.mark.parametrize("dtype", [torch.half, torch.float])
+@pytest.mark.parametrize("size", [(1, 4), (7, 12), (20, 20), (160, 160)])
+def test_contiguous_nearest_exact_and_fallback(device, dtype, size):
+    h, w = size
+    x = torch.randn((1, 16, h, w), device=device, dtype=dtype)
+    x[:, 0, 0, :4] = torch.tensor([-0.0, float("inf"), float("-inf"), float("nan")], device=device)
+    ref = nn.functional.interpolate(x, scale_factor=2)
+    for args in [([h * 2, w * 2], None), (None, [2.0, 2.0])]:
+        assert torch.equal(_bits(_raw._expand2(x, *args)), _bits(ref))
+    for t in (x[:, :, :, 1:], x[..., ::2], x.to(memory_format=torch.channels_last)):
+        assert _raw._expand2(t, None, [2.0, 2.0]) is None
+    assert _raw._expand2(x, [h * 2, w * 2 + 1], None) is None
+    assert _raw._expand2(x, None, [2.0, 3.0]) is None
+
+
+@pytest.mark.parametrize(
+    "kind,h,w,args",
+    [
+        ("avg", 2, 6, ([2, 2], [1, 1])),
+        ("avg", 80, 160, ([2, 2], [2, 2])),
+        ("max", 1, 2, ([5, 5], [1, 1], [2, 2])),
+        ("max", 20, 20, ([5, 5], [1, 1], [2, 2])),
+        ("max", 160, 320, ([2, 2], [2, 2])),
+        ("max", 79, 159, ([3, 3], [2, 2], [1, 1])),
+        ("max", 1, 3, ([3, 3], [2, 2], [1, 1])),
+    ],
+)
+def test_raw_pool_order_and_rounding(device, kind, h, w, args):
+    op = _raw._AVG if kind == "avg" else _raw._POOL
+    if kind == "max" and torch.cuda.get_device_capability(device)[0] < 8:
+        pytest.skip("requires FP16 comparison instructions")
+    x = torch.randint(-32768, 32768, (1, 8, h, w), device=device, dtype=torch.int16).view(
+        torch.float16
+    )
+    x[:, 0].zero_()
+    x[:, 0, :, ::2] = -0.0
+    x[:, 1] = float("-inf")
+    for data in (x, x.nan_to_num(), torch.randn_like(x)):
+        expected = op(data, *args)
+        assert torch.equal(_bits(_raw._pool(op, data, args)), _bits(expected))
+    assert _raw._pool(op, x.float(), args) is None
+    assert _raw._pool(op, x.expand(2, -1, -1, -1), args) is None
+    assert _raw._pool(op, x, ([3, 3], [1, 1])) is None
+
+
+@pytest.mark.parametrize("side,channels", [(8, 32), (64, 32), (128, 12)])
+def test_wide_leaky_keeps_both_results(device, side, channels, monkeypatch):
+    launcher = _raw._launcher
+    calls = []
+
+    def observe(index, name):
+        calls.append(name)
+        return launcher(index, name)
+
+    monkeypatch.setattr(_raw, "_launcher", observe)
+    x = torch.randn(1, side, side, 8, device=device, dtype=torch.half).permute(0, 3, 1, 2)
+    w = torch.randn(channels, 8, 1, 1, device=device, dtype=x.dtype)
+    bias = torch.randn(channels, device=device, dtype=x.dtype)
+    expected = nn.functional.conv2d(x, w, bias)
+    pre, post = _raw._bias_leaky((x, w, bias))
+    assert torch.equal(_bits(pre), _bits(expected))
+    assert torch.equal(_bits(post), _bits(nn.functional.leaky_relu(expected, 0.1)))
+    assert calls == [b"bias_leaky8" if side == 64 else b"bias_leaky"]
