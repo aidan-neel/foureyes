@@ -1,5 +1,7 @@
 # yolovfast 1.14 benchmark
 
+See the [v1.15 benchmark](YOLOVFAST_V1_15.md) for rounds 69–74 and measured FP16 and TF32 throughput on this GPU.
+
 Six more CUDA optimization rounds raised median throughput by **1.05%** over [v1.13](YOLOVFAST_V1_13.md) across 87 pretrained models on an RTX 3060. A second run with fresh captures and reversed image order measured **0.92%**. Throughput increased on 82 of 87 models on the first pass and 86 on repeat. The median speedup over eager PyTorch was **2.45×**.
 
 YOLOv3-tinyu gained **16.37%**. YOLO11s went from **481.6 to 493.1 FPS**. Every checked output matched. The [longer tests](#slower-and-uncertain-results) cover small or negative gains. The [main CSV](yolovfast_v114_measurements.csv) includes every checkpoint, round, retest, profile and capture cost. The [supplemental CSV](yolovfast_v114_supplemental.csv) covers 36 additional configurations and layouts.
