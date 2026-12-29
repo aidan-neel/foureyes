@@ -117,7 +117,7 @@ class Pointwise:
             if c % 64 or k > 384:
                 return False
             tile = 64
-        elif area >= 6400 and c % 128 == 0 and k >= 160:
+        elif area >= 6400 and c % 128 == 0 and k >= (128 if area >= 25600 else 160):
             tile = 128
         elif wide:
             tile, threads = 64, 128
