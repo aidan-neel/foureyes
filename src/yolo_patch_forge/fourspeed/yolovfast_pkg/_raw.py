@@ -266,7 +266,7 @@ class _Trace(TorchDispatchMode):
                 self.depthwise.discard(w)
             elif _matches_plane_conv(args, out, self.generator):
                 self.depthwise.add(w)
-                if w.dtype == torch.float:
+                if w.size(2) == 3:
                     self.pending_conv = w, out, None
             self.seen.add(w)
         elif func is _CONV and not kwargs and args[1:3] in self.convs:

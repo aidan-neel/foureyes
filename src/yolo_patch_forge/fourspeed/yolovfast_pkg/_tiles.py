@@ -244,4 +244,59 @@ RGB(rgb64,64,128,false)
 RGB(rgb_pack16,16,256,true)
 RGB(rgb_pack32,32,256,true)
 RGB(rgb_pack64,64,128,true)
+
+// Four adjacent columns share a six-value strip. Each row accumulates
+// in scan order, rounding to FP16 before normalization.
+template<int R> __device__ void depth_norm(const unsigned short *x, const unsigned short *w,
+        const float4 *stats, unsigned *out, int n, int h, int inv, int invh, int act) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=n) return;
+    int a=quotient(i,h/4,inv), col=(i-a*(h/4))*4;
+    int ch=quotient(a,h/R,invh), row=a*R-ch*h;
+    int pos=a*R*h+col;
+    float sums[R][4]={};
+    #pragma unroll
+    for (int j=0; j<R+2; ++j) {
+        float v[6]={};
+        if (unsigned(row+j-1)<h) {
+            const unsigned short *p=x+pos+(j-1)*h;
+            v[0]=col>0 ? as_float(p[-1]) : 0.f;
+            #pragma unroll
+            for (int t=0; t<4; ++t) v[t+1]=as_float(p[t]);
+            v[5]=col+4<h ? as_float(p[4]) : 0.f;
+        }
+        #pragma unroll
+        for (int r=0; r<R; ++r) {
+            if (unsigned(j-r)<3) {
+                #pragma unroll
+                for (int k=0; k<3; ++k) {
+                    float val=as_float(w[ch*9+(j-r)*3+k]);
+                    #pragma unroll
+                    for (int t=0; t<4; ++t) sums[r][t]+=val*v[t+k];
+                }
+            }
+        }
+    }
+    #pragma unroll
+    for (int r=0; r<R; ++r) {
+        #pragma unroll
+        for (int t=0; t<4; t+=2) {
+            unsigned u=as_half(sums[r][t]), v=as_half(sums[r][t+1]);
+            if (act>=0) {
+                u=normalize(u,stats[ch],act);
+                v=normalize(v,stats[ch],act);
+            }
+            out[(pos+r*h+t)/2]=u|(v<<16);
+        }
+    }
+}
+
+extern "C" __global__ void dw_norm1(const unsigned short *x,const unsigned short *w,
+        const float4 *s,unsigned *out,int n,int h,int inv,int invh,int act) {
+    depth_norm<1>(x,w,s,out,n,h,inv,invh,act);
+}
+extern "C" __global__ void dw_norm2(const unsigned short *x,const unsigned short *w,
+        const float4 *s,unsigned *out,int n,int h,int inv,int invh,int act) {
+    depth_norm<2>(x,w,s,out,n,h,inv,invh,act);
+}
 """
