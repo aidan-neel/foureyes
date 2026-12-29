@@ -3,7 +3,7 @@
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from ._cuda import _POOL, _Fuse, _kernel, _launcher
+from ._cuda import _POOL, _UPSAMPLE, _Fuse, _kernel, _launcher
 
 _BN = torch.ops.aten.batch_norm.default
 _CONV = torch.ops.aten.conv2d.default
@@ -58,13 +58,27 @@ def _plane(x):
         x.ndim == 4
         and x.size(0) == 1
         and x.is_cuda
-        and x.dtype == torch.half
+        and x.dtype in (torch.half, torch.float)
         and x.is_contiguous()
         and x.stride(3) == 1
         and x.size(3) % 2 == 0
         and 0 < x.numel() < 2**31
         and x.data_ptr() % 4 == 0
     )
+
+
+def _expand2(x, size, scale):
+    if not _plane(x) or x.data_ptr() % 8 or x.size(3) * x.element_size() % 8:
+        return None
+    _, c, h, w = x.shape
+    if (size, scale) not in ((None, [2.0, 2.0]), ([2 * h, 2 * w], None)) or x.numel() >= 2**29:
+        return None
+    out = x.new_empty((1, c, 2 * h, 2 * w))
+    pitch = w * x.element_size() // 8
+    _launcher(x.get_device(), b"plane2")(
+        (x, out), x.nbytes // 8, pitch, (2**31 - 1) // pitch, int(x.dtype == torch.float)
+    )
+    return out
 
 
 def _pool5(x):
@@ -327,11 +341,17 @@ class RawMode(_Fuse):
             func is _POOL
             and not kwargs
             and args[1:] == ([5, 5], [1, 1], [2, 2])
+            and args[0].dtype == torch.half
             and _plane(args[0])
             and torch.cuda.get_device_capability(args[0].device)[0] >= 8
         ):
             self.used = True
             return _pool5(args[0])
+        if func is _UPSAMPLE and not kwargs and len(args) == 3:
+            out = _expand2(*args)
+            if out is not None:
+                self.used = True
+                return out
         if func is _CONV and not kwargs and args[1] in self.packed:
             self.used = True
             return _convolve(args, self.packed[args[1]])

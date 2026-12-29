@@ -230,6 +230,18 @@ extern "C" __global__ void activate(unsigned *x, const unsigned *bias,
     x[i] = (unsigned(table[val >> 16]) << 16) | table[val & 65535];
 }
 
+extern "C" __global__ void plane2(const uint2 *src, uint4 *out,
+        int n, int pitch, int inv, int fp32) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint2 v = src[i];
+    uint4 p = fp32 ? make_uint4(v.x, v.x, v.y, v.y)
+                   : make_uint4(__byte_perm(v.x,0,0x1010), __byte_perm(v.x,0,0x3232),
+                                __byte_perm(v.y,0,0x1010), __byte_perm(v.y,0,0x3232));
+    int j = i + quotient(i, pitch, inv)*pitch;
+    out[j] = out[j+pitch] = p;
+}
+
 extern "C" __global__ void expand2(const uint4 *src, uint4 *dst, int n, int row, int channels) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
