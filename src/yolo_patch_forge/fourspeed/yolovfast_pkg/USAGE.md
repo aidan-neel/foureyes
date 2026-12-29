@@ -161,10 +161,11 @@ Capture can keep a private channels-last copy of eligible FP16 convolution
 filters. It checks the convolution before activation on your example and
 two generated inputs. A mismatch leaves that layer on its original path.
 Contiguous NCHW activations use a tiled transpose that can also apply
-normalization and activation. Consecutive packed convolutions can share a
-channels-last intermediate when its storage has no other consumers. Exposed
-outputs keep their original layout. The private copies stay alive with the
-graph, so budget extra GPU memory up to the size of the eligible weights.
+normalization, activation and a private residual addition. Consecutive
+packed convolutions can share a channels-last intermediate when its storage
+has no other consumers. Exposed outputs keep their original layout. The
+private copies stay alive with the graph, so budget extra GPU memory up
+to the size of the eligible weights.
 
 On compute capability 8.0 or newer, eligible FP16 1×1 convolutions can
 use Tensor Cores and apply normalization and activation in one pass. This
@@ -173,11 +174,21 @@ channels-last splits. Capture checks the convolution bits before normalization
 on the example and two generated inputs. A different reduction result keeps
 the original convolution. The first use compiles these kernels in memory.
 
-Eligible depthwise convolutions use shared-memory tiles on square NCHW inputs
-with side lengths divisible by 20. This covers 7×7 FP16 and 3×3 FP32 filters
-with unit stride, unit dilation and same padding. The FP32 kernel can also
-apply normalization and activation before writing each output. Capture
-checks the convolution against PyTorch before using the tiled path.
+When a 1×1 convolution is the only consumer of a channel concatenation,
+it can read two to four inputs directly, including aligned channels-last
+splits with different strides. For a two-input NCHW join, it can also read
+the first input at its original resolution and apply the 2× nearest-neighbor
+resize while loading the tile. Tensors returned by the model or read by
+another operation keep their original storage and values.
+
+Eligible FP16 3×3 RGB convolutions with stride two can load the input tile
+once and write normalized activations in the layout the next layer uses.
+For square NCHW inputs with side lengths divisible by 20, depthwise tiles
+support 7×7 FP16 and 3×3 FP32 filters with unit stride, unit dilation and
+same padding. The 3×3 path can also run in FP16 for bias-free filters with
+normalization. Capture checks these convolutions against PyTorch before
+selecting a kernel. The probes sample inputs and cannot prove equivalence
+on all possible frames.
 
 Contiguous NCHW tensors can use 2× nearest-neighbor upsampling in FP16
 or FP32. When a two-input channel concatenation immediately consumes the
