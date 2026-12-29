@@ -3,23 +3,9 @@
 import torch
 
 from ._cuda import _launcher, _packed
-from ._projection import partial
+from ._projection import partial, small_tile, wide_tile
 from ._tf32 import prepare_float
 from ._uses import pitches
-
-
-def _small_tile(c, k, joined):
-    # Streaming many different layers changes the crossover relative to
-    # repeating the same input and weights in cache.
-    if (k <= 192 and c < 256) or (joined and k == 256 and c == 128):
-        return 32, 64, 256
-    if c % 64:
-        return None
-    if c >= 768 and k >= 1536:
-        return 64, 64, 128
-    if 256 <= c <= 512 and k <= (2 * c if joined else c):
-        return 64, 32, 256
-    return None
 
 
 class Pointwise:
@@ -81,14 +67,7 @@ class Pointwise:
             return False
         pixels = not x.is_contiguous()
         small = area < 1600
-        wide = (
-            area == 1600
-            and k > 384
-            and c % 64 == 0
-            and not self.pack
-            and not pixels
-            and (parts is not None or (c >= 512 and k < 2 * c) or (c == 128 and k >= 768))
-        )
+        wide = area == 1600 and not self.pack and not pixels and wide_tile(c, k, parts is not None)
         span, threads = 64, 256
         if grid:
             if k > 384 or (parts and parts[0].shape[2:] != x.shape[2:]):
@@ -97,7 +76,7 @@ class Pointwise:
                 return False
             tile, span, threads = 32, 32, 128
         elif small:
-            choice = _small_tile(c, k, parts is not None)
+            choice = small_tile(c, k, parts is not None)
             if (
                 choice is None
                 or pixels
