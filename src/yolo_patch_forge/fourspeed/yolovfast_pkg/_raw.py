@@ -392,9 +392,9 @@ class RawMode(_Fuse):
         }
 
         self.points = {
-            w: Pointwise(k, self.layers[k], self.activations.get(k, 0))
+            w: Pointwise(k, self.layers[k], self.activations.get(k, 0), k in self.links)
             for w, k in trace.joined.items()
-            if w in trace.pointwise and k in self.layers and k not in self.links
+            if w in trace.pointwise and k in self.layers
         }
 
     def _activated(self, key, value):
