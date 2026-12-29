@@ -70,7 +70,9 @@ def test_rgb_graph_guards(device, case, monkeypatch):
     if case == "fault":
         monkeypatch.setattr(_spatial, "_rgb", lambda *args: x.new_zeros((1, 32, 32, 32)))
     mode = _raw.RawMode(model, x)
-    assert len(mode.rgb) == int(case == "plain")
+    pixels = case == "layout" and torch.cuda.get_device_capability(device)[0] >= 8
+    assert len(mode.rgb) == int(case == "plain" or pixels)
+    assert (model.conv.weight in mode.stems) == pixels
     cap = capture_cuda(model, x)
     for _ in range(3):
         x.normal_()

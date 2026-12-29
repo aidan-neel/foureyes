@@ -225,14 +225,14 @@ class ResizeJoin:
         return out
 
 
-def _rgb(x, w, stats=None, act=-1, pack=False):
+def _rgb(x, w, stats=None, act=-1, pack=False, hwc=False):
     h, width = x.size(2) // 2, x.size(3) // 2
     channels, area = w.size(0), h * width
     m = 64 if not channels % 64 else 32 if not channels % 32 else 16
     groups = area // (128 if m == 64 else 256)
     fmt = torch.channels_last if pack else torch.contiguous_format
     out = torch.empty((1, channels, h, width), dtype=x.dtype, device=x.device, memory_format=fmt)
-    name = f"rgb_pack{m}" if pack else f"rgb{m}"
+    name = f"rgb_hwc{m}" if hwc else f"rgb_pack{m}" if pack else f"rgb{m}"
     _launcher(x.get_device(), name.encode())(
         (x, w, stats if stats is not None else w, out),
         256 * (channels // m) * groups,
@@ -267,7 +267,9 @@ def _rgb_pool(x, w, stats=None, act=-1):
 def _matches_rgb(args, expected):
     x, w = args[:2]
     pooled = args[2:] == (None, [1, 1], [1, 1])
-    if pooled and (w.size(0) != 16 or torch.cuda.get_device_capability(x.device)[0] < 8):
+    if pooled and (
+        w.size(0) != 16 or not x.is_cuda or torch.cuda.get_device_capability(x.device)[0] < 8
+    ):
         return False
     if (
         (not pooled and args[2:] != (None, [2, 2], [1, 1]))
@@ -299,3 +301,62 @@ def _matches_rgb(args, expected):
         if not torch.equal(conv(probe, w).view(torch.short), y.view(torch.short)):
             return False
     return True
+
+
+def _stem(x, packed, bias=None, *, probe=False, stats=None, act=1):
+    c = packed.size(0)
+    # Some channels-last convolutions use sequential FP32 FMAs in HWC
+    # order instead of the grouped accumulation of a Tensor Core tile.
+    if c in (48, 96):
+        return _rgb(x, packed, stats, -1 if probe else act, pack=True, hwc=True)
+    prefix = "dark" if bias is not None else "rgb_pixel"
+    params = bias if bias is not None else stats if stats is not None else packed
+    h, w = x.size(2) // 2, x.size(3) // 2
+    scale = 2 if probe and c == 16 and bias is not None else 1
+    out = x.new_empty((1, h * scale, w * scale, c)).permute(0, 3, 1, 2)
+    _launcher(x.get_device(), f"{prefix}{c}".encode())(
+        (x, packed, params, out), 2 * h * w, h * w, w, h, (2**31 - 1) // w, -1 if probe else act
+    )
+    return out
+
+
+def _stem_weights(args, pooled):
+    x, w, bias, *params = args
+    c = w.size(0)
+    if bias is None:
+        if c not in (16, 32, 48, 64, 80, 96):
+            return None
+    elif c != (16 if pooled else 32):
+        return None
+    stride = 1 if pooled else 2
+    if (
+        w.shape != (c, 3, 3, 3)
+        or params != [[stride, stride], [1, 1]]
+        or x.ndim != 4
+        or x.shape[:2] != (1, 3)
+        or x.dtype != torch.half
+        or w.dtype != torch.half
+        or x.size(2) % 2
+        or x.size(3) % 32
+        or not 0 < x.numel() < 2**31
+        or x.size(2) * x.size(3) * (c if pooled else c // 4) >= 2**31
+        or (c in (48, 96) and x.size(2) * x.size(3) % 1024)
+        or not x.is_cuda
+        or not x.is_contiguous(memory_format=torch.channels_last)
+        or x.data_ptr() % 4
+        or torch.cuda.get_device_capability(x.device)[0] < 8
+        or not torch.isfinite(w).all()
+    ):
+        return None
+    packed = torch.nn.functional.pad(w.permute(0, 2, 3, 1).reshape(c, 27), (0, 5))
+    gen = torch.Generator(device=x.device).manual_seed(63)
+    # Compare before the activation and the max pool, which could mask errors.
+    for scale in (None, 1.0, 16.0):
+        image = x if scale is None else torch.empty_like(x).normal_(std=scale, generator=gen)
+        expected = torch.ops.aten.conv2d.default(image, w, bias, *params)
+        got = _stem(image, packed, bias, probe=True)
+        if got.stride() != expected.stride() or not torch.equal(
+            got.view(torch.short), expected.view(torch.short)
+        ):
+            return None
+    return packed
