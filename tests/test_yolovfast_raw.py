@@ -336,7 +336,8 @@ def test_transpose_norm_only_replaces_dead_storage(device, skip):
 
 @torch.inference_mode()
 @pytest.mark.parametrize("skip", [False, True])
-def test_norm_to_packed_conv_preserves_live_input(device, skip):
+@pytest.mark.parametrize("first", [1, 3])
+def test_norm_to_packed_conv_preserves_live_input(device, skip, first):
     def block(k):
         conv = nn.Conv2d(32, 32, k, padding=k // 2, bias=False)
         conv.weight.zero_()
@@ -346,7 +347,7 @@ def test_norm_to_packed_conv_preserves_live_input(device, skip):
     class Chain(nn.Module):
         def __init__(self):
             super().__init__()
-            self.first = block(1)
+            self.first = block(first)
             self.second = block(3)
 
         def forward(self, x):
@@ -358,6 +359,7 @@ def test_norm_to_packed_conv_preserves_live_input(device, skip):
     model = Chain().eval().to(device=device, dtype=torch.half)
     x = torch.zeros(1, 32, 20, 20, device=device, dtype=torch.half)
     mode = _raw.RawMode(model, x)
+    assert len(mode.joined) == 1 + int(first == 3)
     assert len(mode.links) == int(not skip)
     cap = capture_cuda(model, x)
     for scale in (0, 1, 16):

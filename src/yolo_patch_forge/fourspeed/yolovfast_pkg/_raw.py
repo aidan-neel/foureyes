@@ -72,7 +72,7 @@ def _transpose(x, to_pixels, norm=None):
     return out
 
 
-def _convolve(args, plan, norm=None):
+def _convolve(args, plan, norm=None, keep=False):
     x, _, *params = args
     weight, pixels = plan
     if not pixels and not x.is_contiguous(memory_format=torch.channels_last):
@@ -80,6 +80,11 @@ def _convolve(args, plan, norm=None):
     result = _CONV(x, weight, *params)
     if not result.is_contiguous(memory_format=torch.channels_last):
         raise RuntimeError("Unexpected convolution layout")
+    if keep:
+        normalized = _normalize(result, *norm)
+        if normalized is None:
+            raise RuntimeError("Expected a supported channels-last layout")
+        return normalized
     return result if pixels else _transpose(result, False, norm)
 
 
@@ -365,11 +370,10 @@ class RawMode(_Fuse):
             and not _kernel(image.get_device())[1]
         ):
             self.activations.clear()
-        posts = set(self.joined.values())
         self.links = {
             k: w
             for k, w in trace.links.items()
-            if k in self.layers and k in self.activations and w in self.packed and k not in posts
+            if k in self.layers and k in self.activations and w in self.packed
         }
 
     def _activated(self, key, value):
@@ -422,7 +426,8 @@ class RawMode(_Fuse):
             key = self.joined.get(args[1])
             if key is None:
                 return _convolve(args, plan)
-            out = _convolve(args, plan, (self.layers[key], self.activations.get(key, 0)))
+            norm = self.layers[key], self.activations.get(key, 0)
+            out = _convolve(args, plan, norm, key in self.links)
             self.expected = out, _BN, key
             return out
         if func is _CONV and not kwargs and args[1:3] in self.leaky:
