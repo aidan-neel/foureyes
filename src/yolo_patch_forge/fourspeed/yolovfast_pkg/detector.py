@@ -4,6 +4,7 @@ import os
 import platform
 import sys
 from contextlib import AbstractContextManager, ExitStack
+from functools import lru_cache
 from inspect import signature
 from operator import index
 from pathlib import Path
@@ -118,7 +119,9 @@ def _resolve_model(model, imgsz, backend, cache_dir=None, tanh_modules="auto", e
         from .export import fingerprint
 
         name, key = fingerprint(model, **options)
-    key.update(json.dumps([2, target, options], sort_keys=True).encode())
+    # Preserve v1.1 Core ML caches on machines without the conversion dependencies.
+    settings = [2, options] if target == "coreml" else [2, target, options]
+    key.update(json.dumps(settings, sort_keys=True).encode())
     root = Path(cache_dir or os.getenv("YOLOVFAST_CACHE_DIR", "~/.cache/yolovfast")).expanduser()
     dest = root / f"{name}-{key.hexdigest()[:12]}{ext}"
     if (dest / marker).is_file() and (dest / FILENAME).is_file():
@@ -160,26 +163,28 @@ def _select(coords, logits, gate, conf, iou, agnostic, end2end, out):
     return rows
 
 
+@lru_cache(maxsize=4)
+def _anchors(imgsz, strides):
+    levels = []
+    for stride in strides:
+        side = imgsz // stride
+        y, x = np.indices((side, side), dtype=np.float32) + 0.5
+        levels.append(np.stack((x, y, x, y, np.full_like(x, stride)), axis=-1).reshape(-1, 5))
+    return np.concatenate(levels)
+
+
 def _decode_sparse(
     ids, boxes, logits, gate, conf, iou, out, w, h, imgsz, strides, reg_max, end2end, agnostic
 ):
-    coords = np.empty((len(ids), 4), np.float32)
-    bins = np.arange(reg_max, dtype=np.float32) if reg_max > 1 else None
-    start = 0
-    for stride in strides:
-        side = imgsz // stride
-        rows = np.flatnonzero((ids >= start) & (ids < start + side**2))
-        if len(rows):
-            y, x = divmod(ids[rows] - start, side)
-            d = boxes[rows].astype(np.float32, copy=True)
-            if reg_max > 1:
-                d = d.reshape(-1, 4, reg_max)
-                d -= d.max(axis=2, keepdims=True)
-                np.exp(d, dtype=np.float64, out=d)
-                d = (d * bins).cumsum(2)[:, :, -1] / d.cumsum(2)[:, :, -1]
-            d[:, :2] *= -1
-            coords[rows] = (np.stack((x, y, x, y), 1).astype(np.float32) + 0.5 + d) * stride
-        start += side**2
+    anchors = _anchors(imgsz, tuple(strides))[ids]
+    if reg_max > 1:
+        d = boxes.reshape(-1, 4, reg_max)
+        d -= d.max(axis=2, keepdims=True)
+        np.exp(d, dtype=np.float64, out=d)
+        weighted = d * np.arange(reg_max, dtype=np.float32)
+        boxes = weighted.cumsum(2)[:, :, -1] / d.cumsum(2)[:, :, -1]
+    boxes[:, :2] *= -1
+    coords = (anchors[:, :4] + boxes) * anchors[:, 4:]
     result = _select(coords, logits, gate, conf, iou, agnostic, end2end, out)
     limits, ratio = np.array([w, h, w, h]), imgsz / max(w, h)
     pad = (imgsz - np.rint(limits * ratio)) * 0.5

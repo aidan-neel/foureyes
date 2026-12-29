@@ -378,7 +378,8 @@ def test_yolovfast_cache_and_local_resolution(monkeypatch, tmp_path):
     with YOLO("local", conf=0.5, backend="coreml"):
         assert len(calls) == 1
     assert calls[0][0] == pt and calls[0][2]["imgsz"] == 640
-    assert len(calls[0][1].stem.split("-")[-1]) == 12
+    # This fixture must still resolve to the bundle compiled by yolovfast 1.1.
+    assert calls[0][1].name == "local-27c81363aecc.mlmodelc"
     pt.write_bytes(b"second")
     for options in ({}, {"tanh_modules": ()}, {"end2end": True}):
         speedup(pt, backend="coreml", **options).close()
@@ -454,7 +455,7 @@ assert 'yolovfast.export' not in sys.modules
 
     monkeypatch.setenv("YOLOVFAST_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(export, "export_weights", compile_once)
-    detector._resolve_model(pt, None)
+    detector._resolve_model(pt, None, backend="coreml")
     subprocess.run(
         [sys.executable, "-I", "-c", script, tmp_path, _BUNDLE], cwd=tmp_path, check=True
     )
