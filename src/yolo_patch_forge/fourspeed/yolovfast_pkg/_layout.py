@@ -108,6 +108,21 @@ _DEPTH = {
 _HEIGHT = {(56, 16, 8), (56, 16, 16), (80, 16, 16), (80, 256, 256), (160, 16, 8)}
 
 
+_DOWN_DEPTH = {
+    (28, 64, 128),
+    (40, 512, 768),
+    (40, 512, 1024),
+    (40, 768, 768),
+    (56, 64, 64),
+    (112, 16, 32),
+    (160, 32, 32),
+    (160, 160, 320),
+    (320, 16, 32),
+    (320, 64, 128),
+}
+_DOWN_HEIGHT = {(80, 128, 256), (80, 256, 256), (80, 256, 512), (160, 128, 128)}
+
+
 def _axis(x, w, params):
     if (
         len(params) != 3
@@ -119,9 +134,13 @@ def _axis(x, w, params):
     ):
         return None
     key = (x.size(2), w.size(1), w.size(0))
-    if params[1] != [1, 1]:
+    if params[1] == [1, 1]:
+        depth, height = _DEPTH, _HEIGHT
+    elif params[1] == [2, 2]:
+        depth, height = _DOWN_DEPTH, _DOWN_HEIGHT
+    else:
         return None
-    axis = 2 if key in _DEPTH else 3 if key in _HEIGHT else None
+    axis = 2 if key in depth else 3 if key in height else None
     if (
         axis is None
         or torch.cuda.get_device_capability(x.device) != (8, 6)
