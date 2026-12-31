@@ -80,6 +80,7 @@ export function ScenePanel({
 }: ScenePanelProps) {
   const number = (key: keyof typeof NUMBERS) => {
     const { label, min, max, step, unit, per = 1 }: NumberSetting = NUMBERS[key];
+    const decimals = String(step).split(".")[1]?.length ?? 0;
     return (
       <SliderField
         key={key}
@@ -88,7 +89,7 @@ export function ScenePanel({
         max={max}
         step={step}
         value={scene[key] / per}
-        format={(value) => `${Number(value.toFixed(2))}${unit}`}
+        format={(value) => `${Number(value.toFixed(decimals))}${unit}`}
         onChange={(value) => onChange({ [key]: value * per })}
       />
     );

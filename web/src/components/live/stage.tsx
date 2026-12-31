@@ -15,6 +15,8 @@ interface StageProps {
   readonly patchScale: number;
   readonly showBoxes: boolean;
   readonly onPlace: (target: Target) => void;
+  /** Controls that lie on the picture. */
+  readonly tools?: ReactNode;
   readonly children?: ReactNode;
 }
 
@@ -42,6 +44,7 @@ export function Stage({
   patchScale,
   showBoxes,
   onPlace,
+  tools,
   children,
 }: StageProps) {
   const { source, frame, picture, videoRef } = session;
@@ -82,7 +85,12 @@ export function Stage({
   const style = { "--ratio": size.width / size.height } as CSSProperties;
 
   return (
-    <div className="@container-size relative grid min-h-0 flex-1 place-items-center">
+    <div
+      className={cx(
+        "@container-size relative grid min-h-0 flex-1 place-items-center",
+        size.width < size.height && "max-md:items-start",
+      )}
+    >
       <div
         style={style}
         className={cx(
@@ -114,6 +122,7 @@ export function Stage({
         ) : (
           picked
         )}
+        {tools}
       </div>
       {children}
     </div>

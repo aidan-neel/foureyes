@@ -5,7 +5,7 @@ import type { LiveSession } from "./use-live-session";
 function statusText({ source, frame, failure }: LiveSession) {
   if (failure) return "Reconnecting";
   if (source === "none") return "Live";
-  if (!frame) return "Starting";
+  if (!frame) return "Loading detector";
   if (frame.flagged) return "Patch found";
   return frame.track_state === "tentative" ? "Checking" : "No patch";
 }

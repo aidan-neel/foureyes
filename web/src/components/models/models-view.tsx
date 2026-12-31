@@ -44,7 +44,7 @@ function Models({ status, run }: ModelsProps) {
         <DataTable
           label="Versions"
           head={
-            isPhone ? ["Version", "Frozen"] : ["Version", "Frozen", "1% limit", "5% limit", "Files"]
+            isPhone ? ["Version", "Frozen"] : ["Version", "Frozen", "1% FPR", "5% FPR", "Files"]
           }
           rows={versions.map(({ id, note, frozen, info, files }) => ({
             key: id,

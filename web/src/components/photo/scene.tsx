@@ -1,6 +1,6 @@
 import type { ModelResult, RenderResponse } from "../../api/photoreal-schema";
 import { humanize } from "../../lib/format";
-import { boxClass, boxStyle, Tag } from "../ui/boxes";
+import { type Boxed, Boxes } from "../ui/boxes";
 
 export type Side = "clean" | "patched";
 
@@ -13,10 +13,22 @@ interface SceneProps {
 /** One rendered picture with the boxes of one model. */
 export function Scene({ result, model, side }: SceneProps) {
   const patched = side === "patched";
-  const target = humanize(result.target_class);
-  const boxes = (patched ? model?.patched_people : model?.clean_people) ?? [];
-  const hidden = patched && model?.verdict.kind === "hidden" ? result.target_box : null;
-  const poster = patched && result.objective === "fpi" ? result.patch_box : null;
+  const people = (patched ? model?.patched_people : model?.clean_people) ?? [];
+  const items = people.map(
+    (box): Boxed => ({
+      key: `${model?.model}-${box.x1}-${box.y1}`,
+      box,
+      tone: "seen",
+      label: humanize(result.target_class),
+      score: box.confidence,
+    }),
+  );
+  if (patched && result.objective === "fpi" && result.patch_box) {
+    items.unshift({ key: "poster", box: result.patch_box, tone: "patch" });
+  }
+  if (patched && model?.verdict.kind === "hidden" && result.target_box) {
+    items.unshift({ key: "target", box: result.target_box, tone: "hidden", label: "Hidden" });
+  }
 
   return (
     <>
@@ -26,25 +38,7 @@ export function Scene({ result, model, side }: SceneProps) {
         draggable={false}
         className="absolute inset-0 size-full"
       />
-      {poster ? <div style={boxStyle(poster, result)} className={boxClass.patch} /> : null}
-      {hidden ? (
-        <div style={boxStyle(hidden, result)} className={boxClass.hidden}>
-          <Tag tone="hidden" box={hidden} size={result}>
-            Hidden
-          </Tag>
-        </div>
-      ) : null}
-      {boxes.map((box) => (
-        <div
-          key={`${model?.model}-${box.x1}-${box.y1}`}
-          style={boxStyle(box, result)}
-          className={`${boxClass.seen} box-in`}
-        >
-          <Tag tone="seen" box={box} size={result} score={box.confidence}>
-            {target}
-          </Tag>
-        </div>
-      ))}
+      <Boxes size={result} items={items} />
     </>
   );
 }

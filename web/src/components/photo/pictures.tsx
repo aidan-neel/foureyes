@@ -17,21 +17,30 @@ interface FitProps {
   readonly width: number;
   readonly height: number;
   readonly className?: string;
+  readonly caption?: string;
   readonly children: ReactNode;
 }
 
+const CAPTION = "28px";
+
 /** The largest box with the picture's shape that its container can hold. */
-export function Fit({ width, height, className, children }: FitProps) {
+export function Fit({ width, height, className, caption, children }: FitProps) {
+  const style = {
+    "--ratio": width / height,
+    "--caption": caption ? CAPTION : "0px",
+  } as CSSProperties;
   return (
     <div className="@container-size grid min-h-0 min-w-0 flex-1 place-items-center">
       <div
-        style={{ "--ratio": width / height } as CSSProperties}
-        className={cx(
-          "relative aspect-(--ratio) w-[min(100cqw,calc(100cqh*var(--ratio)))] overflow-hidden bg-stage",
-          className,
-        )}
+        style={style}
+        className="flex w-[min(100cqw,calc((100cqh-var(--caption))*var(--ratio)))] flex-col"
       >
-        {children}
+        <div className={cx("relative aspect-(--ratio) overflow-hidden bg-stage", className)}>
+          {children}
+        </div>
+        {caption ? (
+          <p className="flex h-(--caption) items-end justify-center text-dim">{caption}</p>
+        ) : null}
       </div>
     </div>
   );
@@ -47,19 +56,22 @@ export function Pair({ result, model }: PairProps) {
   return (
     <div className="fade-in flex min-h-0 flex-1 gap-4">
       {(["clean", "patched"] as const).map((side) => (
-        <figure key={side} className="flex min-w-0 flex-1 flex-col gap-2">
-          <Fit width={result.width} height={result.height} className="rounded-[10px]">
-            <button
-              type="button"
-              aria-label={`Zoom ${SIDE_NAMES[side].toLowerCase()} picture`}
-              onClick={() => setZoomed(side)}
-              className="absolute inset-0 cursor-zoom-in"
-            >
-              <Scene result={result} model={model} side={side} />
-            </button>
-          </Fit>
-          <figcaption className="text-center text-dim">{SIDE_NAMES[side]}</figcaption>
-        </figure>
+        <Fit
+          key={side}
+          width={result.width}
+          height={result.height}
+          caption={SIDE_NAMES[side]}
+          className="rounded-[10px]"
+        >
+          <button
+            type="button"
+            aria-label={`Zoom ${SIDE_NAMES[side].toLowerCase()} picture`}
+            onClick={() => setZoomed(side)}
+            className="absolute inset-0 cursor-zoom-in"
+          >
+            <Scene result={result} model={model} side={side} />
+          </button>
+        </Fit>
       ))}
       <Dialog open={zoomed !== null} onOpenChange={(open) => !open && setZoomed(null)}>
         <DialogBackdrop />

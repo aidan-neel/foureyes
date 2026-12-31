@@ -145,13 +145,15 @@ export function LiveView({ active }: { readonly active: boolean }) {
           patchScale={patchScale}
           showBoxes={options.runYolo}
           onPlace={place}
+          tools={
+            placement && isPhone ? (
+              <PatchSizeBar scale={patchScale} onScale={setPatchScale} />
+            ) : null
+          }
         >
           {running ? null : (
             <StartPanel session={session} onUpload={() => fileRef.current?.click()} />
           )}
-          {placement && isPhone ? (
-            <PatchSizeBar scale={patchScale} onScale={setPatchScale} />
-          ) : null}
         </Stage>
         {running && isPhone ? (
           <>
@@ -179,14 +181,17 @@ export function LiveView({ active }: { readonly active: boolean }) {
                 onClick={() => void session.flipCamera()}
               />
             ) : null}
-            <IconButton
-              icon={SquareSplitHorizontal}
-              label="Compare"
-              side="top"
-              aria-pressed={compare}
-              disabled={layer === "camera"}
-              onClick={() => setCompare(!compare)}
-            />
+            {layer === "camera" ? null : (
+              <Button
+                variant="plain"
+                aria-pressed={compare}
+                onClick={() => setCompare(!compare)}
+                className="fade-in aria-pressed:bg-active aria-pressed:text-ink"
+              >
+                <SquareSplitHorizontal aria-hidden className="size-4" />
+                Compare
+              </Button>
+            )}
             <span className="ml-auto">
               <LiveSpeed session={session} />
             </span>
@@ -212,6 +217,7 @@ export function LiveView({ active }: { readonly active: boolean }) {
         </aside>
       )}
       <Sheet
+        low
         title="Options"
         open={isPhone && sheet === "options"}
         onOpenChange={(open) => setSheet(open ? "options" : null)}

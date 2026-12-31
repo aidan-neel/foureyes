@@ -225,7 +225,7 @@ function Studio({ catalog, gallery }: StudioProps) {
         )}
       </section>
       {isPhone ? (
-        <Sheet title="Options" open={optionsOpen} onOpenChange={setOptionsOpen}>
+        <Sheet low title="Options" open={optionsOpen} onOpenChange={setOptionsOpen}>
           <div className="flex flex-col gap-6">{panel}</div>
         </Sheet>
       ) : (

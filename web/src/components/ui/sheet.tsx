@@ -7,21 +7,27 @@ import {
   DrawerTitle,
 } from "@ui-sdk/react/drawer";
 import type { ReactNode } from "react";
+import { cx } from "../../lib/cx";
 
 interface SheetProps {
   readonly title: string;
+  /** Keeps the picture behind the sheet in view while its options change. */
+  readonly low?: boolean;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly children: ReactNode;
 }
 
-export function Sheet({ title, open, onOpenChange, children }: SheetProps) {
+export function Sheet({ title, low = false, open, onOpenChange, children }: SheetProps) {
   return (
     <Drawer open={open} onOpenChange={onOpenChange}>
-      <DrawerBackdrop />
+      <DrawerBackdrop className={cx(low && "opacity-0!")} />
       <DrawerContent
         initialFocus="content"
-        className="flex max-h-[86dvh] w-full flex-col rounded-t-[20px] bg-shell text-ink outline-none"
+        className={cx(
+          "flex w-full flex-col rounded-t-[20px] bg-shell text-ink outline-none",
+          low ? "max-h-[52dvh] shadow-(--panel-shadow)" : "max-h-[86dvh]",
+        )}
       >
         <div aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-active" />
         <div className="flex shrink-0 items-center justify-between pt-1 pr-2 pl-5">

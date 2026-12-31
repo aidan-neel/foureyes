@@ -1,5 +1,7 @@
-import type { CSSProperties, ReactNode } from "react";
+import { type CSSProperties, useRef } from "react";
 import { cx } from "../../lib/cx";
+import { useSize } from "../../lib/use-size";
+import { placeTags } from "./tag-layout";
 
 export interface Rect {
   readonly x1: number;
@@ -22,11 +24,12 @@ export const boxStyle = (box: Rect, size: FrameSize): CSSProperties => ({
   height: percent(box.y2 - box.y1, size.height),
 });
 
-export const boxClass = {
-  seen: "absolute rounded-md shadow-[inset_0_0_0_1.5px_#fff,0_0_0_0.5px_rgb(0_0_0/0.45)]",
-  patch: "absolute rounded-md shadow-[inset_0_0_0_2px_var(--patch),0_0_0_0.5px_rgb(0_0_0/0.45)]",
-  back: "absolute rounded-md shadow-[inset_0_0_0_2px_#34d399,0_0_0_0.5px_rgb(0_0_0/0.45)]",
-  hidden: "absolute rounded-md border-[1.5px] border-dashed border-white/80",
+/** White is what YOLO sees, blue is the patch, and green is an object the defense brought back. */
+const boxClass = {
+  seen: "shadow-[inset_0_0_0_1.5px_#fff,0_0_0_0.5px_rgb(0_0_0/0.45)]",
+  patch: "shadow-[inset_0_0_0_2px_var(--patch),0_0_0_0.5px_rgb(0_0_0/0.45)]",
+  back: "shadow-[inset_0_0_0_2px_#34d399,0_0_0_0.5px_rgb(0_0_0/0.45)]",
+  hidden: "border-[1.5px] border-dashed border-white/80",
 } as const;
 
 const tagClass = {
@@ -36,37 +39,69 @@ const tagClass = {
   hidden: "bg-black/70 text-white",
 } as const;
 
-interface TagProps {
-  readonly tone: keyof typeof tagClass;
+export type BoxTone = keyof typeof boxClass;
+
+export interface Boxed {
+  readonly key: string;
   readonly box: Rect;
+  readonly tone: BoxTone;
+  readonly label?: string | undefined;
+  readonly score?: number | undefined;
+  readonly action?: { readonly label: string; readonly run: () => void } | undefined;
+}
+
+interface BoxesProps {
   readonly size: FrameSize;
-  readonly score?: number;
-  readonly low?: boolean;
-  readonly children: ReactNode;
+  readonly items: readonly Boxed[];
+  /** The time a box takes to reach its place in the next frame. */
+  readonly glideMs?: number;
 }
 
-const EDGE = 0.07;
+/** Boxes over a picture, with their labels in one layer on top so that no box hides a label. */
+export function Boxes({ size, items, glideMs = 0 }: BoxesProps) {
+  const layer = useRef<HTMLDivElement>(null);
+  const tags = placeTags(items, size, useSize(layer));
 
-/** Sits outside its box, so it covers neither a face nor the patch, unless the picture ends there. */
-function tagSpot({ x1, y1, y2 }: Rect, { width, height }: FrameSize, low: boolean) {
-  const side = x1 / width > 0.8 ? "right-0" : "left-0";
-  if (low) return cx(side, y2 / height > 1 - EDGE ? "bottom-1 mx-1" : "top-full mt-1");
-  return cx(side, y1 / height < EDGE ? "top-1 mx-1" : "bottom-full mb-1");
-}
-
-export function Tag({ tone, box, size, score, low = false, children }: TagProps) {
   return (
-    <span
-      className={cx(
-        "absolute flex h-5 items-center gap-1.5 rounded px-1.5 text-small font-medium whitespace-nowrap",
-        tagSpot(box, size, low),
-        tagClass[tone],
-      )}
+    <div
+      ref={layer}
+      className="pointer-events-none absolute inset-0 overflow-hidden"
+      style={{ "--glide": `${glideMs}ms` } as CSSProperties}
     >
-      {children}
-      {score === undefined ? null : (
-        <span className="tabular-nums opacity-65">{Math.round(score * 100)}%</span>
-      )}
-    </span>
+      {items.map(({ key, box, tone, action }) => {
+        const className = cx("box-in glide absolute rounded-md", boxClass[tone]);
+        const style = boxStyle(box, size);
+        if (!action) return <div key={key} style={style} className={className} />;
+        return (
+          <button
+            key={key}
+            type="button"
+            aria-label={action.label}
+            onClick={action.run}
+            style={style}
+            className={cx(className, "pointer-events-auto hover:bg-white/10 active:bg-white/20")}
+          />
+        );
+      })}
+      {items.map(({ key, tone, label, score }) => {
+        const spot = tags.get(key);
+        if (!spot) return null;
+        return (
+          <span
+            key={key}
+            style={{ left: spot.left, top: spot.top }}
+            className={cx(
+              "fade-in glide absolute flex h-5 items-center gap-1.5 rounded px-1.5 text-small font-medium whitespace-nowrap",
+              tagClass[tone],
+            )}
+          >
+            {label}
+            {score === undefined ? null : (
+              <span className="tabular-nums opacity-65">{Math.round(score * 100)}%</span>
+            )}
+          </span>
+        );
+      })}
+    </div>
   );
 }

@@ -427,8 +427,7 @@ def test_gpu_out_of_memory_unloads_and_retries_on_cpu(client, backend):
         {"source": "gallery", "id": "coco-fni-11"},
     ).json()
 
-    assert body["device"] == "cpu" and backend.unloads == 1
-    assert backend.capped is False
+    assert body["device"] == "cpu" and backend.unloads == 1 and not backend.capped
     assert any("fell back to the CPU" in note for note in body["notes"])
 
 

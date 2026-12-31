@@ -1,7 +1,6 @@
 import type { StudioModelResult } from "../../api/studio3d-schema";
-import { cx } from "../../lib/cx";
 import { formatSigned, modelLabel } from "../../lib/format";
-import { boxClass, boxStyle, type FrameSize, Tag } from "../ui/boxes";
+import { type Boxed, Boxes, type FrameSize } from "../ui/boxes";
 import { Row } from "../ui/fields";
 import { DataTable } from "../ui/table";
 import type { Vision } from "./use-vision";
@@ -12,17 +11,16 @@ interface ModelBoxesProps {
 }
 
 export function ModelBoxes({ size, model }: ModelBoxesProps) {
-  return model?.detections.map((box) => (
-    <div
-      key={`${model.model} ${box.class_name} ${box.x1} ${box.y1} ${box.x2} ${box.y2}`}
-      style={boxStyle(box, size)}
-      className={cx(boxClass.seen, "fade-in")}
-    >
-      <Tag tone="seen" box={box} size={size} score={box.confidence}>
-        {box.class_name}
-      </Tag>
-    </div>
-  ));
+  const items = (model?.detections ?? []).map(
+    (box): Boxed => ({
+      key: `${model?.model} ${box.class_name} ${box.x1} ${box.y1} ${box.x2} ${box.y2}`,
+      box,
+      tone: "seen",
+      label: box.class_name,
+      score: box.confidence,
+    }),
+  );
+  return <Boxes size={size} items={items} />;
 }
 
 interface VisionOverlayProps {

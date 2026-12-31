@@ -71,7 +71,7 @@ export function IconButton({
       <TooltipContent
         side={side}
         sideOffset={6}
-        className="flex h-6 items-center gap-2 rounded-md bg-raised px-2 text-small text-ink shadow-(--panel-shadow)"
+        className="flex h-6 items-center gap-2 rounded-md bg-raised px-2 text-small text-ink shadow-(--panel-shadow) pointer-coarse:hidden"
       >
         {label}
         {keys ? <TooltipShortcut className="text-dim" /> : null}
