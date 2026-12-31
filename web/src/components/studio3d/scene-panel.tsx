@@ -2,6 +2,7 @@ import { CaretRight } from "@phosphor-icons/react";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import type { GalleryPatch } from "../../api/photoreal-schema";
 import type { StudioCatalog } from "../../api/studio3d-schema";
+import { CM_PER_INCH } from "../../lib/format";
 import { patchName } from "../../lib/patch-name";
 import { PatchField } from "../patches/patch-field";
 import { Section, SelectField, SliderField, SwitchField } from "../ui/fields";
@@ -23,8 +24,6 @@ const QUALITY = [
   { value: "balanced", label: "Balanced" },
   { value: "ultra", label: "Ultra" },
 ] as const;
-
-const CM_PER_INCH = 2.54;
 
 interface NumberSetting {
   readonly label: string;

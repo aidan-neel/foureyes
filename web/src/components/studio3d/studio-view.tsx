@@ -146,11 +146,8 @@ function Studio({ catalog, gallery }: StudioProps) {
 
   return (
     <div className="flex h-full">
-      <section
-        aria-label="Scene"
-        className="flex min-w-0 flex-1 flex-col md:gap-3 md:p-4 short:gap-1.5 short:p-2"
-      >
-        <header className="flex h-8 shrink-0 md:touch:h-11 items-center justify-between gap-4 max-md:h-13 max-md:pr-2 max-md:pl-5">
+      <section aria-label="Scene" className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-11 shrink-0 items-center justify-between gap-4 border-b border-line px-4 touch:h-12 max-md:h-13 max-md:pr-2 max-md:pl-5">
           <h1
             role="status"
             className="flex items-center gap-2 text-title font-semibold max-md:text-[17px]"
@@ -160,11 +157,14 @@ function Studio({ catalog, gallery }: StudioProps) {
                 aria-hidden="true"
                 className={cx(
                   "size-2 rounded-full transition-colors duration-200",
-                  vision.frame.foureyes.flagged ? "bg-patch" : "bg-faint",
+                  vision.frame.foureyes.flagged ? "bg-patch" : "bg-brand",
                 )}
               />
             ) : null}
-            <span key={text} className="fade-in">
+            <span
+              key={text}
+              className={cx("fade-in", vision.frame?.foureyes?.flagged && "text-patch-ink")}
+            >
               {text}
             </span>
           </h1>
@@ -178,7 +178,7 @@ function Studio({ catalog, gallery }: StudioProps) {
             />
           </div>
         </header>
-        <div className="relative isolate min-h-0 flex-1 overflow-hidden bg-stage md:rounded-[10px]">
+        <div className="relative isolate min-h-0 flex-1 overflow-hidden bg-stage">
           <div ref={container} className="absolute inset-0 touch-none" />
           <VisionOverlay vision={vision} shown={shown} heatmap={heatmap} />
           {load?.loading ? (
@@ -196,7 +196,7 @@ function Studio({ catalog, gallery }: StudioProps) {
           ) : null}
         </div>
         {isPhone ? (
-          <footer className="flex shrink-0 flex-col gap-2 px-5 pt-2 pb-3">
+          <footer className="flex shrink-0 flex-col gap-2 border-t border-line px-5 pt-2 pb-3">
             <div className="flex items-center justify-between">
               {cameras}
               <span className="flex">{cameraButtons}</span>
@@ -210,7 +210,7 @@ function Studio({ catalog, gallery }: StudioProps) {
             </div>
           </footer>
         ) : (
-          <footer className="flex h-8 shrink-0 touch:h-11 items-center gap-2">
+          <footer className="flex h-13 shrink-0 items-center gap-2 border-t border-line px-4">
             <Button disabled={blocked || vision.live || vision.busy} onClick={vision.detect}>
               <Scan aria-hidden className="size-4" />
               Detect
@@ -229,12 +229,12 @@ function Studio({ catalog, gallery }: StudioProps) {
       </section>
       {isPhone ? (
         <Sheet low title="Options" open={optionsOpen} onOpenChange={setOptionsOpen}>
-          <div className="flex flex-col gap-6">{panel}</div>
+          <div className="flex flex-col">{panel}</div>
         </Sheet>
       ) : (
         <aside
           aria-label="Options"
-          className="flex w-[304px] shrink-0 flex-col gap-6 overflow-y-auto p-4 shadow-[-0.5px_0_0_var(--line)] max-lg:w-[272px]"
+          className="flex w-[328px] shrink-0 flex-col overflow-y-auto border-l border-line max-lg:w-[272px]"
         >
           {panel}
         </aside>
