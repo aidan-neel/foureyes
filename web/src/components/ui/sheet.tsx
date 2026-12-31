@@ -25,7 +25,7 @@ export function Sheet({ title, low = false, open, onOpenChange, children }: Shee
       <DrawerContent
         initialFocus="content"
         className={cx(
-          "flex w-full flex-col rounded-t-[20px] bg-shell text-ink outline-none",
+          "flex w-full flex-col rounded-t-[20px] bg-canvas text-ink outline-none",
           low ? "max-h-[52dvh] shadow-(--panel-shadow)" : "max-h-[86dvh]",
         )}
       >

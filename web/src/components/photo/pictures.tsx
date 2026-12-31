@@ -70,7 +70,7 @@ export function Pair({ result, model, maxHeight }: PairProps) {
         <DialogBackdrop />
         <DialogContent
           initialFocus="content"
-          className="fixed inset-4 m-auto flex h-auto max-h-none w-auto max-w-none flex-col gap-3 rounded-xl bg-shell p-4 text-ink outline-none"
+          className="fixed inset-4 m-auto flex h-auto max-h-none w-auto max-w-none flex-col gap-3 rounded-xl bg-canvas p-4 text-ink outline-none"
         >
           <div className="flex h-8 shrink-0 items-center justify-between">
             <DialogTitle className="text-title font-semibold">

@@ -10,7 +10,7 @@ interface BarProps {
 
 export function Bar({ value, color, className = "h-1.5" }: BarProps) {
   return (
-    <span className={cx("block overflow-hidden rounded-[2px] bg-field", className)}>
+    <span className={cx("block overflow-hidden rounded-[2px] bg-active", className)}>
       <span
         className="grow-in block h-full rounded-[2px] transition-[width] duration-300 ease-out"
         style={{ width: `${(value ?? 0) * 100}%`, backgroundColor: color }}
@@ -73,12 +73,7 @@ export function PairedBars({ rows, colors }: PairedBarsProps) {
           </span>
           <span className="flex flex-col gap-1.5">
             {colors.map((color, index) => (
-              <Bar
-                key={color}
-                value={values[index]}
-                color={color}
-                className={cx("h-2.5", selected && "bg-active")}
-              />
+              <Bar key={color} value={values[index]} color={color} className="h-2.5" />
             ))}
           </span>
           <span className="flex flex-col text-right text-small leading-4 text-soft">
