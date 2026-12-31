@@ -32,13 +32,11 @@ cd web && npx tsc --noEmit && npx biome check src && npm run build
 ```
 
 ## Live Forge Deployment & GitHub Releases
-- **Live worktree sync** (`/home/aneel/yolo-patch-forge-live` is a git worktree — use detached checkout on `origin/main` or the branch being tested):
+- **Merging to `main` deploys.** `yolo-patch-forge-autodeploy.timer` checks `main` every minute and runs `scripts/deploy_web.sh`, which restarts the live app. A failed deploy restores the previous revision and is not retried until the next merge.
   ```bash
-  cd /home/aneel/yolo-patch-forge-live
-  git fetch origin main && git checkout --detach origin/main
-  cd web && npm run build
-  systemctl --user restart yolo-patch-forge-ui.service
-  curl -sf http://127.0.0.1:8097/api/defense/live/status
+  journalctl --user -u yolo-patch-forge-autodeploy -n 50                  # last deploys
+  systemctl --user disable --now yolo-patch-forge-autodeploy.timer        # turn it off
+  scripts/deploy_web.sh <rev>                                             # put a branch live until the next merge
   ```
 - **GPU cleanup after live probe**:
   ```bash
