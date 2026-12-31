@@ -13,6 +13,10 @@ if [[ ! -d "$live" ]]; then
   for dir in runs datasets weights; do ln -sfn "$repo/$dir" "$live/$dir"; done
 fi
 
+# A manual deploy and the autodeploy timer must not build in the same checkout at once.
+exec 9>"$(git -C "$live" rev-parse --absolute-git-dir)/deploy.lock"
+flock 9
+
 # runs/ is a symlink to the main checkout, so tracked result files under it must not be checked out here.
 git -C "$live" sparse-checkout set --no-cone '/*' '!/runs/'
 git -C "$live" checkout --detach --quiet "$rev"
@@ -21,7 +25,7 @@ git -C "$live" checkout --detach --quiet "$rev"
 systemctl --user restart "$unit"
 
 for _ in $(seq 1 60); do
-  curl -sf "http://127.0.0.1:$port/api/health" >/dev/null && break
+  curl -sf "http://127.0.0.1:$port/healthz" >/dev/null && break
   sleep 1
 done
 
