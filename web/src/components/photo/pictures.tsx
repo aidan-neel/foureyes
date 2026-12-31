@@ -16,31 +16,22 @@ const SIDE_NAMES: Record<Side, string> = { clean: "Clean", patched: "Patched" };
 interface FitProps {
   readonly width: number;
   readonly height: number;
+  /** Any CSS length. The picture is as wide as its place until it reaches this height. */
+  readonly maxHeight: string;
   readonly className?: string;
   readonly caption?: string;
   readonly children: ReactNode;
 }
 
-const CAPTION = "28px";
-
-/** The largest box with the picture's shape that its container can hold. */
-export function Fit({ width, height, className, caption, children }: FitProps) {
-  const style = {
-    "--ratio": width / height,
-    "--caption": caption ? CAPTION : "0px",
-  } as CSSProperties;
+export function Fit({ width, height, maxHeight, className, caption, children }: FitProps) {
+  const style = { "--ratio": width / height, "--max": maxHeight } as CSSProperties;
   return (
-    <div className="@container-size grid min-h-0 min-w-0 flex-1 place-items-center">
-      <div
-        style={style}
-        className="flex w-[min(100cqw,calc((100cqh-var(--caption))*var(--ratio)))] flex-col"
-      >
+    <div className="@container flex min-w-0 flex-1 flex-col items-center">
+      <div style={style} className="w-[min(100cqw,calc(var(--max)*var(--ratio)))]">
         <div className={cx("relative aspect-(--ratio) overflow-hidden bg-stage", className)}>
           {children}
         </div>
-        {caption ? (
-          <p className="flex h-(--caption) items-end justify-center text-dim">{caption}</p>
-        ) : null}
+        {caption ? <p className="mt-2 text-center text-dim">{caption}</p> : null}
       </div>
     </div>
   );
@@ -54,14 +45,15 @@ interface PairProps {
 export function Pair({ result, model }: PairProps) {
   const [zoomed, setZoomed] = useState<Side | null>(null);
   return (
-    <div className="fade-in flex min-h-0 flex-1 gap-4">
+    <div className="flex shrink-0 gap-4">
       {(["clean", "patched"] as const).map((side) => (
         <Fit
           key={side}
           width={result.width}
           height={result.height}
+          maxHeight="max(280px, 100dvh - 320px)"
           caption={SIDE_NAMES[side]}
-          className="rounded-[10px]"
+          className={cx("rounded-[10px]", side === "clean" && "photo-morph")}
         >
           <button
             type="button"
@@ -91,7 +83,12 @@ export function Pair({ result, model }: PairProps) {
             </DialogClose>
           </div>
           {zoomed ? (
-            <Fit width={result.width} height={result.height} className="rounded-lg">
+            <Fit
+              width={result.width}
+              height={result.height}
+              maxHeight="calc(100dvh - 108px)"
+              className="rounded-lg"
+            >
               <Scene result={result} model={model} side={zoomed} />
             </Fit>
           ) : null}

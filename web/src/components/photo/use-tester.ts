@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { renderTest } from "../../api/client";
 import type { Catalog, Objective, RenderResponse, UploadRole } from "../../api/photoreal-schema";
+import { morph } from "../../lib/morph";
 import { reportFailure } from "../ui/toaster";
 import {
   initialSelection,
@@ -31,7 +32,8 @@ export function useTester(catalog: Catalog) {
     if (!request || !photo) return;
     setPending(true);
     try {
-      setRendered({ response: await renderTest(request), photo });
+      const response = await renderTest(request);
+      morph(() => setRendered({ response, photo }));
     } catch (cause) {
       reportFailure("Render failed", cause);
     } finally {
@@ -45,8 +47,10 @@ export function useTester(catalog: Catalog) {
       const image = await upload(role, file);
       const old = role === "photo" ? selection.uploadedPhoto : selection.uploadedPatch;
       if (old) URL.revokeObjectURL(old.previewUrl);
-      if (role === "photo") change({ uploadedPhoto: image, photo: { source: "upload" } });
-      else {
+      if (role === "photo") {
+        setRendered(null);
+        change({ uploadedPhoto: image, photo: { source: "upload" } });
+      } else {
         change({
           uploadedPatch: { ...image, objective: "fni" },
           patch: { source: "upload" },

@@ -1,4 +1,6 @@
+import { useState } from "react";
 import type { ModelResult, RenderResponse } from "../../api/photoreal-schema";
+import { cx } from "../../lib/cx";
 import { humanize } from "../../lib/format";
 import { type Boxed, Boxes } from "../ui/boxes";
 
@@ -13,6 +15,7 @@ interface SceneProps {
 /** One rendered picture with the boxes of one model. */
 export function Scene({ result, model, side }: SceneProps) {
   const patched = side === "patched";
+  const [first] = useState(side);
   const people = (patched ? model?.patched_people : model?.clean_people) ?? [];
   const items = people.map(
     (box): Boxed => ({
@@ -33,12 +36,24 @@ export function Scene({ result, model, side }: SceneProps) {
   return (
     <>
       <img
-        src={patched ? result.patched_image : result.clean_image}
-        alt={patched ? "With patch" : "Without patch"}
+        src={result.clean_image}
+        alt="Without patch"
         draggable={false}
         className="absolute inset-0 size-full"
       />
-      <Boxes size={result} items={items} />
+      <img
+        src={result.patched_image}
+        alt="With patch"
+        draggable={false}
+        aria-hidden={!patched}
+        className={cx(
+          "wipe-in absolute inset-0 size-full transition-opacity duration-150",
+          patched ? null : "opacity-0",
+        )}
+      />
+      <div className={first === "patched" ? "after-wipe" : undefined}>
+        <Boxes key={`${side}-${model?.model}`} size={result} items={items} />
+      </div>
     </>
   );
 }
