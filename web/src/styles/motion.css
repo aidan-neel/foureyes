@@ -1,0 +1,101 @@
+:root {
+  --quick: 120ms ease-out;
+  --settle: 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --panel: 280ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.fade-in {
+  animation: fade-in 180ms ease-out both;
+}
+
+.fade-late {
+  animation: fade-in 180ms ease-out 240ms both;
+}
+
+.view-in {
+  animation: view-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.row-in {
+  animation: row-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.box-in {
+  animation: box-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.patch-in {
+  animation: patch-in 260ms cubic-bezier(0.2, 1.3, 0.4, 1) both;
+}
+
+.spin {
+  animation: spin 800ms linear infinite;
+}
+
+/* Boxes take one frame interval to reach the next result, so they never look like they jump. */
+.glide {
+  transition:
+    left var(--glide, 0ms) linear,
+    top var(--glide, 0ms) linear,
+    width var(--glide, 0ms) linear,
+    height var(--glide, 0ms) linear;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes view-in {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+
+@keyframes row-in {
+  from {
+    opacity: 0;
+    translate: 0 -4px;
+  }
+}
+
+@keyframes box-in {
+  from {
+    opacity: 0;
+    scale: 1.04;
+  }
+}
+
+@keyframes patch-in {
+  from {
+    opacity: 0;
+    scale: 1.35;
+  }
+}
+
+@keyframes spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --settle: 0ms linear;
+    --panel: 0ms linear;
+  }
+
+  .view-in,
+  .row-in,
+  .box-in,
+  .patch-in {
+    animation-name: fade-in;
+    animation-timing-function: ease-out;
+  }
+
+  .spin {
+    animation-duration: 2.4s;
+  }
+}

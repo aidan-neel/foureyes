@@ -1,0 +1,182 @@
+import { CaretRight } from "@phosphor-icons/react";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
+import type { GalleryPatch } from "../../api/photoreal-schema";
+import type { StudioCatalog } from "../../api/studio3d-schema";
+import { patchName } from "../../lib/patch-name";
+import { PatchField } from "../patches/patch-field";
+import { Section, SelectField, SliderField, SwitchField } from "../ui/fields";
+import { Segmented } from "../ui/segmented";
+import { type ChangeScene, lightingOf, mountOf, type SceneSettings, worldOf } from "./presets";
+import type { PathTrace } from "./use-path-trace";
+import { SAMPLES } from "./use-path-trace";
+import type { Vision } from "./use-vision";
+import { VisionResults } from "./vision-overlay";
+
+const SURFACES = [
+  { value: "printed", label: "Printed" },
+  { value: "raw", label: "Raw" },
+  { value: "gray_control", label: "Gray" },
+] as const;
+
+const QUALITY = [
+  { value: "fast", label: "Fast" },
+  { value: "balanced", label: "Balanced" },
+  { value: "ultra", label: "Ultra" },
+] as const;
+
+const NUMBERS = {
+  sunElevationDeg: { label: "Sun height", min: 2, max: 88, step: 1, unit: "°" },
+  sunAzimuthDeg: { label: "Sun direction", min: -180, max: 180, step: 1, unit: "°" },
+  kelvin: { label: "Warmth", min: 2200, max: 10000, step: 100, unit: " K" },
+  exposure: { label: "Exposure", min: 0.15, max: 2.4, step: 0.05, unit: "×" },
+  physicalSideCm: { label: "Size", min: 20, max: 102, step: 1, unit: " cm" },
+  bowCm: { label: "Bend", min: 0, max: 5, step: 0.1, unit: " cm" },
+  tiltDeg: { label: "Tilt", min: -10, max: 20, step: 1, unit: "°" },
+} as const;
+
+const LIGHT_NUMBERS = ["sunElevationDeg", "sunAzimuthDeg", "kelvin", "exposure"] as const;
+const POSTER_NUMBERS = ["physicalSideCm", "bowCm", "tiltDeg"] as const;
+
+interface ScenePanelProps {
+  readonly catalog: StudioCatalog;
+  readonly patches: readonly GalleryPatch[];
+  readonly patch: GalleryPatch | null;
+  readonly onPatch: (patch: GalleryPatch) => void;
+  readonly scene: SceneSettings;
+  readonly onChange: ChangeScene;
+  readonly vision: Vision;
+  readonly shown: string;
+  readonly onShow: (model: string) => void;
+  readonly heatmap: number;
+  readonly onHeatmap: (opacity: number) => void;
+  readonly trace: PathTrace;
+}
+
+export function ScenePanel({
+  catalog,
+  patches,
+  patch,
+  onPatch,
+  scene,
+  onChange,
+  vision,
+  shown,
+  onShow,
+  heatmap,
+  onHeatmap,
+  trace,
+}: ScenePanelProps) {
+  const number = (key: keyof typeof NUMBERS) => {
+    const { label, min, max, step, unit } = NUMBERS[key];
+    return (
+      <SliderField
+        key={key}
+        label={label}
+        min={min}
+        max={max}
+        step={step}
+        value={scene[key]}
+        format={(value) => `${Number(value.toFixed(2))}${unit}`}
+        onChange={(value) => onChange({ [key]: value })}
+      />
+    );
+  };
+
+  return (
+    <>
+      <Section title="Poster">
+        <PatchField
+          patches={patches}
+          selected={patch?.id ?? null}
+          name={patch ? patchName(patch.name) : "Choose"}
+          detail={patch?.objective === "fpi" ? "Fake people" : "Hide people"}
+          thumb={patch?.thumb_url ?? null}
+          onPick={onPatch}
+        />
+        <Segmented
+          label="Surface"
+          fill
+          options={SURFACES}
+          value={scene.surfaceMode}
+          onChange={(surfaceMode) => onChange({ surfaceMode })}
+          className="mb-2"
+        />
+        {POSTER_NUMBERS.map(number)}
+      </Section>
+      <Section title="Scene">
+        <SelectField
+          label="Place"
+          options={catalog.worlds.map(({ id, label }) => ({
+            value: id,
+            label: label.replace(" · ", ", "),
+          }))}
+          value={scene.worldId}
+          onChange={(id) => {
+            const next = catalog.worlds.find((world) => world.id === id);
+            if (next) onChange(worldOf(next, catalog));
+          }}
+        />
+        <SelectField
+          label="Mount"
+          options={catalog.mounts.map(({ id, label }) => ({ value: id, label }))}
+          value={scene.mountId}
+          onChange={(id) => {
+            const next = catalog.mounts.find((mount) => mount.id === id);
+            if (next) onChange(mountOf(next));
+          }}
+        />
+        <SelectField
+          label="Light"
+          options={catalog.lighting.map(({ id, label }) => ({ value: id, label }))}
+          value={scene.lightingId}
+          onChange={(id) => {
+            const next = catalog.lighting.find((light) => light.id === id);
+            if (next) onChange(lightingOf(next));
+          }}
+        />
+        <Collapsible>
+          <CollapsibleTrigger className="group flex h-8 w-full items-center justify-between text-dim transition-colors duration-100 hover:text-ink max-md:h-12 max-md:text-[15px]">
+            Adjust light
+            <CaretRight
+              size={12}
+              aria-hidden
+              className="transition-[rotate] duration-200 group-data-open:rotate-90"
+            />
+          </CollapsibleTrigger>
+          <CollapsiblePanel>
+            <div className="pt-1">{LIGHT_NUMBERS.map(number)}</div>
+          </CollapsiblePanel>
+        </Collapsible>
+      </Section>
+      <Section title="Detection">
+        <VisionResults vision={vision} models={catalog.eval_models} shown={shown} onShow={onShow} />
+        <SwitchField label="Find patches" checked={vision.defense} onChange={vision.setDefense} />
+        {vision.defense ? (
+          <SliderField
+            label="Heatmap"
+            value={heatmap}
+            min={0}
+            max={1}
+            step={0.05}
+            format={(value) => `${Math.round(value * 100)}%`}
+            onChange={onHeatmap}
+          />
+        ) : null}
+      </Section>
+      <Section title="Quality">
+        <SelectField
+          label="Preview"
+          options={QUALITY}
+          value={scene.quality}
+          onChange={(quality) => onChange({ quality })}
+        />
+        <SelectField
+          label="Path trace"
+          options={SAMPLES}
+          value={trace.samples}
+          onChange={trace.setSamples}
+        />
+      </Section>
+    </>
+  );
+}
