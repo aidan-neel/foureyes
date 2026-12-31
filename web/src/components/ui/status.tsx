@@ -4,10 +4,19 @@ import type { Resource } from "../../hooks/use-resource";
 import { cx } from "../../lib/cx";
 import { Button } from "./button";
 
-export function Spinner({ label, className }: { label: string; className?: string }) {
+interface SpinnerProps {
+  /** Missing where the text next to the spinner already says it. */
+  readonly label?: string;
+  readonly small?: boolean;
+  readonly className?: string;
+}
+
+export function Spinner({ label, small = false, className }: SpinnerProps) {
+  const notch = <CircleNotch size={small ? 14 : 18} aria-hidden className="spin shrink-0" />;
+  if (!label) return notch;
   return (
     <span role="status" aria-label={label} className={cx("fade-late text-dim", className)}>
-      <CircleNotch size={18} aria-hidden className="spin" />
+      {notch}
     </span>
   );
 }

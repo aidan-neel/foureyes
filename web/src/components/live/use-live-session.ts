@@ -65,6 +65,7 @@ export function useLiveSession({ params, patchScale }: SessionInput) {
 
   const [source, setSource] = useState<Source>("none");
   const [starting, setStarting] = useState(false);
+  const [flipping, setFlipping] = useState(false);
   const [problem, setProblem] = useState<CameraProblem | null>(null);
   const [picture, setPicture] = useState<Picture | null>(null);
   const [frame, setFrame] = useState<LiveFrameResponse | null>(null);
@@ -254,10 +255,11 @@ export function useLiveSession({ params, patchScale }: SessionInput) {
     [cameraPump, stop],
   );
 
-  const flipCamera = useCallback(
-    () => startCamera(otherCamera(choiceRef.current, streamRef.current, cameras)),
-    [cameras, startCamera],
-  );
+  const flipCamera = useCallback(async () => {
+    setFlipping(true);
+    await startCamera(otherCamera(choiceRef.current, streamRef.current, cameras));
+    setFlipping(false);
+  }, [cameras, startCamera]);
 
   const analyzePhoto = useCallback(async () => {
     const queue = photoQueue.current;
@@ -357,6 +359,7 @@ export function useLiveSession({ params, patchScale }: SessionInput) {
     videoRef,
     source,
     starting,
+    flipping,
     problem,
     picture,
     frame,
@@ -366,7 +369,7 @@ export function useLiveSession({ params, patchScale }: SessionInput) {
     frameGap,
     placement,
     failure,
-    canFlip: cameras.length > 1,
+    canFlip: cameras.length > 1 && (source === "camera" || flipping),
     startCamera,
     flipCamera,
     openPhoto,

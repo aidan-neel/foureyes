@@ -1,4 +1,5 @@
 import { cx } from "../../lib/cx";
+import { useCalm } from "../../lib/use-calm";
 import { Section } from "../ui/fields";
 import { detectionRows } from "./geometry";
 import type { LiveSession } from "./use-live-session";
@@ -7,7 +8,7 @@ const percent = (value: number | null, missing: string) =>
   value === null ? missing : `${Math.round(value * 100)}%`;
 
 export function DetectionsList({ session }: { readonly session: LiveSession }) {
-  const { frame, detections } = session;
+  const { frame, detections } = useCalm(session);
   const flagged = frame?.flagged ?? false;
   const rows = detectionRows(detections, frame?.after_detections ?? []).slice(0, 12);
 

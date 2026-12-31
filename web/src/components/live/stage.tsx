@@ -2,6 +2,7 @@ import { type CSSProperties, type ReactNode, useState } from "react";
 import type { LiveFrameResponse } from "../../api/schema";
 import { cx } from "../../lib/cx";
 import { Split } from "../ui/split";
+import { Spinner } from "../ui/status";
 import { frameSize, type Target } from "./geometry";
 import type { Layer } from "./options";
 import { CameraOverlay, DefendedOverlay, PatchOverlay } from "./overlay";
@@ -96,7 +97,7 @@ export function Stage({
         style={style}
         className={cx(
           "relative aspect-(--ratio) w-[min(100cqw,calc(100cqh*var(--ratio)))] overflow-hidden rounded-[10px] bg-stage max-md:rounded-none",
-          source === "none" && "invisible",
+          source === "none" ? "invisible" : "stage-in",
         )}
       >
         <video
@@ -125,6 +126,7 @@ export function Stage({
         )}
         {tools}
       </div>
+      {session.flipping ? <Spinner label="Switching camera" className="absolute" /> : null}
       {children}
     </div>
   );

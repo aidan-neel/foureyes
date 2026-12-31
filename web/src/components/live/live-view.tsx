@@ -63,7 +63,7 @@ export function LiveView({ active }: { readonly active: boolean }) {
   );
   const session = useLiveSession({ params, patchScale });
   const { source, stop, placement } = session;
-  const running = source !== "none";
+  const running = source !== "none" || session.flipping;
   const firstPatch = patches[0];
   const patch = picked ?? (firstPatch ? fromGallery(firstPatch) : null);
 
@@ -160,7 +160,7 @@ export function LiveView({ active }: { readonly active: boolean }) {
         </Stage>
         {running && isPhone ? (
           <>
-            <div className="no-scrollbar flex shrink-0 justify-center overflow-x-auto px-2 py-2">
+            <div className="view-in no-scrollbar flex shrink-0 justify-center overflow-x-auto px-2 py-2">
               {layers}
             </div>
             <PhoneControls
@@ -171,12 +171,12 @@ export function LiveView({ active }: { readonly active: boolean }) {
           </>
         ) : null}
         {running && !isPhone ? (
-          <footer className="flex h-8 shrink-0 touch:h-11 items-center gap-2">
+          <footer className="view-in flex h-8 shrink-0 touch:h-11 items-center gap-2">
             <Button onClick={stop}>
               <Stop weight="fill" aria-hidden className="size-3.5" />
               Stop
             </Button>
-            {source === "camera" && session.canFlip ? (
+            {session.canFlip ? (
               <IconButton
                 icon={CameraRotate}
                 label="Next camera"

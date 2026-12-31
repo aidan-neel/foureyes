@@ -13,9 +13,9 @@ const sideButton =
   "grid size-12 place-items-center overflow-hidden rounded-xl bg-field text-ink transition-[scale] duration-150 active:scale-92";
 
 export function PhoneControls({ session, patch, onChoosePatch }: PhoneControlsProps) {
-  const { source, placement, canFlip } = session;
+  const { placement, canFlip } = session;
   return (
-    <div className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center px-6 pt-1 pb-3 md:hidden">
+    <div className="view-in grid shrink-0 grid-cols-[1fr_auto_1fr] items-center px-6 pt-1 pb-3 md:hidden">
       <div className="flex items-center gap-3">
         <button
           type="button"
@@ -45,7 +45,7 @@ export function PhoneControls({ session, patch, onChoosePatch }: PhoneControlsPr
         <Stop size={26} weight="fill" aria-hidden />
       </button>
       <div className="flex justify-end">
-        {source === "camera" && canFlip ? (
+        {canFlip ? (
           <button
             type="button"
             aria-label="Flip camera"

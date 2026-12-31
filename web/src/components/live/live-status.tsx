@@ -1,5 +1,7 @@
 import { cx } from "../../lib/cx";
 import { formatMs } from "../../lib/format";
+import { useCalm } from "../../lib/use-calm";
+import { Spinner } from "../ui/status";
 import type { LiveSession } from "./use-live-session";
 
 function statusText({ source, frame, failure }: LiveSession) {
@@ -19,11 +21,14 @@ export function LiveStatus({ session }: { readonly session: LiveSession }) {
       title={session.failure ?? undefined}
       className="flex min-w-0 items-center gap-2 text-title font-semibold max-md:text-[17px]"
     >
-      {session.source === "none" ? null : (
+      {session.source === "none" ? null : !session.frame && !session.failure ? (
+        <Spinner small />
+      ) : (
         <span
+          key={found ? "found" : "clear"}
           aria-hidden="true"
           className={cx(
-            "size-2 shrink-0 rounded-full transition-colors duration-200",
+            "patch-in mx-[3px] size-2 shrink-0 rounded-full transition-colors duration-200",
             found ? "bg-patch" : session.failure ? "bg-danger" : "bg-faint",
           )}
         />
@@ -36,7 +41,7 @@ export function LiveStatus({ session }: { readonly session: LiveSession }) {
 }
 
 export function LiveSpeed({ session }: { readonly session: LiveSession }) {
-  const { frame, frameGap } = session;
+  const { frame, frameGap } = useCalm(session);
   if (!frame) return null;
   return (
     <p className="flex gap-3 whitespace-nowrap text-dim tabular-nums">

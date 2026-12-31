@@ -42,10 +42,8 @@ export function StartPanel({ session, onUpload }: StartPanelProps) {
   const [askingStream, setAskingStream] = useState(false);
   const { problem, starting } = session;
 
-  if (starting) return <Spinner label="Starting" className="absolute" />;
-
   return (
-    <div className="view-in absolute flex w-full max-w-72 flex-col items-center gap-5 px-5 text-center max-md:inset-0 max-md:max-w-none max-md:pb-4">
+    <div className="view-in absolute inset-0 flex flex-col items-center justify-center gap-5 px-5 text-center max-md:pb-4 md:rounded-[10px] md:bg-shell">
       <div className="max-md:my-auto">
         <h1 className="text-headline font-semibold text-balance text-ink">
           {problem?.title ?? "Try a patch live"}
@@ -54,10 +52,18 @@ export function StartPanel({ session, onUpload }: StartPanelProps) {
           {problem?.detail ?? "Point the camera at a person, then tap them."}
         </p>
       </div>
-      <div className="flex w-full flex-col gap-2">
-        <Button variant="key" onClick={() => void session.startCamera()}>
-          <VideoCamera weight="fill" aria-hidden className="size-4" />
-          {problem ? "Try again" : "Start camera"}
+      <div className="flex w-full flex-col gap-2 md:max-w-62">
+        <Button
+          variant="key"
+          aria-busy={starting}
+          onClick={starting ? undefined : () => void session.startCamera()}
+        >
+          {starting ? (
+            <Spinner small />
+          ) : (
+            <VideoCamera weight="fill" aria-hidden className="size-4" />
+          )}
+          {starting ? "Starting" : problem ? "Try again" : "Start camera"}
         </Button>
         <Button onClick={onUpload}>
           <ImageIcon aria-hidden className="size-4" />
