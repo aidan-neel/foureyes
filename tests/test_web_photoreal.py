@@ -205,6 +205,7 @@ def test_fni_render_scores_each_model_like_the_benchmark(client, backend):
     assert patched.size == (64, 48)
     _, photo, _ = backend.composed[-1]
     assert isinstance(photo, CocoPhoto) and photo.index == 1
+    assert backend.capped is False
 
 
 def test_fpi_render_reports_fake_people_on_the_banner(client):
@@ -427,6 +428,7 @@ def test_gpu_out_of_memory_unloads_and_retries_on_cpu(client, backend):
     ).json()
 
     assert body["device"] == "cpu" and backend.unloads == 1
+    assert backend.capped is False
     assert any("fell back to the CPU" in note for note in body["notes"])
 
 

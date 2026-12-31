@@ -106,6 +106,8 @@ class TesterBackend(Protocol):
 
     def pick_device(self) -> str: ...
 
+    def release_budget(self) -> None: ...
+
     def compose(
         self, patch: PatchSpec, photo: PhotoSpec, device: str, deadline: Deadline
     ) -> Scene: ...
@@ -350,6 +352,8 @@ class TesterEngine:
             device = "cpu"
             notes.append("The GPU ran out of memory, so this render fell back to the CPU.")
             scene, results = self._render_on(patch, photo, device)
+        finally:
+            self.backend.release_budget()
 
         if patch.objective == "fpi":
             notes.extend(_fpi_clean_notes(results, patch.target_class))
