@@ -45,8 +45,8 @@ export function StartPanel({ session, onUpload }: StartPanelProps) {
   if (starting) return <Spinner label="Starting" className="absolute" />;
 
   return (
-    <div className="view-in absolute flex w-full max-w-72 flex-col items-center gap-5 px-5 text-center max-md:max-w-none">
-      <div>
+    <div className="view-in absolute flex w-full max-w-72 flex-col items-center gap-5 px-5 text-center max-md:inset-0 max-md:max-w-none max-md:pb-4">
+      <div className="max-md:my-auto">
         <h1 className="text-headline font-semibold text-balance text-ink">
           {problem?.title ?? "Try a patch live"}
         </h1>

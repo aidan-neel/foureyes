@@ -1,3 +1,11 @@
+import {
+  Slider,
+  SliderControl,
+  SliderIndicator,
+  SliderThumb,
+  SliderTrack,
+  SliderValue,
+} from "@ui-sdk/react/slider";
 import type { GalleryPatch } from "../../api/photoreal-schema";
 import { PatchField } from "../patches/patch-field";
 import { Section, SliderField } from "../ui/fields";
@@ -18,7 +26,7 @@ interface PatchPanelProps {
   readonly onRemove: () => void;
 }
 
-export function PatchSize({ scale, onScale }: Pick<PatchPanelProps, "scale" | "onScale">) {
+function PatchSize({ scale, onScale }: Pick<PatchPanelProps, "scale" | "onScale">) {
   return (
     <SliderField
       label="Size"
@@ -29,6 +37,33 @@ export function PatchSize({ scale, onScale }: Pick<PatchPanelProps, "scale" | "o
       format={asPercent}
       onChange={onScale}
     />
+  );
+}
+
+/** The same slider, laid over the picture so that the picture keeps its size. */
+export function PatchSizeBar({ scale, onScale }: Pick<PatchPanelProps, "scale" | "onScale">) {
+  return (
+    <Slider
+      value={scale}
+      min={PATCH_SCALE.min}
+      max={PATCH_SCALE.max}
+      step={0.05}
+      format={asPercent}
+      thumbAlignment="edge"
+      onValueChange={(next: number) => onScale(next)}
+      className="fade-in absolute inset-x-5 bottom-3 flex h-11 items-center gap-3 rounded-full bg-black/60 px-4 text-white"
+    >
+      <SliderControl className="flex h-11 min-w-0 flex-1 items-center">
+        <SliderTrack className="relative h-1.5 w-full rounded-full bg-white/25">
+          <SliderIndicator className="h-full rounded-full bg-white" />
+          <SliderThumb
+            aria-label="Patch size"
+            className="size-6 rounded-full bg-white has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-white"
+          />
+        </SliderTrack>
+      </SliderControl>
+      <SliderValue className="w-11 text-right text-[15px] font-medium tabular-nums" />
+    </Slider>
   );
 }
 

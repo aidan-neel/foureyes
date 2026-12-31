@@ -213,8 +213,8 @@ function Studio({ catalog, gallery }: StudioProps) {
               Detect
             </Button>
             {cameraButtons}
-            <span className="ml-2 w-28">
-              <SwitchField label="Keep detecting" checked={vision.live} onChange={vision.setLive} />
+            <span className="ml-2 w-16">
+              <SwitchField label="Live" checked={vision.live} onChange={vision.setLive} />
             </span>
             <span
               ref={telemetry}

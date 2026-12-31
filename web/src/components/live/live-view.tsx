@@ -26,7 +26,7 @@ import {
   type LiveOptions,
   resolveOptions,
 } from "./options";
-import { PATCH_SCALE, PatchPanel, PatchSize } from "./patch-panel";
+import { PATCH_SCALE, PatchPanel, PatchSizeBar } from "./patch-panel";
 import { PhoneControls } from "./phone-controls";
 import { ScoreGraph } from "./score-graph";
 import { Stage } from "./stage";
@@ -149,17 +149,15 @@ export function LiveView({ active }: { readonly active: boolean }) {
           {running ? null : (
             <StartPanel session={session} onUpload={() => fileRef.current?.click()} />
           )}
+          {placement && isPhone ? (
+            <PatchSizeBar scale={patchScale} onScale={setPatchScale} />
+          ) : null}
         </Stage>
         {running && isPhone ? (
           <>
             <div className="no-scrollbar flex shrink-0 justify-center overflow-x-auto px-2 py-2">
               {layers}
             </div>
-            {placement ? (
-              <div className="fade-in shrink-0 px-6">
-                <PatchSize scale={patchScale} onScale={setPatchScale} />
-              </div>
-            ) : null}
             <PhoneControls
               session={session}
               patch={patch}

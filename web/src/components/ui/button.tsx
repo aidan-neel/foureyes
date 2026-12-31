@@ -46,14 +46,18 @@ export function IconButton({
   weight = "regular",
   glyphClass,
   className,
+  disabled = false,
+  onClick,
   ...props
 }: IconButtonProps) {
   return (
     <Tooltip {...(keys ? { shortcut: keys } : {})}>
       <TooltipTrigger
         aria-label={label}
+        aria-disabled={disabled}
+        onClick={disabled ? undefined : onClick}
         className={cx(
-          "grid size-8 shrink-0 place-items-center rounded-lg text-dim transition-[background-color,color,transform] duration-100 hover:bg-field hover:text-ink active:scale-95 aria-pressed:bg-active aria-pressed:text-ink disabled:opacity-40 max-md:size-11 max-md:rounded-xl",
+          "grid size-8 shrink-0 place-items-center rounded-lg text-dim transition-[background-color,color,transform] duration-100 hover:bg-field hover:text-ink active:scale-95 aria-pressed:bg-active aria-pressed:text-ink aria-disabled:opacity-40 max-md:size-11 max-md:rounded-xl",
           className,
         )}
         {...props}

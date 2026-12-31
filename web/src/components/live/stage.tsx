@@ -4,7 +4,7 @@ import { cx } from "../../lib/cx";
 import { Split } from "../ui/split";
 import { frameSize, type Target } from "./geometry";
 import type { Layer } from "./options";
-import { Overlay } from "./overlay";
+import { CameraOverlay, DefendedOverlay } from "./overlay";
 import type { LiveSession } from "./use-live-session";
 import { useVideoSize } from "./use-video-size";
 
@@ -51,6 +51,34 @@ export function Stage({
   const size = sizes[source] ?? stream;
   const local = layer === "camera" && source !== "stream";
   const image = local ? null : layerImage(frame, layer);
+  const boxes = { size: frameSize(size.width, size.height), session };
+  const camera = (
+    <CameraOverlay
+      {...boxes}
+      patchScale={patchScale}
+      showBoxes={showBoxes}
+      onPlace={source === "stream" ? undefined : onPlace}
+    />
+  );
+  const picked =
+    source === "none" ? null : (
+      <>
+        {image ? (
+          <img
+            src={image}
+            alt={LAYER_ALT[layer]}
+            onLoad={({ currentTarget: { naturalWidth: width, naturalHeight: height } }) => {
+              if (source === "stream" && width / height !== stream.width / stream.height) {
+                setStream({ width, height });
+              }
+            }}
+            className={fillClass}
+          />
+        ) : null}
+        {layer === "camera" ? camera : null}
+        {layer === "defended" && image && showBoxes ? <DefendedOverlay {...boxes} /> : null}
+      </>
+    );
   const style = { "--ratio": size.width / size.height } as CSSProperties;
 
   return (
@@ -75,30 +103,17 @@ export function Stage({
         {image && compare && layer !== "camera" && frame ? (
           <Split
             leftName="camera"
-            left={<img src={frame.before_jpeg_b64} alt="Camera" className={fillClass} />}
-            right={<img src={image} alt={LAYER_ALT[layer]} className={fillClass} />}
+            left={
+              <>
+                <img src={frame.before_jpeg_b64} alt="Camera" className={fillClass} />
+                {camera}
+              </>
+            }
+            right={picked}
           />
-        ) : image ? (
-          <img
-            src={image}
-            alt={LAYER_ALT[layer]}
-            onLoad={({ currentTarget: { naturalWidth: width, naturalHeight: height } }) => {
-              if (source === "stream" && width / height !== stream.width / stream.height) {
-                setStream({ width, height });
-              }
-            }}
-            className={fillClass}
-          />
-        ) : null}
-        {local && source !== "none" ? (
-          <Overlay
-            size={frameSize(size.width, size.height)}
-            session={session}
-            patchScale={patchScale}
-            showBoxes={showBoxes}
-            onPlace={onPlace}
-          />
-        ) : null}
+        ) : (
+          picked
+        )}
       </div>
       {children}
     </div>

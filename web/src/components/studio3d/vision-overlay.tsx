@@ -18,7 +18,7 @@ export function ModelBoxes({ size, model }: ModelBoxesProps) {
       style={boxStyle(box, size)}
       className={cx(boxClass.seen, "fade-in")}
     >
-      <Tag tone="seen" score={box.confidence}>
+      <Tag tone="seen" box={box} size={size} score={box.confidence}>
         {box.class_name}
       </Tag>
     </div>
@@ -41,7 +41,7 @@ export function VisionOverlay({ vision, shown, heatmap }: VisionOverlayProps) {
         <img
           src={image}
           alt=""
-          className="absolute inset-0 size-full mix-blend-screen"
+          className="absolute inset-0 fade-in size-full"
           style={{ opacity: heatmap }}
         />
       ) : null}

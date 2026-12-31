@@ -29,7 +29,9 @@ export function Scene({ result, model, side }: SceneProps) {
       {poster ? <div style={boxStyle(poster, result)} className={boxClass.patch} /> : null}
       {hidden ? (
         <div style={boxStyle(hidden, result)} className={boxClass.hidden}>
-          <Tag tone="hidden">Hidden</Tag>
+          <Tag tone="hidden" box={hidden} size={result}>
+            Hidden
+          </Tag>
         </div>
       ) : null}
       {boxes.map((box) => (
@@ -38,7 +40,7 @@ export function Scene({ result, model, side }: SceneProps) {
           style={boxStyle(box, result)}
           className={`${boxClass.seen} box-in`}
         >
-          <Tag tone="seen" score={box.confidence}>
+          <Tag tone="seen" box={box} size={result} score={box.confidence}>
             {target}
           </Tag>
         </div>

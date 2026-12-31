@@ -24,15 +24,27 @@ const QUALITY = [
   { value: "ultra", label: "Ultra" },
 ] as const;
 
+const CM_PER_INCH = 2.54;
+
+interface NumberSetting {
+  readonly label: string;
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly unit: string;
+  /** Scene units in one shown unit. */
+  readonly per?: number;
+}
+
 const NUMBERS = {
   sunElevationDeg: { label: "Sun height", min: 2, max: 88, step: 1, unit: "°" },
   sunAzimuthDeg: { label: "Sun direction", min: -180, max: 180, step: 1, unit: "°" },
   kelvin: { label: "Warmth", min: 2200, max: 10000, step: 100, unit: " K" },
   exposure: { label: "Exposure", min: 0.15, max: 2.4, step: 0.05, unit: "×" },
-  physicalSideCm: { label: "Size", min: 20, max: 102, step: 1, unit: " cm" },
-  bowCm: { label: "Bend", min: 0, max: 5, step: 0.1, unit: " cm" },
+  physicalSideCm: { label: "Size", min: 8, max: 40, step: 1, unit: " in", per: CM_PER_INCH },
+  bowCm: { label: "Bend", min: 0, max: 2, step: 0.1, unit: " in", per: CM_PER_INCH },
   tiltDeg: { label: "Tilt", min: -10, max: 20, step: 1, unit: "°" },
-} as const;
+} as const satisfies Record<string, NumberSetting>;
 
 const LIGHT_NUMBERS = ["sunElevationDeg", "sunAzimuthDeg", "kelvin", "exposure"] as const;
 const POSTER_NUMBERS = ["physicalSideCm", "bowCm", "tiltDeg"] as const;
@@ -67,7 +79,7 @@ export function ScenePanel({
   trace,
 }: ScenePanelProps) {
   const number = (key: keyof typeof NUMBERS) => {
-    const { label, min, max, step, unit } = NUMBERS[key];
+    const { label, min, max, step, unit, per = 1 }: NumberSetting = NUMBERS[key];
     return (
       <SliderField
         key={key}
@@ -75,9 +87,9 @@ export function ScenePanel({
         min={min}
         max={max}
         step={step}
-        value={scene[key]}
+        value={scene[key] / per}
         format={(value) => `${Number(value.toFixed(2))}${unit}`}
-        onChange={(value) => onChange({ [key]: value })}
+        onChange={(value) => onChange({ [key]: value * per })}
       />
     );
   };

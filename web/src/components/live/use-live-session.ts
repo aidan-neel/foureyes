@@ -69,6 +69,7 @@ export function useLiveSession({ params, patchScale }: SessionInput) {
   const [picture, setPicture] = useState<Picture | null>(null);
   const [frame, setFrame] = useState<LiveFrameResponse | null>(null);
   const [detections, setDetections] = useState<readonly TrackedDetection[]>([]);
+  const [defended, setDefended] = useState<readonly TrackedDetection[]>([]);
   const [history, setHistory] = useState<readonly ScoreSample[]>([]);
   const [frameGap, setFrameGap] = useState<number | null>(null);
   const [placement, setPlacement] = useState<Placement | null>(null);
@@ -84,6 +85,7 @@ export function useLiveSession({ params, patchScale }: SessionInput) {
     lastResultAt.current = null;
     setFrame(null);
     setDetections([]);
+    setDefended([]);
     setHistory([]);
     setFrameGap(null);
     setFailure(null);
@@ -102,12 +104,12 @@ export function useLiveSession({ params, patchScale }: SessionInput) {
         return current === null ? gap : current + (gap - current) * GAP_SMOOTHING;
       });
       setHistory((current) => (moving ? appendSample(current, result) : appendSample([], result)));
-      setDetections((current) =>
-        trackDetections(current, result.before_detections, () => {
-          nextKey.current += 1;
-          return `box-${nextKey.current}`;
-        }),
-      );
+      const newKey = () => {
+        nextKey.current += 1;
+        return `box-${nextKey.current}`;
+      };
+      setDetections((current) => trackDetections(current, result.before_detections, newKey));
+      setDefended((current) => trackDetections(current, result.after_detections, newKey));
       const held = placementRef.current;
       if (moving && held) place(follow(held, result.before_detections, result.after_detections));
     },
@@ -359,6 +361,7 @@ export function useLiveSession({ params, patchScale }: SessionInput) {
     picture,
     frame,
     detections,
+    defended,
     history,
     frameGap,
     placement,
