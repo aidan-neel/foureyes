@@ -1,16 +1,17 @@
-import { useState } from "react";
 import { getDefense, getLiveDefenseStatus, getOperatingPoints } from "../../api/client";
 import type { DefenseRun, LiveDefenseStatus } from "../../api/schema";
 import type { SuiteRates } from "../../api/version-schema";
 import { useResource } from "../../hooks/use-resource";
 import { formatMs, formatRate } from "../../lib/format";
-import { useIsPhone, useIsWide } from "../../lib/use-media";
+import { useOpenVersion, versionHref } from "../../lib/route";
+import { useIsPhone } from "../../lib/use-media";
 import { ThemeButton } from "../shell";
 import { Bar, Key } from "../ui/bars";
 import { DotPlot } from "../ui/dot-plot";
-import { Section } from "../ui/fields";
+import { Card, Stat } from "../ui/fields";
 import { Loaded } from "../ui/status";
 import { DataTable } from "../ui/table";
+import { TopBar, titleClass } from "../ui/top-bar";
 import { Conditions } from "./conditions";
 import { DefenseReport } from "./defense-report";
 import { FileList } from "./file-list";
@@ -30,7 +31,7 @@ function RecallBar({ value }: { readonly value: number | undefined }) {
   return (
     <span className="flex items-center justify-end gap-3">
       <Bar value={value} color="var(--mark-good)" className="h-2 w-28 max-lg:w-16 max-md:hidden" />
-      <span className="w-12 font-medium text-ink">{formatRate(value)}</span>
+      <span className="w-12 text-ink">{formatRate(value)}</span>
     </span>
   );
 }
@@ -54,7 +55,7 @@ function TestPlot({ title, metrics, rate, from, to, chosen, onChoose }: TestPlot
     }),
   }));
   return (
-    <Section
+    <Card
       title={title}
       action={
         <span className="flex gap-3">
@@ -64,25 +65,62 @@ function TestPlot({ title, metrics, rate, from, to, chosen, onChoose }: TestPlot
       }
     >
       <DotPlot rows={rows} from={from} to={to} step={0.1} chosen={chosen} onChoose={onChoose} />
-    </Section>
+    </Card>
   );
 }
 
 const decimal = (value: number | undefined) => value?.toFixed(3) ?? "–";
 const latency = (value: number | undefined) => (value === undefined ? "–" : formatMs(value));
 
+interface SummaryProps {
+  readonly version: ModelVersion;
+  readonly metrics: VersionMetrics | undefined;
+  readonly isDefault: boolean;
+}
+
+function Summary({ version, metrics, isDefault }: SummaryProps) {
+  const { recall, falseAlarms, latencyMs, auroc, iou } = metrics ?? {};
+  return (
+    <section aria-label={version.name} className="card">
+      <div className="flex items-center gap-2.5 px-4 pt-3.5">
+        <h2 className="text-[16px] leading-[22px] font-medium">{version.name}</h2>
+        {isDefault ? (
+          <span className="rounded-[5px] bg-active px-1.5 text-small leading-[18px] text-soft">
+            Default
+          </span>
+        ) : null}
+        <span className="text-dim">{version.note}</span>
+        <span className="ml-auto text-dim">{version.frozen}</span>
+      </div>
+      <dl
+        key={version.id}
+        className="fade-in grid grid-cols-5 gap-4 px-4 pt-4 pb-4 max-md:grid-cols-3"
+      >
+        <Stat label="Recall">{formatRate(recall)}</Stat>
+        <Stat label="False alarms">{formatRate(falseAlarms)}</Stat>
+        <Stat label="Latency">{latency(latencyMs)}</Stat>
+        <Stat label="AUROC">{decimal(auroc)}</Stat>
+        <Stat label="Mask IoU">{decimal(iou)}</Stat>
+      </dl>
+      <div className="border-t border-line px-4">
+        <FileList files={version.files} />
+      </div>
+    </section>
+  );
+}
+
 function Models({ status, run, metrics }: ModelsProps) {
   const isPhone = useIsPhone();
-  const isWide = useIsWide();
   const versions = modelVersions(status);
-  const [chosen, setChosen] = useState(status.default_version ?? versions[0]?.id ?? "");
-  const version = versions.find((item) => item.id === chosen) ?? versions[0];
+  const wanted = useOpenVersion() ?? status.default_version;
+  const version = versions.find((item) => item.id === wanted) ?? versions[0];
+  const choose = (id: string) => window.location.replace(versionHref(id));
   const row = ({ id, note, frozen }: ModelVersion) => {
     const { recall, auroc, iou, falseAlarms, latencyMs } = metrics.get(id) ?? {};
     const name = (
       <>
         {id}
-        <span className="ml-2 font-normal text-dim max-md:hidden">{note}</span>
+        <span className="ml-2 text-dim max-md:hidden">{note}</span>
       </>
     );
     const shared = [
@@ -93,53 +131,46 @@ function Models({ status, run, metrics }: ModelsProps) {
     return {
       key: id,
       selected: id === version?.id,
-      onSelect: () => setChosen(id),
+      onSelect: () => choose(id),
       cells: isPhone ? [name, ...shared] : [name, ...shared, decimal(auroc), decimal(iou), frozen],
     };
   };
-  const files = (
-    <Section title={`${version?.name ?? ""} files`}>
-      <div key={version?.id} className="fade-in">
-        <FileList files={version?.files ?? []} />
-      </div>
-    </Section>
-  );
   const head = ["Version", "Recall", isPhone ? "False" : "False alarms", "Latency"];
-  const plot = { metrics, chosen: version?.id ?? "", onChoose: setChosen };
+  const plot = { metrics, chosen: version?.id ?? "", onChoose: choose };
 
   return (
-    <div className="flex h-full">
-      <section aria-label="Models" className="flex min-w-0 flex-1 flex-col overflow-y-auto">
-        <header className="flex h-11 shrink-0 items-center justify-between border-b border-line px-4 max-md:h-13 max-md:pr-2 max-md:pl-5">
-          <h1 className="text-title font-semibold max-md:text-[17px]">Models</h1>
-          <ThemeButton className="md:hidden" />
-        </header>
-        <div className="flex flex-col max-md:px-5 max-md:pb-6">
-          <Section title="Validation">
+    <section aria-label="Models" className="flex h-full flex-col">
+      <TopBar
+        title={<h1 className={titleClass}>Models</h1>}
+        detail={`${versions.length} detectors`}
+      >
+        <ThemeButton className="md:hidden" />
+      </TopBar>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex max-w-[1080px] flex-col gap-3 px-4 pt-2 pb-8">
+          {version ? (
+            <Summary
+              version={version}
+              metrics={metrics.get(version.id)}
+              isDefault={version.id === status.default_version}
+            />
+          ) : null}
+          <div className="grid gap-3 lg:grid-cols-2">
+            <TestPlot title="Recall" rate={foundRate} from={0.6} to={1} {...plot} />
+            <TestPlot title="False alarms" rate={falseRate} from={0} to={0.3} {...plot} />
+          </div>
+          <Card title="Versions">
             <DataTable
               label="Versions"
               head={isPhone ? head : [...head, "AUROC", "Mask IoU", "Frozen"]}
               rows={versions.map(row)}
             />
-          </Section>
-          <div className="grid border-line lg:grid-cols-2 lg:divide-x lg:divide-line lg:border-b lg:*:border-b-0">
-            <TestPlot title="Recall by test" rate={foundRate} from={0.6} to={1} {...plot} />
-            <TestPlot title="False alarms by test" rate={falseRate} from={0} to={0.3} {...plot} />
-          </div>
+          </Card>
           <Conditions version={plot.chosen} suites={metrics.get(plot.chosen)?.suites ?? {}} />
-          {isWide ? null : files}
           {run ? <DefenseReport run={run} /> : null}
         </div>
-      </section>
-      {isWide ? (
-        <aside
-          aria-label="Files"
-          className="w-[328px] shrink-0 overflow-y-auto border-l border-line"
-        >
-          {files}
-        </aside>
-      ) : null}
-    </div>
+      </div>
+    </section>
   );
 }
 

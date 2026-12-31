@@ -12,10 +12,11 @@ import { useResource } from "../../hooks/use-resource";
 import { cx } from "../../lib/cx";
 import { useIsPhone } from "../../lib/use-media";
 import { Button, IconButton } from "../ui/button";
-import { SwitchField } from "../ui/fields";
 import { Segmented } from "../ui/segmented";
 import { Sheet } from "../ui/sheet";
+import { SidePanel } from "../ui/side-panel";
 import { Loaded, Notice, Spinner } from "../ui/status";
+import { TopBar, titleClass } from "../ui/top-bar";
 import { PathTraceDialog } from "./path-trace-dialog";
 import { firstScene, type SceneSettings, wallFirst } from "./presets";
 import { ScenePanel } from "./scene-panel";
@@ -147,38 +148,49 @@ function Studio({ catalog, gallery }: StudioProps) {
   return (
     <div className="flex h-full">
       <section aria-label="Scene" className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-11 shrink-0 items-center justify-between gap-4 border-b border-line px-4 touch:h-12 max-md:h-13 max-md:pr-2 max-md:pl-5">
-          <h1
-            role="status"
-            className="flex items-center gap-2 text-title font-semibold max-md:text-[17px]"
-          >
-            {vision.frame?.foureyes ? (
+        <TopBar
+          title={
+            <h1 role="status" className="flex shrink-0 items-center gap-2">
+              {vision.frame?.foureyes ? (
+                <span
+                  aria-hidden="true"
+                  className={cx(
+                    "size-2 rounded-full transition-colors duration-200",
+                    vision.frame.foureyes.flagged ? "bg-patch" : "bg-brand",
+                  )}
+                />
+              ) : null}
               <span
-                aria-hidden="true"
+                key={text}
                 className={cx(
-                  "size-2 rounded-full transition-colors duration-200",
-                  vision.frame.foureyes.flagged ? "bg-patch" : "bg-brand",
+                  "fade-in",
+                  titleClass,
+                  vision.frame?.foureyes?.flagged && "text-patch-ink",
                 )}
-              />
-            ) : null}
-            <span
-              key={text}
-              className={cx("fade-in", vision.frame?.foureyes?.flagged && "text-patch-ink")}
-            >
-              {text}
-            </span>
-          </h1>
-          <div className="flex items-center gap-3">
-            {isPhone ? null : cameras}
+              >
+                {text}
+              </span>
+            </h1>
+          }
+          detail={<span ref={telemetry} className="whitespace-pre max-lg:invisible" />}
+        >
+          {isPhone ? (
             <IconButton
               icon={SlidersHorizontal}
+              look="cap"
               label="Options"
-              className="md:hidden"
+              className="rounded-full!"
               onClick={() => setOptionsOpen(true)}
             />
-          </div>
-        </header>
-        <div className="relative isolate min-h-0 flex-1 overflow-hidden bg-stage">
+          ) : (
+            <>
+              {cameras}
+              <span className="mx-1 h-4 w-px bg-line" />
+              {renderButton}
+            </>
+          )}
+        </TopBar>
+        <div className="relative isolate min-h-0 flex-1 overflow-hidden rounded-[10px] bg-stage max-md:rounded-none md:mx-4 md:mb-4 short:mx-2 short:mb-2">
           <div ref={container} className="absolute inset-0 touch-none" />
           <VisionOverlay vision={vision} shown={shown} heatmap={heatmap} />
           {load?.loading ? (
@@ -194,12 +206,25 @@ function Studio({ catalog, gallery }: StudioProps) {
               <Notice title="The scene didn’t load" detail={failure} />
             </div>
           ) : null}
+          {isPhone ? null : (
+            <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-[10px] bg-raised p-1 shadow-(--panel-shadow)">
+              <Button disabled={blocked || vision.live || vision.busy} onClick={vision.detect}>
+                <Scan aria-hidden className="size-4" />
+                Detect
+              </Button>
+              <Button aria-pressed={vision.live} onClick={() => vision.setLive(!vision.live)}>
+                Live
+              </Button>
+              <span className="mx-1 h-4 w-px bg-edge" />
+              {cameraButtons}
+            </div>
+          )}
         </div>
         {isPhone ? (
-          <footer className="flex shrink-0 flex-col gap-2 border-t border-line px-5 pt-2 pb-3">
+          <footer className="flex shrink-0 flex-col gap-2 px-4 pt-3 pb-3">
             <div className="flex items-center justify-between">
               {cameras}
-              <span className="flex">{cameraButtons}</span>
+              <span className="flex gap-1">{cameraButtons}</span>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <Button aria-pressed={vision.live} onClick={() => vision.setLive(!vision.live)}>
@@ -209,35 +234,14 @@ function Studio({ catalog, gallery }: StudioProps) {
               {renderButton}
             </div>
           </footer>
-        ) : (
-          <footer className="flex h-13 shrink-0 items-center gap-2 border-t border-line px-4">
-            <Button disabled={blocked || vision.live || vision.busy} onClick={vision.detect}>
-              <Scan aria-hidden className="size-4" />
-              Detect
-            </Button>
-            {cameraButtons}
-            <span className="ml-2 w-16 touch:w-24">
-              <SwitchField label="Live" checked={vision.live} onChange={vision.setLive} />
-            </span>
-            <span
-              ref={telemetry}
-              className="ml-auto truncate whitespace-pre text-dim tabular-nums max-lg:invisible"
-            />
-            {renderButton}
-          </footer>
-        )}
+        ) : null}
       </section>
       {isPhone ? (
         <Sheet low title="Options" open={optionsOpen} onOpenChange={setOptionsOpen}>
-          <div className="flex flex-col">{panel}</div>
+          <div className="flex flex-col gap-4">{panel}</div>
         </Sheet>
       ) : (
-        <aside
-          aria-label="Options"
-          className="flex w-[328px] shrink-0 flex-col overflow-y-auto border-l border-line max-lg:w-[272px]"
-        >
-          {panel}
-        </aside>
+        <SidePanel label="Options">{panel}</SidePanel>
       )}
       <PathTraceDialog trace={trace} />
     </div>

@@ -1,7 +1,7 @@
 import type { SuiteRates } from "../../api/version-schema";
 import { formatRate, humanize } from "../../lib/format";
 import { Bar } from "../ui/bars";
-import { Section } from "../ui/fields";
+import { Card } from "../ui/fields";
 import { TESTS } from "./metrics";
 
 const NAMES = new Map([
@@ -44,11 +44,11 @@ export function Conditions({ version, suites }: ConditionsProps) {
   if (tests.length === 0) return null;
 
   return (
-    <Section title={`${version} recall by condition`}>
+    <Card title={`${version} recall by condition`}>
       <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2 xl:auto-cols-fr xl:grid-flow-col xl:grid-cols-none">
         {tests.map(({ label, cells }) => (
           <div key={label}>
-            <h3 className="mb-1 text-dim touch:text-[15px]">{label}</h3>
+            <h3 className="mb-1 text-small text-dim touch:text-[15px]">{label}</h3>
             <ul className="tabular-nums touch:text-[15px]">
               {cells.map(({ key, value }) => (
                 <li
@@ -57,13 +57,13 @@ export function Conditions({ version, suites }: ConditionsProps) {
                 >
                   <span className="truncate text-soft">{conditionName(key)}</span>
                   <Bar value={value} color="var(--mark-good)" className="h-2" />
-                  <span className="text-right font-medium text-ink">{formatRate(value)}</span>
+                  <span className="text-right text-ink">{formatRate(value)}</span>
                 </li>
               ))}
             </ul>
           </div>
         ))}
       </div>
-    </Section>
+    </Card>
   );
 }

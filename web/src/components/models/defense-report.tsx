@@ -7,7 +7,8 @@ import type {
   RecipeResult,
 } from "../../api/schema";
 import { formatRate, modelLabel, sentence } from "../../lib/format";
-import { Section, SwitchField } from "../ui/fields";
+import { buttonClass } from "../ui/button";
+import { Card, SwitchField } from "../ui/fields";
 import { DataTable } from "../ui/table";
 
 const SUITES = new Map([
@@ -64,8 +65,8 @@ function SuiteDetail({ suite }: { readonly suite: DefenseSuite }) {
   );
 
   return (
-    <div className="fade-in flex flex-col border-b border-line">
-      <Section title={`${suiteLabel(suite.suite)}, detectors`}>
+    <div className="fade-in flex flex-col gap-3">
+      <Card title={`${suiteLabel(suite.suite)}, detectors`}>
         <DataTable
           label="Detectors"
           head={["Detector", ...RATE_HEAD]}
@@ -74,9 +75,9 @@ function SuiteDetail({ suite }: { readonly suite: DefenseSuite }) {
             cells: [sentence(row.detector), ...rates(row)],
           }))}
         />
-      </Section>
+      </Card>
       {suite.mitigation ? (
-        <Section title="After masking">
+        <Card title="After masking">
           <div className="max-w-52">
             <SwitchField label="All recipes" checked={all} onChange={setAll} />
           </div>
@@ -88,10 +89,10 @@ function SuiteDetail({ suite }: { readonly suite: DefenseSuite }) {
               cells: [recipeName(result), goal, ...attackCells(row)],
             }))}
           />
-        </Section>
+        </Card>
       ) : null}
       {costs.length > 0 ? (
-        <Section title="Cost on clean photos">
+        <Card title="Cost on clean photos">
           <DataTable
             label="Cost on clean photos"
             head={["Recipe", "Model", "Flagged", "Detections", "mAP50", "Person AP50"]}
@@ -107,13 +108,13 @@ function SuiteDetail({ suite }: { readonly suite: DefenseSuite }) {
               ],
             }))}
           />
-        </Section>
+        </Card>
       ) : null}
       {suite.figure_url ? (
         <img
           src={suite.figure_url}
           alt={`${suiteLabel(suite.suite)} detections`}
-          className="w-full"
+          className="card w-full"
         />
       ) : null}
     </div>
@@ -128,8 +129,8 @@ export function DefenseReport({ run }: { readonly run: DefenseRun }) {
   const detectors = Object.values(run.frozen.detectors);
 
   return (
-    <div className="flex flex-col">
-      <Section
+    <div className="flex flex-col gap-3">
+      <Card
         title="Test results"
         action={
           run.report_url ? (
@@ -137,7 +138,7 @@ export function DefenseReport({ run }: { readonly run: DefenseRun }) {
               href={run.report_url}
               target="_blank"
               rel="noreferrer"
-              className="font-medium text-dim transition-colors duration-100 hover:text-ink"
+              className={buttonClass("quiet")}
             >
               Report
             </a>
@@ -157,9 +158,9 @@ export function DefenseReport({ run }: { readonly run: DefenseRun }) {
             ],
           }))}
         />
-      </Section>
+      </Card>
       {suite ? <SuiteDetail key={suite.suite} suite={suite} /> : null}
-      <Section title="Calibration">
+      <Card title="Calibration">
         <DataTable
           label="Calibration"
           head={["Detector", "AUROC", "Mask IoU", "Found at 1%", "Found at 5%"]}
@@ -177,15 +178,15 @@ export function DefenseReport({ run }: { readonly run: DefenseRun }) {
             ],
           }))}
         />
-      </Section>
+      </Card>
       {run.notes.map((note) => (
-        <Section key={note.section} title={note.section}>
+        <Card key={note.section} title={note.section}>
           <ul className="flex max-w-[72ch] flex-col gap-2 text-pretty text-soft">
             {note.items.map((item) => (
               <li key={item}>{item.replaceAll(/[*`]/g, "")}</li>
             ))}
           </ul>
-        </Section>
+        </Card>
       ))}
     </div>
   );

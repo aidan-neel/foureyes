@@ -111,7 +111,7 @@ export function ScenePanel({
           options={SURFACES}
           value={scene.surfaceMode}
           onChange={(surfaceMode) => onChange({ surfaceMode })}
-          className="mb-2"
+          className="py-1.5"
         />
         {POSTER_NUMBERS.map(number)}
       </Section>
@@ -147,16 +147,18 @@ export function ScenePanel({
           }}
         />
         <Collapsible>
-          <CollapsibleTrigger className="group flex h-8 w-full items-center justify-between text-dim transition-colors duration-100 hover:text-ink touch:h-12 touch:text-[15px]">
+          <CollapsibleTrigger className="group flex h-10 w-full items-center justify-between text-ink touch:h-13 touch:text-[15px]">
             Adjust light
             <CaretRight
               size={12}
               aria-hidden
-              className="transition-[rotate] duration-200 group-data-open:rotate-90"
+              className="text-dim transition-[rotate] duration-200 group-data-open:rotate-90"
             />
           </CollapsibleTrigger>
           <CollapsiblePanel>
-            <div className="pt-1">{LIGHT_NUMBERS.map(number)}</div>
+            <div className="divide-y divide-line border-t border-line">
+              {LIGHT_NUMBERS.map(number)}
+            </div>
           </CollapsiblePanel>
         </Collapsible>
       </Section>
