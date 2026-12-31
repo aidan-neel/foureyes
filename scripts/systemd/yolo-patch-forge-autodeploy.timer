@@ -1,0 +1,10 @@
+[Unit]
+Description=Check main for YOLO Patch Forge deploys every minute
+
+[Timer]
+OnStartupSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
