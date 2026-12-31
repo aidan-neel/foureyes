@@ -19,7 +19,7 @@ interface PatchFieldProps {
 }
 
 const rowClass =
-  "-mx-2 flex items-center gap-3 rounded-xl p-2 text-left transition-colors duration-100 hover:bg-field data-open:bg-field max-md:text-[15px] max-md:leading-[22px]";
+  "-mx-2 flex items-center gap-3 rounded-xl p-2 text-left transition-colors duration-100 hover:bg-field data-open:bg-field touch:text-[15px] touch:leading-[22px]";
 
 /** The chosen patch, which opens the full gallery: a popover, or a sheet on phones. */
 export function PatchField({ name, detail, thumb, onPick, onUpload, ...picker }: PatchFieldProps) {
@@ -75,7 +75,8 @@ export function PatchField({ name, detail, thumb, onPick, onUpload, ...picker }:
       <PopoverContent
         side="left"
         align="start"
-        sideOffset={12}
+        sideOffset={20}
+        collisionPadding={16}
         aria-label="Patches"
         className={cx(panelClass, "max-h-[min(560px,80dvh)] w-[332px] overflow-y-auto p-4")}
       >

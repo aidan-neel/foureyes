@@ -4,6 +4,19 @@
 @import "./styles/motion.css";
 @import "./styles/popups.css";
 
+/* Finger-sized controls: phones, and any screen where a finger does the pointing. */
+@custom-variant touch {
+  @media (width < 48rem), (pointer: coarse) {
+    @slot;
+  }
+}
+
+@custom-variant short {
+  @media (width >= 48rem) and (height < 500px) {
+    @slot;
+  }
+}
+
 @theme {
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
   --text-*: initial;

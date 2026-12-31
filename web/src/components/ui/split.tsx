@@ -1,5 +1,6 @@
 import { CaretLeft, CaretRight } from "@phosphor-icons/react";
 import { type ReactNode, useState } from "react";
+import { ShownSpan } from "./boxes";
 
 interface SplitProps {
   readonly left: ReactNode;
@@ -13,9 +14,11 @@ export function Split({ left, right, leftName }: SplitProps) {
 
   return (
     <div className="absolute inset-0 select-none">
-      <div className="absolute inset-0">{right}</div>
+      <div className="absolute inset-0">
+        <ShownSpan value={{ from: position / 100, to: 1 }}>{right}</ShownSpan>
+      </div>
       <div className="absolute inset-0" style={{ clipPath: `inset(0 ${100 - position}% 0 0)` }}>
-        {left}
+        <ShownSpan value={{ from: 0, to: position / 100 }}>{left}</ShownSpan>
       </div>
       <input
         type="range"
@@ -41,7 +44,7 @@ export function Split({ left, right, leftName }: SplitProps) {
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute top-1/2 flex h-8 w-9 -translate-1/2 items-center justify-center rounded-full bg-white text-black transition-[scale] duration-150 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-white peer-active:scale-110 max-md:h-11 max-md:w-12"
+        className="pointer-events-none absolute top-1/2 flex h-8 w-9 -translate-1/2 items-center justify-center rounded-full bg-white text-black transition-[scale] duration-150 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-white peer-active:scale-110 touch:h-11 touch:w-12"
         style={{ left: `clamp(24px, ${position}%, 100% - 24px)` }}
       >
         <CaretLeft size={12} weight="bold" />

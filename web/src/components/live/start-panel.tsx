@@ -29,7 +29,7 @@ export function StreamForm({ onOpen }: { readonly onOpen: (url: string) => void 
         onChange={(event) => setUrl(event.target.value)}
         placeholder="rtsp://"
         aria-label="Stream address"
-        className="h-8 min-w-0 flex-1 rounded-lg bg-field px-3 text-ink outline-none placeholder:text-faint focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-ink max-md:h-11 max-md:rounded-xl max-md:text-[16px]"
+        className="h-8 min-w-0 flex-1 rounded-lg bg-field px-3 text-ink outline-none placeholder:text-faint focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-ink touch:h-11 touch:rounded-xl touch:text-[16px]"
       />
       <Button type="submit" disabled={!url.trim()}>
         Open
@@ -50,7 +50,7 @@ export function StartPanel({ session, onUpload }: StartPanelProps) {
         <h1 className="text-headline font-semibold text-balance text-ink">
           {problem?.title ?? "Try a patch live"}
         </h1>
-        <p className="mt-1 text-pretty text-dim max-md:text-[15px] max-md:leading-[22px]">
+        <p className="mt-1 text-pretty text-dim touch:text-[15px] touch:leading-[22px]">
           {problem?.detail ?? "Point the camera at a person, then tap them."}
         </p>
       </div>

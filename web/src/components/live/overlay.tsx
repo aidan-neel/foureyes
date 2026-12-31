@@ -12,6 +12,20 @@ const MAX_GLIDE_MS = 200;
 
 const glideTime = ({ frameGap }: LiveSession) => Math.min(MAX_GLIDE_MS, Math.round(frameGap ?? 0));
 
+const patchBoxes = ({ frame }: LiveSession): Boxed[] =>
+  frame?.flagged
+    ? frame.tracked_boxes.map((box) => ({
+        key: `patch-${box.track_id}`,
+        box,
+        tone: "patch",
+        label: "Patch",
+      }))
+    : [];
+
+export function PatchOverlay({ size, session }: OverlayProps) {
+  return <Boxes size={size} items={patchBoxes(session)} glideMs={glideTime(session)} />;
+}
+
 interface CameraOverlayProps extends OverlayProps {
   readonly patchScale: number;
   readonly showBoxes: boolean;
@@ -26,7 +40,7 @@ export function CameraOverlay({
   showBoxes,
   onPlace,
 }: CameraOverlayProps) {
-  const { detections, placement, frame } = session;
+  const { detections, placement } = session;
   const patch = placement ? patchSquare(placement, patchScale) : null;
   // The smallest box goes last, so an object in front of a person can still be tapped.
   const seen = showBoxes ? [...detections].sort((a, b) => area(b) - area(a)) : [];
@@ -41,11 +55,7 @@ export function CameraOverlay({
       run: () => onPlace(box),
     },
   }));
-  if (frame?.flagged) {
-    for (const box of frame.tracked_boxes) {
-      items.push({ key: `patch-${box.track_id}`, box, tone: "patch", label: "Patch" });
-    }
-  }
+  items.push(...patchBoxes(session));
 
   return (
     <>

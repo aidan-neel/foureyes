@@ -4,7 +4,7 @@ import type { ComponentProps } from "react";
 import { cx } from "../../lib/cx";
 
 const shape =
-  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 text-body font-medium whitespace-nowrap max-md:h-11 max-md:rounded-xl max-md:px-4 max-md:text-[15px]";
+  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 text-body font-medium whitespace-nowrap touch:h-11 touch:rounded-xl touch:px-4 touch:text-[15px]";
 
 const variants = {
   key: "key-button",
@@ -57,16 +57,12 @@ export function IconButton({
         aria-disabled={disabled}
         onClick={disabled ? undefined : onClick}
         className={cx(
-          "grid size-8 shrink-0 place-items-center rounded-lg text-dim transition-[background-color,color,transform] duration-100 hover:bg-field hover:text-ink active:scale-95 aria-pressed:bg-active aria-pressed:text-ink aria-disabled:opacity-40 max-md:size-11 max-md:rounded-xl",
+          "grid size-8 shrink-0 place-items-center rounded-lg text-dim transition-[background-color,color,transform] duration-100 hover:bg-field hover:text-ink active:scale-95 aria-pressed:bg-active aria-pressed:text-ink aria-disabled:opacity-40 touch:size-11 touch:rounded-xl",
           className,
         )}
         {...props}
       >
-        <Glyph
-          weight={weight}
-          aria-hidden
-          className={cx("size-4 max-md:size-[22px]", glyphClass)}
-        />
+        <Glyph weight={weight} aria-hidden className={cx("size-4 touch:size-[22px]", glyphClass)} />
       </TooltipTrigger>
       <TooltipContent
         side={side}

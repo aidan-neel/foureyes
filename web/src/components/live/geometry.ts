@@ -26,7 +26,6 @@ export interface DetectionRow {
   readonly name: string;
   readonly seen: number | null;
   readonly defended: number | null;
-  readonly isTarget: boolean;
 }
 
 const SAME_OBJECT_IOU = 0.3;
@@ -109,34 +108,39 @@ export function trackDetections(
   });
 }
 
-/** Pairs what YOLO sees with what it sees once the patch is masked. */
+/**
+ * Pairs what YOLO sees with what it sees once the patch is masked. Rows are ordered by name and
+ * place, not by confidence, so they stay put while the scores change.
+ */
 export function detectionRows(
   seen: readonly TrackedDetection[],
   defended: readonly LiveDetection[],
-  target: Target | null,
 ): DetectionRow[] {
   const free = [...defended];
-  const held = target ? bestMatch(target, seen) : null;
-  const rows: DetectionRow[] = seen.map((detection) => {
+  const rows = seen.map((detection) => {
     const match = bestMatch(detection, free);
     if (match) free.splice(free.indexOf(match), 1);
     return {
-      key: detection.key,
       name: detection.class_name,
       seen: detection.confidence,
       defended: match?.confidence ?? null,
-      isTarget: detection === held,
+      left: detection.x1,
     };
   });
-  const hiddenTarget = target && !held ? bestMatch(target, free) : null;
-  const hidden = free.map((detection, index) => ({
-    key: `hidden-${detection.class_name}-${index}`,
+  const hidden = free.map((detection) => ({
     name: detection.class_name,
     seen: null,
     defended: detection.confidence,
-    isTarget: detection === hiddenTarget,
+    left: detection.x1,
   }));
-  return [...hidden, ...rows];
+  const count = new Map<string, number>();
+  return [...hidden, ...rows]
+    .sort((a, b) => a.name.localeCompare(b.name) || a.left - b.left)
+    .map(({ name, seen, defended }) => {
+      const index = count.get(name) ?? 0;
+      count.set(name, index + 1);
+      return { key: `${name}-${index}`, name, seen, defended };
+    });
 }
 
 /** The server fits every frame inside a 640 px square before it reads it. */

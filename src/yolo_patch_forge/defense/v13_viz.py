@@ -354,6 +354,7 @@ def render_heatmap(
     flagged: bool = False,
     tracked_boxes: list[TrackedPatchBox] | None = None,
     phase: float = 0.0,
+    callouts: bool = True,
 ) -> np.ndarray:
     """Render an alive, editorial optical heatmap that preserves clean video pixels identically."""
     if style == "phosphor" and not flagged:
@@ -434,6 +435,8 @@ def render_heatmap(
         phase=phase,
     )
 
+    if not callouts:
+        return blended
     reticles = (
         tracked_boxes
         if tracked_boxes

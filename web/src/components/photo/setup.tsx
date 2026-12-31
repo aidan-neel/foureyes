@@ -85,9 +85,9 @@ function PhotoSetup({ catalog, tester }: SetupProps) {
           type="button"
           disabled={tester.uploading === "photo"}
           onClick={() => fileRef.current?.click()}
-          className="-mr-2 flex h-7 items-center gap-1.5 rounded-lg px-2 font-medium text-dim transition-colors duration-100 hover:bg-field hover:text-ink disabled:opacity-45 max-md:h-11 max-md:text-[15px]"
+          className="-mr-2 flex h-7 items-center gap-1.5 rounded-lg px-2 font-medium text-dim transition-colors duration-100 hover:bg-field hover:text-ink disabled:opacity-45 touch:h-11 touch:text-[15px]"
         >
-          <UploadSimple aria-hidden className="size-3.5 max-md:size-4" />
+          <UploadSimple aria-hidden className="size-3.5 touch:size-4" />
           {tester.uploading === "photo" ? "Uploading" : "Upload"}
         </button>
       }

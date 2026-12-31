@@ -61,6 +61,7 @@ export function usePathTrace() {
   const [capture, setCapture] = useState<Capture | null>(null);
   const [samples, setSamples] = useState<Samples>("32");
   const [busy, setBusy] = useState(false);
+  const [seconds, setSeconds] = useState(0);
   const generation = useRef(0);
   const inFlight = useRef(false);
 
@@ -70,6 +71,17 @@ export function usePathTrace() {
     },
     [],
   );
+
+  useEffect(() => {
+    if (!busy) return;
+    const start = performance.now();
+    setSeconds(0);
+    const timer = setInterval(
+      () => setSeconds(Math.floor((performance.now() - start) / 1000)),
+      250,
+    );
+    return () => clearInterval(timer);
+  }, [busy]);
 
   const run = async (request: StudioPathTraceRequest, getPreview: () => Promise<Blob>) => {
     if (inFlight.current) return;
@@ -94,6 +106,7 @@ export function usePathTrace() {
     samples,
     setSamples,
     busy,
+    seconds,
     render: (shot: Shot) => {
       if (!shot.container.clientWidth || !shot.container.clientHeight) return;
       void run(traceRequest(shot, Number(samples)), () => shot.engine.captureFrameBlob(1280, 0.98));

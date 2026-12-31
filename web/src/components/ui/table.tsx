@@ -20,7 +20,7 @@ export function DataTable({ label, head, rows }: DataTableProps) {
     <div className="no-scrollbar -mx-2 overflow-x-auto max-md:-mx-5 max-md:px-3">
       <table
         aria-label={label}
-        className="w-full text-right whitespace-nowrap tabular-nums max-md:text-[15px]"
+        className="w-full text-right whitespace-nowrap tabular-nums touch:text-[15px]"
       >
         <thead className="text-dim">
           <tr className="h-7">
@@ -36,7 +36,7 @@ export function DataTable({ label, head, rows }: DataTableProps) {
             <tr
               key={key}
               className={cx(
-                "relative h-9 text-soft transition-colors duration-100 max-md:h-12",
+                "relative h-9 text-soft transition-colors duration-100 touch:h-12",
                 onSelect && !selected && "hover:bg-hover",
                 selected && "bg-active",
               )}

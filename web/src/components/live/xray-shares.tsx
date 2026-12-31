@@ -21,7 +21,7 @@ export function XRayShares({ xray }: { readonly xray: LiveXRayPayload }) {
       {BRANCHES.map(({ key, label, swatch }) => {
         const percent = Math.round(Math.max(0, Math.min(1, xray[key])) * 100);
         return (
-          <div key={key} className="flex flex-col gap-1 py-1 max-md:text-[15px]">
+          <div key={key} className="flex flex-col gap-1 py-1 touch:text-[15px]">
             <span className="flex justify-between text-dim">
               {label}
               <span className="font-medium text-ink tabular-nums">{percent}%</span>

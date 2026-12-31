@@ -8,6 +8,14 @@ interface Labelled {
   readonly score?: number | undefined;
 }
 
+/** A share of the width, from 0 to 1. */
+export interface Span {
+  readonly from: number;
+  readonly to: number;
+}
+
+export const WHOLE: Span = { from: 0, to: 1 };
+
 export interface TagSpot {
   readonly left: number;
   readonly top: number;
@@ -49,6 +57,7 @@ export function placeTags(
   items: readonly Labelled[],
   size: FrameSize,
   shown: FrameSize,
+  span: Span,
 ): Map<string, TagSpot> {
   const scale = shown.width / size.width;
   const placed = new Map<string, TagSpot>();
@@ -59,6 +68,8 @@ export function placeTags(
     x2: x2 * scale,
     y2: y2 * scale,
   });
+  const start = span.from * shown.width + 2;
+  const end = span.to * shown.width - 2;
   const taken = items.filter(({ tone }) => tone === "patch").map(({ box }) => onScreen(box));
   const order = items
     .filter(({ label }) => label)
@@ -66,8 +77,10 @@ export function placeTags(
 
   for (const item of order) {
     const width = tagWidth(item);
-    for (const spot of spots(onScreen(item.box), width, item.tone)) {
-      const left = Math.max(2, Math.min(shown.width - width - 2, spot.left));
+    const box = onScreen(item.box);
+    if (box.x2 < start || box.x1 > end || end - start < width) continue;
+    for (const spot of spots(box, width, item.tone)) {
+      const left = Math.max(start, Math.min(end - width, spot.left));
       const rect = { x1: left, y1: spot.top, x2: left + width, y2: spot.top + HEIGHT };
       if (rect.y1 < 2 || rect.y2 > shown.height - 2) continue;
       if (taken.some((other) => overlaps(rect, other))) continue;

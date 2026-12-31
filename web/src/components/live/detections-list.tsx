@@ -7,20 +7,16 @@ const percent = (value: number | null, missing: string) =>
   value === null ? missing : `${Math.round(value * 100)}%`;
 
 export function DetectionsList({ session }: { readonly session: LiveSession }) {
-  const { frame, detections, placement } = session;
+  const { frame, detections } = session;
   const flagged = frame?.flagged ?? false;
-  const rows = detectionRows(
-    detections,
-    frame?.after_detections ?? [],
-    placement?.target ?? null,
-  ).slice(0, 12);
+  const rows = detectionRows(detections, frame?.after_detections ?? []).slice(0, 12);
 
   return (
     <Section title="Detections">
       {rows.length === 0 ? (
-        <p className="py-1 text-dim">{frame ? "Nothing detected" : "Start a camera or photo"}</p>
+        <p className="py-1 text-dim">Nothing detected</p>
       ) : (
-        <table className="w-full table-fixed text-left tabular-nums max-md:text-[15px]">
+        <table className="w-full table-fixed text-left tabular-nums touch:text-[15px]">
           <thead className="text-dim">
             <tr className="h-7">
               <th className="font-normal">Object</th>
@@ -30,7 +26,7 @@ export function DetectionsList({ session }: { readonly session: LiveSession }) {
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.key} className="row-in h-8 max-md:h-11">
+              <tr key={row.key} className="row-in h-8 touch:h-11">
                 <td className="truncate font-medium text-ink capitalize">{row.name}</td>
                 <td
                   className={cx("text-right", row.seen === null ? "text-patch-ink" : "text-soft")}

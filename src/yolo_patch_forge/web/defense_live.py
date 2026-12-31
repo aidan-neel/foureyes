@@ -392,6 +392,7 @@ class LiveDefenseEngine:
             flagged=flagged,
             tracked_boxes=tracked_boxes,
             phase=heat_phase,
+            callouts=opts.draw_boxes,
         )
         xray_payload = (
             render.build_xray_payload(display, xray_res, rect, pixel_threshold=cutoff)

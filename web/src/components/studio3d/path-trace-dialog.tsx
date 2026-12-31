@@ -92,9 +92,9 @@ function Contents({ capture, trace }: { readonly capture: Capture; readonly trac
 
   return (
     <div className="flex min-h-0 flex-1 gap-6 max-md:flex-col max-md:gap-5 max-md:overflow-y-auto">
-      <div className="@container-size grid min-w-0 flex-1 place-items-center max-md:h-[52dvh] max-md:flex-none">
+      <div className="@container min-w-0 flex-1 max-md:flex-none">
         <div
-          className="relative aspect-(--ratio) w-[min(100cqw,calc(100cqh*var(--ratio)))] overflow-hidden rounded-lg bg-stage"
+          className="relative aspect-(--ratio) mx-auto w-[min(100cqw,calc((100dvh-128px)*var(--ratio)))] max-md:w-[min(100cqw,calc(52dvh*var(--ratio)))] overflow-hidden rounded-lg bg-stage"
           style={{ "--ratio": result.width / result.height } as React.CSSProperties}
         >
           <Split
@@ -123,7 +123,7 @@ function Contents({ capture, trace }: { readonly capture: Capture; readonly trac
           />
         </div>
       </div>
-      <div className="flex w-64 shrink-0 flex-col gap-6 overflow-y-auto max-md:w-auto max-md:overflow-visible">
+      <div className="-mr-2 flex max-h-[calc(100dvh-128px)] w-68 shrink-0 flex-col gap-6 overflow-y-auto px-2 max-md:mr-0 max-md:max-h-none max-md:w-auto max-md:px-0 max-md:overflow-visible">
         <Section title="Compare">
           <SelectField label="Left" options={layers} value={layer} onChange={setLayer} />
           <SelectField
@@ -150,7 +150,7 @@ function Contents({ capture, trace }: { readonly capture: Capture; readonly trac
             onChange={trace.setSamples}
           />
           <Button onClick={trace.again} disabled={trace.busy}>
-            {trace.busy ? "Rendering" : "Render again"}
+            {trace.busy ? `Rendering ${trace.seconds} s` : "Render again"}
           </Button>
           <a
             href={result.image_data_url}
@@ -173,7 +173,7 @@ export function PathTraceDialog({ trace }: { readonly trace: PathTrace }) {
       <DialogBackdrop />
       <DialogContent
         initialFocus="content"
-        className="fixed inset-6 m-auto flex h-auto max-h-none w-auto max-w-[1320px] flex-col gap-4 rounded-xl bg-shell p-4 text-ink outline-none max-md:inset-0 max-md:m-0 max-md:h-dvh max-md:max-w-none max-md:rounded-none max-md:px-5 max-md:pt-[calc(8px+env(safe-area-inset-top))] max-md:pb-[calc(16px+env(safe-area-inset-bottom))]"
+        className="fixed inset-6 m-auto flex h-fit max-h-none w-auto max-w-[1320px] flex-col gap-4 rounded-xl bg-shell p-4 text-ink outline-none max-md:inset-0 max-md:m-0 max-md:h-dvh max-md:max-w-none max-md:rounded-none max-md:px-5 max-md:pt-[calc(8px+env(safe-area-inset-top))] max-md:pb-[calc(16px+env(safe-area-inset-bottom))]"
       >
         <div className="flex shrink-0 items-center gap-3">
           <DialogTitle className="text-title font-semibold max-md:text-[17px]">
@@ -184,9 +184,9 @@ export function PathTraceDialog({ trace }: { readonly trace: PathTrace }) {
           </DialogDescription>
           <DialogClose
             aria-label="Close"
-            className="ml-auto grid size-8 place-items-center rounded-lg text-dim transition-colors duration-100 hover:bg-field hover:text-ink max-md:-mr-3 max-md:size-11"
+            className="ml-auto grid size-8 place-items-center rounded-lg text-dim transition-colors duration-100 hover:bg-field hover:text-ink max-md:-mr-3 touch:size-11"
           >
-            <X weight="bold" aria-hidden className="size-3.5 max-md:size-[18px]" />
+            <X weight="bold" aria-hidden className="size-3.5 touch:size-[18px]" />
           </DialogClose>
         </div>
         {capture ? <Contents capture={capture} trace={trace} /> : null}

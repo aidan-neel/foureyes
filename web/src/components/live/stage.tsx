@@ -4,7 +4,7 @@ import { cx } from "../../lib/cx";
 import { Split } from "../ui/split";
 import { frameSize, type Target } from "./geometry";
 import type { Layer } from "./options";
-import { CameraOverlay, DefendedOverlay } from "./overlay";
+import { CameraOverlay, DefendedOverlay, PatchOverlay } from "./overlay";
 import type { LiveSession } from "./use-live-session";
 import { useVideoSize } from "./use-video-size";
 
@@ -79,6 +79,7 @@ export function Stage({
           />
         ) : null}
         {layer === "camera" ? camera : null}
+        {layer === "heatmap" && image ? <PatchOverlay {...boxes} /> : null}
         {layer === "defended" && image && showBoxes ? <DefendedOverlay {...boxes} /> : null}
       </>
     );

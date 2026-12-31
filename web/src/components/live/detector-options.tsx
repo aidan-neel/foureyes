@@ -56,7 +56,7 @@ export function DetectorOptions({ status, options, resolved, onChange }: Detecto
         onChange={(fill) => onChange({ fill })}
       />
       <Collapsible>
-        <CollapsibleTrigger className="group flex h-8 w-full items-center justify-between text-dim transition-colors duration-100 hover:text-ink max-md:h-12 max-md:text-[15px]">
+        <CollapsibleTrigger className="group flex h-8 w-full items-center justify-between text-dim transition-colors duration-100 hover:text-ink touch:h-12 touch:text-[15px]">
           More
           <CaretRight
             size={12}

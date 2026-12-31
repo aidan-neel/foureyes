@@ -42,7 +42,7 @@ export function PatchPicker({ patches, selected, onPick, onUpload }: PatchPicker
   return (
     <div className="flex flex-col gap-4">
       <div className="flex gap-2">
-        <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-field px-2.5 text-dim focus-within:outline-2 focus-within:outline-ink max-md:h-11 max-md:rounded-xl max-md:px-3.5">
+        <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-field px-2.5 text-dim focus-within:outline focus-within:outline-dim touch:h-11 touch:rounded-xl touch:px-3.5">
           <MagnifyingGlass size={14} aria-hidden className="shrink-0" />
           <input
             type="search"
@@ -50,14 +50,14 @@ export function PatchPicker({ patches, selected, onPick, onUpload }: PatchPicker
             placeholder="Search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            className="w-full min-w-0 bg-transparent text-ink outline-none placeholder:text-faint max-md:text-[16px] [&::-webkit-search-cancel-button]:hidden"
+            className="w-full min-w-0 bg-transparent text-ink outline-none placeholder:text-faint touch:text-[16px] [&::-webkit-search-cancel-button]:hidden"
           />
         </label>
         {onUpload ? (
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            className="flex h-8 items-center gap-1.5 rounded-lg bg-field px-3 font-medium text-ink transition-colors duration-100 hover:bg-active max-md:h-11 max-md:rounded-xl max-md:px-4 max-md:text-[15px]"
+            className="flex h-8 items-center gap-1.5 rounded-lg bg-field px-3 font-medium text-ink transition-colors duration-100 hover:bg-active touch:h-11 touch:rounded-xl touch:px-4 touch:text-[15px]"
           >
             <UploadSimple size={14} aria-hidden />
             Upload
@@ -81,7 +81,7 @@ export function PatchPicker({ patches, selected, onPick, onUpload }: PatchPicker
         if (members.length === 0) return null;
         return (
           <section key={title} className="flex flex-col gap-2">
-            <h3 className="font-medium text-dim max-md:text-[15px]">{title}</h3>
+            <h3 className="font-medium text-dim touch:text-[15px]">{title}</h3>
             <div className="grid grid-cols-5 gap-2 max-md:grid-cols-4">
               {members.map((patch) => (
                 <button

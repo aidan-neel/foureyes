@@ -105,10 +105,10 @@ export function LiveView({ active }: { readonly active: boolean }) {
   );
   const details = (
     <>
-      <DetectionsList session={session} />
       {layer === "xray" && session.frame?.xray ? <XRayShares xray={session.frame.xray} /> : null}
       {session.frame ? <ScoreGraph frame={session.frame} history={session.history} /> : null}
       <DetectorOptions status={status} options={options} resolved={resolved} onChange={change} />
+      {session.frame ? <DetectionsList session={session} /> : null}
     </>
   );
 
@@ -125,8 +125,11 @@ export function LiveView({ active }: { readonly active: boolean }) {
           if (file) upload(file);
         }}
       />
-      <section aria-label="Live" className="flex min-w-0 flex-1 flex-col md:gap-3 md:p-4">
-        <header className="flex h-8 shrink-0 items-center justify-between gap-4 max-md:h-13 max-md:pr-2 max-md:pl-5">
+      <section
+        aria-label="Live"
+        className="flex min-w-0 flex-1 flex-col md:gap-3 md:p-4 short:gap-1.5 short:p-2"
+      >
+        <header className="flex h-8 shrink-0 md:touch:h-11 items-center justify-between gap-4 max-md:h-13 max-md:pr-2 max-md:pl-5">
           <LiveStatus session={session} />
           <div className="flex items-center gap-3">
             {isPhone ? <LiveSpeed session={session} /> : running ? layers : null}
@@ -168,7 +171,7 @@ export function LiveView({ active }: { readonly active: boolean }) {
           </>
         ) : null}
         {running && !isPhone ? (
-          <footer className="flex h-8 shrink-0 items-center gap-2">
+          <footer className="flex h-8 shrink-0 touch:h-11 items-center gap-2">
             <Button onClick={stop}>
               <Stop weight="fill" aria-hidden className="size-3.5" />
               Stop

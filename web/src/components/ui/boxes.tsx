@@ -1,7 +1,7 @@
-import { type CSSProperties, useRef } from "react";
+import { type CSSProperties, createContext, use, useRef } from "react";
 import { cx } from "../../lib/cx";
 import { useSize } from "../../lib/use-size";
-import { placeTags } from "./tag-layout";
+import { placeTags, WHOLE } from "./tag-layout";
 
 export interface Rect {
   readonly x1: number;
@@ -15,6 +15,9 @@ export interface FrameSize {
   readonly height: number;
 }
 
+/** The part of the picture that a comparison leaves in view, so that labels stay inside it. */
+export const ShownSpan = createContext(WHOLE);
+
 const percent = (value: number, whole: number) => `${(100 * value) / whole}%`;
 
 export const boxStyle = (box: Rect, size: FrameSize): CSSProperties => ({
@@ -26,9 +29,9 @@ export const boxStyle = (box: Rect, size: FrameSize): CSSProperties => ({
 
 /** White is what YOLO sees, blue is the patch, and green is an object the defense brought back. */
 const boxClass = {
-  seen: "shadow-[inset_0_0_0_1.5px_#fff,0_0_0_0.5px_rgb(0_0_0/0.45)]",
-  patch: "shadow-[inset_0_0_0_2px_var(--patch),0_0_0_0.5px_rgb(0_0_0/0.45)]",
-  back: "shadow-[inset_0_0_0_2px_#34d399,0_0_0_0.5px_rgb(0_0_0/0.45)]",
+  seen: "shadow-[inset_0_0_0_1.5px_#fff,0_0_0_1px_rgb(0_0_0/0.35)]",
+  patch: "shadow-[inset_0_0_0_2px_var(--patch),0_0_0_1px_rgb(0_0_0/0.35)]",
+  back: "shadow-[inset_0_0_0_2px_#34d399,0_0_0_1px_rgb(0_0_0/0.35)]",
   hidden: "border-[1.5px] border-dashed border-white/80",
 } as const;
 
@@ -60,7 +63,7 @@ interface BoxesProps {
 /** Boxes over a picture, with their labels in one layer on top so that no box hides a label. */
 export function Boxes({ size, items, glideMs = 0 }: BoxesProps) {
   const layer = useRef<HTMLDivElement>(null);
-  const tags = placeTags(items, size, useSize(layer));
+  const tags = placeTags(items, size, useSize(layer), use(ShownSpan));
 
   return (
     <div

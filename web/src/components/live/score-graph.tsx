@@ -28,7 +28,7 @@ export function ScoreGraph({ frame, history }: ScoreGraphProps) {
     <Section
       title="Patch score"
       action={
-        <span className="font-medium text-ink tabular-nums max-md:text-[15px]">
+        <span className="font-medium text-ink tabular-nums touch:text-[15px]">
           {formatSigned(frame.score, 1)}
         </span>
       }

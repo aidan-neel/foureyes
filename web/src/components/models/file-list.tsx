@@ -11,7 +11,7 @@ export function FileList({ files }: { readonly files: readonly LiveDownloadFile[
           <a
             href={file.url}
             download={file.filename}
-            className="group flex min-h-11 items-center gap-3 rounded-lg px-2 py-1.5 transition-colors duration-100 hover:bg-field max-md:min-h-14 max-md:text-[15px]"
+            className="group flex min-h-11 items-center gap-3 rounded-lg px-2 py-1.5 transition-colors duration-100 hover:bg-field touch:min-h-14 touch:text-[15px]"
           >
             <span className="min-w-0 flex-1">
               <span className="block font-medium wrap-anywhere text-ink">{file.filename}</span>
@@ -19,7 +19,7 @@ export function FileList({ files }: { readonly files: readonly LiveDownloadFile[
             </span>
             <DownloadSimple
               aria-hidden
-              className="size-4 shrink-0 text-dim transition-colors duration-100 group-hover:text-ink max-md:size-5"
+              className="size-4 shrink-0 text-dim transition-colors duration-100 group-hover:text-ink touch:size-5"
             />
           </a>
         </li>

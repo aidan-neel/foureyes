@@ -124,7 +124,7 @@ function Studio({ catalog, gallery }: StudioProps) {
   );
   const renderButton = (
     <Button variant="key" disabled={blocked} onClick={render}>
-      {trace.busy ? "Rendering" : "Path trace"}
+      {trace.busy ? `Rendering ${trace.seconds} s` : "Path trace"}
     </Button>
   );
   const panel = (
@@ -146,8 +146,11 @@ function Studio({ catalog, gallery }: StudioProps) {
 
   return (
     <div className="flex h-full">
-      <section aria-label="Scene" className="flex min-w-0 flex-1 flex-col md:gap-3 md:p-4">
-        <header className="flex h-8 shrink-0 items-center justify-between gap-4 max-md:h-13 max-md:pr-2 max-md:pl-5">
+      <section
+        aria-label="Scene"
+        className="flex min-w-0 flex-1 flex-col md:gap-3 md:p-4 short:gap-1.5 short:p-2"
+      >
+        <header className="flex h-8 shrink-0 md:touch:h-11 items-center justify-between gap-4 max-md:h-13 max-md:pr-2 max-md:pl-5">
           <h1
             role="status"
             className="flex items-center gap-2 text-title font-semibold max-md:text-[17px]"
@@ -207,18 +210,18 @@ function Studio({ catalog, gallery }: StudioProps) {
             </div>
           </footer>
         ) : (
-          <footer className="flex h-8 shrink-0 items-center gap-2">
+          <footer className="flex h-8 shrink-0 touch:h-11 items-center gap-2">
             <Button disabled={blocked || vision.live || vision.busy} onClick={vision.detect}>
               <Scan aria-hidden className="size-4" />
               Detect
             </Button>
             {cameraButtons}
-            <span className="ml-2 w-16">
+            <span className="ml-2 w-16 touch:w-24">
               <SwitchField label="Live" checked={vision.live} onChange={vision.setLive} />
             </span>
             <span
               ref={telemetry}
-              className="ml-auto truncate whitespace-pre text-dim tabular-nums"
+              className="ml-auto truncate whitespace-pre text-dim tabular-nums max-lg:invisible"
             />
             {renderButton}
           </footer>
