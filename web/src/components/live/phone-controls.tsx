@@ -9,8 +9,7 @@ interface PhoneControlsProps {
   readonly onChoosePatch: () => void;
 }
 
-const sideButton =
-  "grid size-12 place-items-center overflow-hidden rounded-xl bg-field text-ink transition-[scale] duration-150 active:scale-92";
+const sideButton = "cap grid size-12 place-items-center overflow-hidden rounded-full";
 
 export function PhoneControls({ session, patch, onChoosePatch }: PhoneControlsProps) {
   const { placement, canFlip } = session;
@@ -30,7 +29,7 @@ export function PhoneControls({ session, patch, onChoosePatch }: PhoneControlsPr
             type="button"
             aria-label="Remove patch"
             onClick={session.removePatch}
-            className={cx(sideButton, "fade-in bg-transparent text-dim")}
+            className={cx(sideButton, "fade-in")}
           >
             <Trash size={22} aria-hidden />
           </button>
@@ -40,7 +39,7 @@ export function PhoneControls({ session, patch, onChoosePatch }: PhoneControlsPr
         type="button"
         aria-label="Stop"
         onClick={session.stop}
-        className="grid size-[68px] place-items-center rounded-full bg-ink text-shell transition-[scale] duration-150 active:scale-92"
+        className="key grid size-[68px] place-items-center rounded-full"
       >
         <Stop size={26} weight="fill" aria-hidden />
       </button>

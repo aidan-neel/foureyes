@@ -104,7 +104,9 @@ export function useLiveSession({ params, patchScale }: SessionInput) {
         const gap = now - previous;
         return current === null ? gap : current + (gap - current) * GAP_SMOOTHING;
       });
-      setHistory((current) => (moving ? appendSample(current, result) : appendSample([], result)));
+      // The first frame includes loading the model, which would flatten the latency chart.
+      const warmingUp = moving && previous === null;
+      if (!warmingUp) setHistory((current) => appendSample(moving ? current : [], result));
       const newKey = () => {
         nextKey.current += 1;
         return `box-${nextKey.current}`;

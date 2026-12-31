@@ -1,10 +1,11 @@
 import { CaretRight } from "@phosphor-icons/react";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import type { LiveDefenseStatus } from "../../api/schema";
-import { Section, SelectField, SwitchField } from "../ui/fields";
+import { InlineSelect, Section, SelectField, SwitchField } from "../ui/fields";
 import {
   DILATIONS,
   FILLS,
+  GATE_PICKS,
   GATES,
   HEATMAPS,
   type LiveOptions,
@@ -13,33 +14,64 @@ import {
   type ResolvedOptions,
 } from "./options";
 
-interface DetectorOptionsProps {
+export interface DetectorProps {
   readonly status: LiveDefenseStatus | null;
   readonly options: LiveOptions;
   readonly resolved: ResolvedOptions;
   readonly onChange: (change: Partial<LiveOptions>) => void;
 }
 
-export function DetectorOptions({ status, options, resolved, onChange }: DetectorOptionsProps) {
-  const versions = (status?.available_versions ?? []).map(({ id, label }) => ({
+const versionsOf = (status: LiveDefenseStatus | null) =>
+  (status?.available_versions ?? []).map(({ id, label }) => ({
     value: id,
-    label: label.replace(/ \((.+)\)$/, ", $1"),
+    label: label.replace(/ \((.+)\)$/, " $1"),
   }));
-  const modes = MODES.filter((mode) => mode.value !== "haiku" || resolved.version?.has_haiku);
 
+const modesOf = ({ version }: ResolvedOptions) =>
+  MODES.filter((mode) => mode.value !== "haiku" || version?.has_haiku);
+
+/** The choices that matter before a source opens. */
+export function DetectorPicks({ status, options, resolved, onChange }: DetectorProps) {
+  return (
+    <>
+      {resolved.version ? (
+        <InlineSelect
+          label="Version"
+          options={versionsOf(status)}
+          value={resolved.version.id}
+          onChange={(version) => onChange({ version })}
+        />
+      ) : null}
+      <InlineSelect
+        label="Model"
+        options={modesOf(resolved)}
+        value={resolved.mode}
+        onChange={(mode) => onChange({ mode })}
+      />
+      <InlineSelect
+        label="Sensitivity"
+        options={GATE_PICKS}
+        value={options.gate}
+        onChange={(gate) => onChange({ gate })}
+      />
+    </>
+  );
+}
+
+export function DetectorOptions({ status, options, resolved, onChange }: DetectorProps) {
   return (
     <Section title="Detector">
       {resolved.version ? (
         <SelectField
           label="Version"
-          options={versions}
+          options={versionsOf(status)}
           value={resolved.version.id}
           onChange={(version) => onChange({ version })}
         />
       ) : null}
       <SelectField
         label="Model"
-        options={modes}
+        options={modesOf(resolved)}
         value={resolved.mode}
         onChange={(mode) => onChange({ mode })}
       />
@@ -56,15 +88,15 @@ export function DetectorOptions({ status, options, resolved, onChange }: Detecto
         onChange={(fill) => onChange({ fill })}
       />
       <Collapsible>
-        <CollapsibleTrigger className="group flex h-8 w-full items-center justify-between text-dim transition-colors duration-100 hover:text-ink touch:h-12 touch:text-[15px]">
+        <CollapsibleTrigger className="group flex h-10 w-full items-center justify-between text-ink touch:h-13 touch:text-[15px]">
           More
           <CaretRight
             size={12}
             aria-hidden
-            className="transition-[rotate] duration-200 group-data-open:rotate-90"
+            className="text-dim transition-[rotate] duration-200 group-data-open:rotate-90"
           />
         </CollapsibleTrigger>
-        <CollapsiblePanel>
+        <CollapsiblePanel className="divide-y divide-line *:first:border-t *:first:border-line">
           <SelectField
             label="Heatmap"
             options={HEATMAPS}

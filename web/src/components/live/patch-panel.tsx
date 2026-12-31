@@ -51,14 +51,14 @@ export function PatchSizeBar({ scale, onScale }: Pick<PatchPanelProps, "scale" |
       format={asPercent}
       thumbAlignment="edge"
       onValueChange={(next: number) => onScale(next)}
-      className="fade-in absolute inset-x-4 bottom-4 flex h-11 items-center gap-3 rounded-lg bg-shell px-4 text-ink"
+      className="fade-in absolute inset-x-4 bottom-4 flex h-11 items-center gap-3 rounded-full border border-edge bg-raised px-5 text-ink shadow-(--panel-shadow)"
     >
       <SliderControl className="flex h-11 min-w-0 flex-1 items-center">
         <SliderTrack className="relative h-1.5 w-full rounded-full bg-active">
-          <SliderIndicator className="h-full rounded-full bg-brand" />
+          <SliderIndicator className="h-full rounded-full bg-ink" />
           <SliderThumb
             aria-label="Patch size"
-            className="size-6 rounded-full bg-ink has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ink"
+            className="size-6 rounded-full bg-white shadow-[0_0_0_1px_rgb(0_0_0/0.18),0_1px_3px_rgb(0_0_0/0.45)] has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ink"
           />
         </SliderTrack>
       </SliderControl>
@@ -85,7 +85,7 @@ export function PatchPanel({
           <button
             type="button"
             onClick={onRemove}
-            className="fade-in -mr-2 h-7 rounded-lg px-2 font-medium text-dim transition-colors duration-100 hover:bg-field hover:text-ink"
+            className="ghost fade-in rounded-md px-1.5 text-small touch:h-9 touch:px-3 touch:text-body"
           >
             Remove
           </button>

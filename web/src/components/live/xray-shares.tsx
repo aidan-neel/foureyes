@@ -12,7 +12,9 @@ export function XRayShares({ xray }: { readonly xray: LiveXRayPayload }) {
   if (!xray.supported) {
     return (
       <Section title="X-ray">
-        <p className="text-dim">This version only reads color. Use v12 or v13 for all three.</p>
+        <p className="py-2.5 text-dim">
+          This version only reads color. Use v12 or v13 for all three.
+        </p>
       </Section>
     );
   }
@@ -21,10 +23,10 @@ export function XRayShares({ xray }: { readonly xray: LiveXRayPayload }) {
       {BRANCHES.map(({ key, label, swatch }) => {
         const percent = Math.round(Math.max(0, Math.min(1, xray[key])) * 100);
         return (
-          <div key={key} className="flex flex-col gap-1 py-1 touch:text-[15px]">
-            <span className="flex justify-between text-dim">
+          <div key={key} className="flex flex-col gap-1.5 py-2.5 touch:text-[15px]">
+            <span className="flex justify-between text-ink">
               {label}
-              <span className="font-medium text-ink tabular-nums">{percent}%</span>
+              <span className="text-dim tabular-nums">{percent}%</span>
             </span>
             <span className="h-1 overflow-hidden rounded-full bg-active">
               <span

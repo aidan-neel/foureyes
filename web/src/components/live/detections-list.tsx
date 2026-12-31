@@ -19,20 +19,20 @@ export function DetectionsList({ session }: { readonly session: LiveSession }) {
         flagged ? (
           <Key color="var(--mark-good)">Defended</Key>
         ) : (
-          <span className="text-dim tabular-nums">{rows.length || ""}</span>
+          <span className="text-small text-dim tabular-nums">{rows.length || ""}</span>
         )
       }
     >
       {rows.length === 0 ? (
-        <p className="py-1 text-dim">Nothing detected</p>
+        <p className="py-2.5 text-dim">Nothing detected</p>
       ) : (
-        <ul className="flex flex-col gap-2.5">
+        <ul className="flex flex-col gap-2 py-3">
           {rows.map(({ key, name, seen, defended }) => (
             <li
               key={key}
-              className="grid grid-cols-[104px_1fr_auto] items-center gap-3 max-lg:md:grid-cols-[84px_1fr_auto] max-lg:md:gap-2 tabular-nums touch:text-[15px]"
+              className="grid grid-cols-[92px_1fr_auto] items-center gap-3 max-lg:md:grid-cols-[84px_1fr_auto] max-lg:md:gap-2 tabular-nums touch:text-[15px]"
             >
-              <span className="flex min-w-0 items-center gap-2 font-medium text-ink capitalize">
+              <span className="flex min-w-0 items-center gap-2 text-ink capitalize">
                 <span
                   className="size-2 shrink-0 rounded-[2px]"
                   style={{ backgroundColor: classColor(name) }}

@@ -35,8 +35,13 @@ export const DEFAULT_OPTIONS: LiveOptions = {
   temporal: true,
 };
 
-export const LAYERS = ["camera", "defended", "heatmap", "xray"] as const;
-export type Layer = (typeof LAYERS)[number];
+export const LAYERS = [
+  { value: "camera", label: "Camera" },
+  { value: "defended", label: "Defended" },
+  { value: "heatmap", label: "Heatmap" },
+  { value: "xray", label: "X-ray" },
+] as const;
+export type Layer = (typeof LAYERS)[number]["value"];
 
 export const MODES: readonly Option<LiveMode>[] = [
   { value: "cascade", label: "Fable" },
@@ -46,6 +51,12 @@ export const MODES: readonly Option<LiveMode>[] = [
 
 export const GATES: readonly Option<LiveGate>[] = [
   { value: "recall", label: "High" },
+  { value: "strict", label: "Strict" },
+];
+
+/** The same two where no label stands beside them. */
+export const GATE_PICKS: readonly Option<LiveGate>[] = [
+  { value: "recall", label: "High sensitivity" },
   { value: "strict", label: "Strict" },
 ];
 

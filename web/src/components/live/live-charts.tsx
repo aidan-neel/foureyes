@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { formatMs, formatSigned } from "../../lib/format";
 import { useCalm } from "../../lib/use-calm";
+import { Stat } from "../ui/fields";
 import { TimeChart } from "../ui/time-chart";
 import { HISTORY_LENGTH } from "./options";
 import type { LiveSession } from "./use-live-session";
@@ -9,12 +10,17 @@ interface ChartProps {
   readonly session: LiveSession;
 }
 
-function ChartHead({ title, children }: { readonly title: string; readonly children: ReactNode }) {
+interface FrameProps {
+  readonly stats: ReactNode;
+  readonly children: ReactNode;
+}
+
+function ChartCard({ stats, children }: FrameProps) {
   return (
-    <div className="flex items-baseline justify-between gap-3">
-      <h2 className="font-semibold text-ink">{title}</h2>
-      <span className="text-title font-semibold text-ink tabular-nums">{children}</span>
-    </div>
+    <section className="card flex min-h-0 min-w-0 flex-1 flex-col gap-1 pt-3 pr-2 pb-2 pl-4">
+      <dl className="flex gap-8">{stats}</dl>
+      {children}
+    </section>
   );
 }
 
@@ -24,8 +30,14 @@ export function ScoreChart({ session }: ChartProps) {
   const { frame } = useCalm(session);
   const { history } = session;
   return (
-    <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-1">
-      <ChartHead title="Patch score">{frame ? signed(frame.score) : ""}</ChartHead>
+    <ChartCard
+      stats={
+        <>
+          <Stat label="Patch score">{frame ? signed(frame.score) : "–"}</Stat>
+          <Stat label="Limit">{frame ? signed(frame.threshold) : "–"}</Stat>
+        </>
+      }
+    >
       <TimeChart
         label="Patch score"
         values={history.map(({ score }) => score)}
@@ -36,15 +48,21 @@ export function ScoreChart({ session }: ChartProps) {
         overColor="var(--mark-patch)"
         className="flex-1"
       />
-    </section>
+    </ChartCard>
   );
 }
 
 export function LatencyChart({ session }: ChartProps) {
-  const { frame } = useCalm(session);
+  const { frame, frameGap } = useCalm(session);
   return (
-    <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-1">
-      <ChartHead title="Latency">{frame ? formatMs(frame.latency_ms) : ""}</ChartHead>
+    <ChartCard
+      stats={
+        <>
+          <Stat label="Latency">{frame ? formatMs(frame.latency_ms) : "–"}</Stat>
+          <Stat label="FPS">{frameGap ? Math.round(1000 / frameGap) : "–"}</Stat>
+        </>
+      }
+    >
       <TimeChart
         label="Latency"
         values={session.history.map(({ latency }) => latency)}
@@ -54,6 +72,6 @@ export function LatencyChart({ session }: ChartProps) {
         color="var(--mark-person)"
         className="flex-1"
       />
-    </section>
+    </ChartCard>
   );
 }

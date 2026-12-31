@@ -1,7 +1,8 @@
 import { cx } from "../../lib/cx";
-import { formatMs, formatRate, formatSigned } from "../../lib/format";
+import { formatMs, formatSigned } from "../../lib/format";
 import { useCalm } from "../../lib/use-calm";
 import { Spinner } from "../ui/status";
+import { titleClass } from "../ui/top-bar";
 import type { LiveSession } from "./use-live-session";
 
 function statusText({ source, frame, failure }: LiveSession) {
@@ -19,10 +20,7 @@ export function LiveStatus({ session }: { readonly session: LiveSession }) {
     <p
       role="status"
       title={session.failure ?? undefined}
-      className={cx(
-        "flex min-w-0 items-center gap-2 text-title font-semibold max-md:text-[17px]",
-        found && "text-patch-ink",
-      )}
+      className="flex shrink-0 items-center gap-2"
     >
       {session.source === "none" ? null : !session.frame && !session.failure ? (
         <Spinner small />
@@ -36,42 +34,21 @@ export function LiveStatus({ session }: { readonly session: LiveSession }) {
           )}
         />
       )}
-      <span key={text} className="fade-in truncate">
+      <span key={text} className={cx("fade-in", titleClass, found && "text-patch-ink")}>
         {text}
       </span>
     </p>
   );
 }
 
-function Metric({ label, value }: { readonly label: string; readonly value: string }) {
-  return (
-    <span className="flex items-baseline gap-1.5">
-      <span className="text-dim">{label}</span>
-      <span className="font-semibold text-ink">{value}</span>
-    </span>
-  );
-}
-
-export function LiveSpeed({ session }: { readonly session: LiveSession }) {
+export function LiveMetrics({ session }: { readonly session: LiveSession }) {
   const { frame, frameGap } = useCalm(session);
   if (!frame) return null;
   return (
-    <p className="flex gap-3 whitespace-nowrap text-dim tabular-nums">
+    <span className="fade-in flex gap-3 whitespace-nowrap">
       {frameGap ? <span>{Math.round(1000 / frameGap)} FPS</span> : null}
       <span>{formatMs(frame.latency_ms)}</span>
-    </p>
-  );
-}
-
-export function LiveMetrics({ session }: { readonly session: LiveSession }) {
-  const { frame, frameGap, detections } = useCalm(session);
-  if (!frame) return null;
-  return (
-    <p className="fade-in flex gap-5 whitespace-nowrap tabular-nums max-xl:gap-3">
-      {frameGap ? <Metric label="FPS" value={`${Math.round(1000 / frameGap)}`} /> : null}
-      <Metric label="Objects" value={`${detections.length}`} />
-      <Metric label="Masked" value={formatRate(frame.mask_frac)} />
-      <Metric label="Limit" value={formatSigned(frame.threshold, 1)} />
-    </p>
+      <span className="md:hidden">{formatSigned(frame.score, 1)}</span>
+    </span>
   );
 }

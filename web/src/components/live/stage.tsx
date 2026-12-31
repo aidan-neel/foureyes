@@ -21,7 +21,7 @@ interface StageProps {
   readonly children?: ReactNode;
 }
 
-export const layerImage = (frame: LiveFrameResponse | null, layer: Layer) => {
+const layerImage = (frame: LiveFrameResponse | null, layer: Layer) => {
   if (!frame) return null;
   if (layer === "defended") return frame.after_jpeg_b64;
   if (layer === "heatmap") return frame.heatmap_jpeg_b64;
@@ -89,14 +89,14 @@ export function Stage({
   return (
     <div
       className={cx(
-        "@container-size relative grid min-h-0 flex-1 place-items-center bg-stage",
+        "@container-size relative grid min-h-0 flex-1 place-items-center",
         size.width < size.height && "max-md:items-start",
       )}
     >
       <div
         style={style}
         className={cx(
-          "relative aspect-(--ratio) w-[min(100cqw,calc(100cqh*var(--ratio)))] overflow-hidden bg-stage",
+          "relative aspect-(--ratio) w-[min(100cqw,calc(100cqh*var(--ratio)))] overflow-hidden rounded-[10px] bg-stage max-md:rounded-none",
           source === "none" ? "invisible" : "stage-in",
         )}
       >
