@@ -1,25 +1,26 @@
-import { Broadcast, Image as ImageIcon, VideoCamera } from "@phosphor-icons/react";
+import { Image as ImageIcon, VideoCamera } from "@phosphor-icons/react";
 import { type FormEvent, useState } from "react";
+import type { GalleryPhoto } from "../../api/photoreal-schema";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/status";
 import type { LiveSession } from "./use-live-session";
 
 interface StartPanelProps {
   readonly session: LiveSession;
+  readonly samples: readonly GalleryPhoto[];
   readonly onUpload: () => void;
+  readonly onSample: (id: string) => void;
 }
 
-export function StreamForm({ onOpen }: { readonly onOpen: (url: string) => void }) {
+function StreamForm({ onOpen }: { readonly onOpen: (url: string) => void }) {
   const [url, setUrl] = useState("");
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (url.trim()) onOpen(url.trim());
   };
   return (
-    <form onSubmit={submit} className="fade-in flex w-full gap-2">
+    <form onSubmit={submit} className="flex w-full gap-2">
       <input
-        // biome-ignore lint/a11y/noAutofocus: opened by its own button, and the field is the whole form.
-        autoFocus
         type="text"
         inputMode="url"
         autoCapitalize="none"
@@ -29,7 +30,7 @@ export function StreamForm({ onOpen }: { readonly onOpen: (url: string) => void 
         onChange={(event) => setUrl(event.target.value)}
         placeholder="rtsp://"
         aria-label="Stream address"
-        className="h-8 min-w-0 flex-1 rounded-lg bg-field px-3 text-ink outline-none placeholder:text-faint focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-ink touch:h-11 touch:rounded-xl touch:text-[16px]"
+        className="h-8 min-w-0 flex-1 rounded-md border border-line bg-field px-3 text-ink outline-none placeholder:text-faint focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-brand touch:h-11 touch:rounded-lg touch:text-[16px]"
       />
       <Button type="submit" disabled={!url.trim()}>
         Open
@@ -38,46 +39,61 @@ export function StreamForm({ onOpen }: { readonly onOpen: (url: string) => void 
   );
 }
 
-export function StartPanel({ session, onUpload }: StartPanelProps) {
-  const [askingStream, setAskingStream] = useState(false);
+export function StartPanel({ session, samples, onUpload, onSample }: StartPanelProps) {
   const { problem, starting } = session;
 
   return (
-    <div className="view-in absolute inset-0 flex flex-col items-center justify-center gap-5 px-5 text-center max-md:pb-4 md:rounded-[10px] md:bg-shell">
-      <div className="max-md:my-auto">
-        <h1 className="text-headline font-semibold text-balance text-ink">
-          {problem?.title ?? "Try a patch live"}
+    <div className="absolute inset-0 grid grid-cols-[minmax(260px,340px)_1fr] bg-canvas max-md:block max-md:overflow-y-auto short:grid-cols-[240px_1fr]">
+      <div className="flex flex-col gap-2 p-6 max-md:p-5 short:gap-1.5 short:overflow-y-auto short:p-3">
+        <h1 className="text-headline font-semibold text-balance text-ink short:text-title">
+          {problem?.title ?? "Find patches live"}
         </h1>
-        <p className="mt-1 text-pretty text-dim touch:text-[15px] touch:leading-[22px]">
-          {problem?.detail ?? "Point the camera at a person, then tap them."}
-        </p>
-      </div>
-      <div className="flex w-full flex-col gap-2 md:max-w-62">
+        {problem ? (
+          <p className="text-pretty text-soft touch:text-[15px] touch:leading-[22px]">
+            {problem.detail}
+          </p>
+        ) : null}
         <Button
           variant="key"
           aria-busy={starting}
           onClick={starting ? undefined : () => void session.startCamera()}
+          className="mt-3 h-11 max-md:h-13"
         >
           {starting ? (
             <Spinner small />
           ) : (
-            <VideoCamera weight="fill" aria-hidden className="size-4" />
+            <VideoCamera weight="fill" aria-hidden className="size-4.5" />
           )}
           {starting ? "Starting" : problem ? "Try again" : "Start camera"}
         </Button>
-        <Button className="md:bg-raised" onClick={onUpload}>
-          <ImageIcon aria-hidden className="size-4" />
+        <Button className="h-11" onClick={onUpload}>
+          <ImageIcon aria-hidden className="size-4.5" />
           Upload photo
         </Button>
-        {askingStream ? (
+        <h2 className="mt-4 font-semibold text-ink short:hidden">Stream</h2>
+        <div className="short:hidden">
           <StreamForm onOpen={(url) => void session.openStream(url)} />
-        ) : (
-          <Button variant="plain" onClick={() => setAskingStream(true)}>
-            <Broadcast aria-hidden className="size-4" />
-            Open stream
-          </Button>
-        )}
+        </div>
       </div>
+      <section
+        aria-label="Samples"
+        className="flex min-h-0 flex-col gap-3 border-line p-6 md:border-l md:overflow-y-auto max-md:border-t max-md:p-5 short:p-3"
+      >
+        <h2 className="font-semibold text-ink">Samples</h2>
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(132px,1fr))] gap-1.5 max-md:grid-cols-3">
+          {samples.map(({ id, label, thumb_url }) => (
+            <button
+              key={id}
+              type="button"
+              aria-label={label}
+              onClick={() => onSample(id)}
+              className="aspect-square overflow-hidden rounded-md bg-field transition-[filter] duration-100 hover:brightness-115"
+            >
+              <img src={thumb_url} alt="" loading="lazy" className="size-full object-cover" />
+            </button>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }

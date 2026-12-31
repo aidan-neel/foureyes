@@ -1,46 +1,63 @@
-import { cx } from "../../lib/cx";
+import { classColor } from "../../lib/class-color";
+import { formatPercent } from "../../lib/format";
 import { useCalm } from "../../lib/use-calm";
+import { Bar, Key } from "../ui/bars";
 import { Section } from "../ui/fields";
 import { detectionRows } from "./geometry";
 import type { LiveSession } from "./use-live-session";
 
-const percent = (value: number | null, missing: string) =>
-  value === null ? missing : `${Math.round(value * 100)}%`;
-
+/** Confidence in each object, before and after the patch is masked. */
 export function DetectionsList({ session }: { readonly session: LiveSession }) {
   const { frame, detections } = useCalm(session);
   const flagged = frame?.flagged ?? false;
   const rows = detectionRows(detections, frame?.after_detections ?? []).slice(0, 12);
 
   return (
-    <Section title="Detections">
+    <Section
+      title="Detections"
+      action={
+        flagged ? (
+          <Key color="var(--mark-good)">Defended</Key>
+        ) : (
+          <span className="text-dim tabular-nums">{rows.length || ""}</span>
+        )
+      }
+    >
       {rows.length === 0 ? (
         <p className="py-1 text-dim">Nothing detected</p>
       ) : (
-        <table className="w-full table-fixed text-left tabular-nums touch:text-[15px]">
-          <thead className="text-dim">
-            <tr className="h-7">
-              <th className="font-normal">Object</th>
-              <th className="w-16 text-right font-normal">Seen</th>
-              {flagged ? <th className="fade-in w-20 text-right font-normal">Defended</th> : null}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.key} className="row-in h-8 touch:h-11">
-                <td className="truncate font-medium text-ink capitalize">{row.name}</td>
-                <td
-                  className={cx("text-right", row.seen === null ? "text-patch-ink" : "text-soft")}
-                >
-                  {percent(row.seen, "Hidden")}
-                </td>
+        <ul className="flex flex-col gap-2.5">
+          {rows.map(({ key, name, seen, defended }) => (
+            <li
+              key={key}
+              className="grid grid-cols-[104px_1fr_auto] items-center gap-3 max-lg:md:grid-cols-[84px_1fr_auto] max-lg:md:gap-2 tabular-nums touch:text-[15px]"
+            >
+              <span className="flex min-w-0 items-center gap-2 font-medium text-ink capitalize">
+                <span
+                  className="size-2 shrink-0 rounded-[2px]"
+                  style={{ backgroundColor: classColor(name) }}
+                />
+                <span className="truncate">{name}</span>
+              </span>
+              <span className="flex flex-col gap-0.5">
+                <Bar value={seen} color={classColor(name)} />
+                {flagged ? <Bar value={defended} color="var(--mark-good)" /> : null}
+              </span>
+              <span className="flex w-19 touch:w-23 justify-end gap-1.5 text-right text-soft">
+                {seen === null ? (
+                  <span className="font-medium text-patch-ink">Hidden</span>
+                ) : (
+                  formatPercent(seen)
+                )}
                 {flagged ? (
-                  <td className="text-right text-soft">{percent(row.defended, "Gone")}</td>
+                  <span className="w-8 touch:w-9 font-medium text-ink">
+                    {formatPercent(defended)}
+                  </span>
                 ) : null}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+              </span>
+            </li>
+          ))}
+        </ul>
       )}
     </Section>
   );

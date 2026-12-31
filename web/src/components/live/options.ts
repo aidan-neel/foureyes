@@ -113,11 +113,16 @@ export function frameParams(
 export interface ScoreSample {
   readonly id: number;
   readonly score: number;
+  readonly latency: number;
 }
 
-const HISTORY_LENGTH = 60;
+export const HISTORY_LENGTH = 90;
 
 export function appendSample(history: readonly ScoreSample[], frame: LiveFrameResponse) {
-  const sample = { id: (history.at(-1)?.id ?? 0) + 1, score: frame.score };
+  const sample = {
+    id: (history.at(-1)?.id ?? 0) + 1,
+    score: frame.score,
+    latency: frame.latency_ms,
+  };
   return [...history.slice(1 - HISTORY_LENGTH), sample];
 }

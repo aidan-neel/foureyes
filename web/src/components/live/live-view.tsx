@@ -5,21 +5,22 @@ import {
   Stop,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getLiveDefenseStatus, getPhotorealCatalog } from "../../api/client";
+import { getLiveDefenseStatus, getPhotorealCatalog, photoUrl } from "../../api/client";
 import { useAwake } from "../../hooks/use-awake";
 import { useResource } from "../../hooks/use-resource";
 import { useIsPhone } from "../../lib/use-media";
 import { PatchPicker } from "../patches/patch-picker";
 import { Button, IconButton } from "../ui/button";
-import { Segmented } from "../ui/segmented";
 import { Sheet } from "../ui/sheet";
 import { Notice } from "../ui/status";
 import { reportFailure } from "../ui/toaster";
 import { DetectionsList } from "./detections-list";
 import { DetectorOptions } from "./detector-options";
 import type { LivePatch, Target } from "./geometry";
+import { LayerTiles } from "./layer-tiles";
+import { LatencyChart, ScoreChart } from "./live-charts";
 import { fromFile, fromGallery } from "./live-patch";
-import { LiveSpeed, LiveStatus } from "./live-status";
+import { LiveMetrics, LiveSpeed, LiveStatus } from "./live-status";
 import {
   DEFAULT_OPTIONS,
   frameParams,
@@ -29,24 +30,17 @@ import {
 } from "./options";
 import { PATCH_SCALE, PatchPanel, PatchSizeBar } from "./patch-panel";
 import { PhoneControls } from "./phone-controls";
-import { ScoreGraph } from "./score-graph";
 import { Stage } from "./stage";
 import { StartPanel } from "./start-panel";
 import { useLiveSession } from "./use-live-session";
 import { XRayShares } from "./xray-shares";
-
-const LAYER_OPTIONS = [
-  { value: "camera", label: "Camera" },
-  { value: "defended", label: "Defended" },
-  { value: "heatmap", label: "Heatmap" },
-  { value: "xray", label: "X-ray" },
-] as const;
 
 export function LiveView({ active }: { readonly active: boolean }) {
   const { state: statusState } = useResource(getLiveDefenseStatus);
   const { state: catalogState } = useResource(getPhotorealCatalog);
   const status = statusState.status === "ready" ? statusState.data : null;
   const patches = catalogState.status === "ready" ? catalogState.data.patches : [];
+  const samples = catalogState.status === "ready" ? catalogState.data.photos : [];
   const isPhone = useIsPhone();
 
   const [options, setOptions] = useState<LiveOptions>(DEFAULT_OPTIONS);
@@ -103,15 +97,21 @@ export function LiveView({ active }: { readonly active: boolean }) {
     else reportFailure("Use a JPEG or PNG");
   };
 
-  const layers = (
-    <Segmented label="Layer" options={LAYER_OPTIONS} value={layer} onChange={setLayer} />
-  );
+  const openSample = async (id: string) => {
+    try {
+      const response = await fetch(photoUrl(id));
+      if (!response.ok) throw new Error(`Status ${response.status}`);
+      void session.openPhoto(new File([await response.blob()], id));
+    } catch (cause) {
+      reportFailure("Photo didn’t open", cause);
+    }
+  };
+
   const details = (
     <>
-      {layer === "xray" && session.frame?.xray ? <XRayShares xray={session.frame.xray} /> : null}
-      {session.frame ? <ScoreGraph frame={session.frame} history={session.history} /> : null}
-      <DetectorOptions status={status} options={options} resolved={resolved} onChange={change} />
       {session.frame ? <DetectionsList session={session} /> : null}
+      {layer === "xray" && session.frame?.xray ? <XRayShares xray={session.frame.xray} /> : null}
+      <DetectorOptions status={status} options={options} resolved={resolved} onChange={change} />
     </>
   );
 
@@ -128,22 +128,46 @@ export function LiveView({ active }: { readonly active: boolean }) {
           if (file) upload(file);
         }}
       />
-      <section
-        aria-label="Live"
-        className="flex min-w-0 flex-1 flex-col md:gap-3 md:p-4 short:gap-1.5 short:p-2"
-      >
-        <header className="flex h-8 shrink-0 md:touch:h-11 items-center justify-between gap-4 max-md:h-13 max-md:pr-2 max-md:pl-5">
-          <LiveStatus session={session} />
-          <div className="flex items-center gap-3">
-            {isPhone ? <LiveSpeed session={session} /> : running ? layers : null}
-            <IconButton
-              icon={SlidersHorizontal}
-              label="Options"
-              className="md:hidden"
-              onClick={() => setSheet("options")}
-            />
-          </div>
-        </header>
+      <section aria-label="Live" className="flex min-w-0 flex-1 flex-col">
+        {running ? (
+          <header className="flex h-11 shrink-0 items-center justify-between gap-4 border-b border-line px-4 touch:h-12 max-md:h-13 max-md:pr-2">
+            <LiveStatus session={session} />
+            {isPhone ? (
+              <div className="flex items-center gap-2">
+                <LiveSpeed session={session} />
+                <IconButton
+                  icon={SlidersHorizontal}
+                  label="Options"
+                  onClick={() => setSheet("options")}
+                />
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <LiveMetrics session={session} />
+                <span className="mx-2 h-5 w-px bg-line" />
+                {layer === "camera" ? null : (
+                  <IconButton
+                    icon={SquareSplitHorizontal}
+                    label="Compare"
+                    aria-pressed={compare}
+                    onClick={() => setCompare(!compare)}
+                  />
+                )}
+                {session.canFlip ? (
+                  <IconButton
+                    icon={CameraRotate}
+                    label="Next camera"
+                    onClick={() => void session.flipCamera()}
+                  />
+                ) : null}
+                <Button onClick={stop}>
+                  <Stop weight="fill" aria-hidden className="size-3.5" />
+                  Stop
+                </Button>
+              </div>
+            )}
+          </header>
+        ) : null}
         <Stage
           session={session}
           layer={layer}
@@ -155,21 +179,29 @@ export function LiveView({ active }: { readonly active: boolean }) {
             !isPhone ? null : placement ? (
               <PatchSizeBar scale={patchScale} onScale={setPatchScale} />
             ) : session.frame && layer === "camera" && source !== "stream" ? (
-              <p className="fade-in pointer-events-none absolute inset-x-0 bottom-4 mx-auto w-fit rounded-full bg-shell px-4 py-2.5 text-[15px] font-medium text-ink">
+              <p className="fade-in pointer-events-none absolute inset-x-0 bottom-3 mx-auto w-fit rounded-md bg-black/75 px-3 py-2 text-[15px] font-medium text-white">
                 Tap a person
               </p>
             ) : null
           }
         >
           {running ? null : (
-            <StartPanel session={session} onUpload={() => fileRef.current?.click()} />
+            <StartPanel
+              session={session}
+              samples={samples}
+              onUpload={() => fileRef.current?.click()}
+              onSample={(id) => void openSample(id)}
+            />
           )}
         </Stage>
         {running && isPhone ? (
           <>
-            <div className="view-in no-scrollbar flex shrink-0 justify-center overflow-x-auto px-2 py-2">
-              {layers}
-            </div>
+            <LayerTiles
+              session={session}
+              layer={layer}
+              onChange={setLayer}
+              className="h-22 shrink-0 grid-cols-4 p-2"
+            />
             <PhoneControls
               session={session}
               patch={patch}
@@ -178,40 +210,24 @@ export function LiveView({ active }: { readonly active: boolean }) {
           </>
         ) : null}
         {running && !isPhone ? (
-          <footer className="view-in flex h-8 shrink-0 touch:h-11 items-center gap-2">
-            <Button onClick={stop}>
-              <Stop weight="fill" aria-hidden className="size-3.5" />
-              Stop
-            </Button>
-            {session.canFlip ? (
-              <IconButton
-                icon={CameraRotate}
-                label="Next camera"
-                side="top"
-                onClick={() => void session.flipCamera()}
-              />
-            ) : null}
-            {layer === "camera" ? null : (
-              <Button
-                variant="plain"
-                aria-pressed={compare}
-                onClick={() => setCompare(!compare)}
-                className="fade-in aria-pressed:bg-active aria-pressed:text-ink"
-              >
-                <SquareSplitHorizontal aria-hidden className="size-4" />
-                Compare
-              </Button>
-            )}
-            <span className="ml-auto">
-              <LiveSpeed session={session} />
-            </span>
-          </footer>
+          <div className="flex h-54 shrink-0 gap-5 border-t border-line p-3 pr-4 short:h-24 short:p-2">
+            <LayerTiles
+              session={session}
+              layer={layer}
+              onChange={setLayer}
+              className="w-76 shrink-0 grid-cols-2 grid-rows-2 short:grid-cols-4 short:grid-rows-1"
+            />
+            <ScoreChart session={session} />
+            <div className="flex min-w-0 flex-1 max-xl:hidden">
+              <LatencyChart session={session} />
+            </div>
+          </div>
         ) : null}
       </section>
       {isPhone ? null : (
         <aside
           aria-label="Details"
-          className="flex w-[304px] shrink-0 flex-col gap-6 overflow-y-auto p-4 shadow-[-0.5px_0_0_var(--line)] max-lg:w-[272px]"
+          className="flex w-[328px] shrink-0 flex-col overflow-y-auto border-l border-line max-lg:w-[280px]"
         >
           <PatchPanel
             patches={patches}
@@ -232,7 +248,14 @@ export function LiveView({ active }: { readonly active: boolean }) {
         open={isPhone && sheet === "options"}
         onOpenChange={(open) => setSheet(open ? "options" : null)}
       >
-        <div className="flex flex-col gap-6">{details}</div>
+        <div className="flex flex-col">
+          {session.frame ? (
+            <div className="flex h-36 pt-1 pb-3">
+              <ScoreChart session={session} />
+            </div>
+          ) : null}
+          {details}
+        </div>
       </Sheet>
       <Sheet
         title="Patches"

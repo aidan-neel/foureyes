@@ -28,6 +28,7 @@ import {
   studioPathTraceRequestSchema,
   studioPathTraceResponseSchema,
 } from "./studio3d-schema";
+import { operatingPointsSchema } from "./version-schema";
 
 async function errorDetail(response: Response): Promise<string> {
   const fallback =
@@ -57,7 +58,11 @@ async function request<T>(path: string, schema: z.ZodType<T>, init?: RequestInit
 
 export const getHealth = () => request("/healthz", healthSchema);
 
+export const getOperatingPoints = (url: string) => request(url, operatingPointsSchema);
+
 export const getDefense = () => request("/api/defense", defenseSchema);
+
+export const photoUrl = (id: string) => `/api/photoreal/photos/${encodeURIComponent(id)}/image`;
 
 export const getPhotorealCatalog = () => request("/api/photoreal/catalog", catalogSchema);
 
