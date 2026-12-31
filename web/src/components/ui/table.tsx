@@ -36,24 +36,20 @@ export function DataTable({ label, head, rows }: DataTableProps) {
             <tr
               key={key}
               className={cx(
-                "relative h-9 text-soft transition-colors duration-100 touch:h-12",
+                "relative h-9 border-t border-line text-soft transition-colors duration-100 touch:h-12",
                 onSelect && !selected && "hover:bg-hover",
-                selected && "bg-active",
+                selected && "bg-field shadow-[inset_2px_0_0_var(--brand)]",
               )}
             >
               {cells.map((cell, index) =>
                 index === 0 ? (
-                  <th
-                    key={head[index]}
-                    scope="row"
-                    className="rounded-l-lg px-2 text-left font-medium text-ink"
-                  >
+                  <th key={head[index]} scope="row" className="px-2 text-left font-medium text-ink">
                     {onSelect ? (
                       <button
                         type="button"
                         aria-pressed={selected}
                         onClick={onSelect}
-                        className="text-left after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-ink"
+                        className="text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-ink"
                       >
                         {cell}
                       </button>
@@ -62,7 +58,7 @@ export function DataTable({ label, head, rows }: DataTableProps) {
                     )}
                   </th>
                 ) : (
-                  <td key={head[index]} className="px-2 last:rounded-r-lg">
+                  <td key={head[index]} className="px-2">
                     {cell}
                   </td>
                 ),

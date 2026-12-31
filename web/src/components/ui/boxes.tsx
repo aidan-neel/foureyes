@@ -1,4 +1,5 @@
 import { type CSSProperties, createContext, use, useRef } from "react";
+import { classColor } from "../../lib/class-color";
 import { cx } from "../../lib/cx";
 import { useSize } from "../../lib/use-size";
 import { placeTags, WHOLE } from "./tag-layout";
@@ -27,20 +28,22 @@ export const boxStyle = (box: Rect, size: FrameSize): CSSProperties => ({
   height: percent(box.y2 - box.y1, size.height),
 });
 
-/** White is what YOLO sees, blue is the patch, and green is an object the defense brought back. */
+/** What YOLO sees wears its class color. Orange is the patch, green is what Foureyes brought back. */
 const boxClass = {
-  seen: "shadow-[inset_0_0_0_1.5px_#fff,0_0_0_1px_rgb(0_0_0/0.35)]",
+  seen: "shadow-[inset_0_0_0_2px_var(--class),0_0_0_1px_rgb(0_0_0/0.35)]",
   patch: "shadow-[inset_0_0_0_2px_var(--patch),0_0_0_1px_rgb(0_0_0/0.35)]",
-  back: "shadow-[inset_0_0_0_2px_#34d399,0_0_0_1px_rgb(0_0_0/0.35)]",
+  back: "shadow-[inset_0_0_0_2px_#2bc48a,0_0_0_1px_rgb(0_0_0/0.35)]",
   hidden: "border-[1.5px] border-dashed border-white/80",
 } as const;
 
 const tagClass = {
-  seen: "bg-white text-[#171717]",
+  seen: "bg-(--class) text-black",
   patch: "bg-patch text-black",
-  back: "bg-[#34d399] text-black",
+  back: "bg-[#2bc48a] text-black",
   hidden: "bg-black/70 text-white",
 } as const;
+
+const classStyle = (label = "") => ({ "--class": classColor(label) }) as CSSProperties;
 
 export type BoxTone = keyof typeof boxClass;
 
@@ -71,9 +74,9 @@ export function Boxes({ size, items, glideMs = 0 }: BoxesProps) {
       className="pointer-events-none absolute inset-0 overflow-hidden"
       style={{ "--glide": `${glideMs}ms` } as CSSProperties}
     >
-      {items.map(({ key, box, tone, action }) => {
-        const className = cx("box-in glide absolute rounded-md", boxClass[tone]);
-        const style = boxStyle(box, size);
+      {items.map(({ key, box, tone, label, action }) => {
+        const className = cx("box-in glide absolute rounded-[3px]", boxClass[tone]);
+        const style = { ...boxStyle(box, size), ...classStyle(label) };
         if (!action) return <div key={key} style={style} className={className} />;
         return (
           <button
@@ -92,15 +95,15 @@ export function Boxes({ size, items, glideMs = 0 }: BoxesProps) {
         return (
           <span
             key={key}
-            style={{ left: spot.left, top: spot.top }}
+            style={{ left: spot.left, top: spot.top, ...classStyle(label) }}
             className={cx(
-              "fade-in glide absolute flex h-5 items-center gap-1.5 rounded px-1.5 text-small font-medium whitespace-nowrap",
+              "fade-in glide absolute flex h-5 items-center gap-1.5 rounded-[3px] px-1.5 text-small font-semibold whitespace-nowrap",
               tagClass[tone],
             )}
           >
             {label}
             {score === undefined ? null : (
-              <span className="tabular-nums opacity-65">{Math.round(score * 100)}%</span>
+              <span className="tabular-nums opacity-75">{Math.round(score * 100)}%</span>
             )}
           </span>
         );

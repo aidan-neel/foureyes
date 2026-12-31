@@ -26,8 +26,8 @@
   --text-body--line-height: 20px;
   --text-title: 14px;
   --text-title--line-height: 20px;
-  --text-headline: 20px;
-  --text-headline--line-height: 26px;
+  --text-headline: 24px;
+  --text-headline--line-height: 30px;
   --color-*: initial;
   --color-transparent: transparent;
   --color-white: #fff;
@@ -45,6 +45,7 @@
   --color-faint: var(--faint);
   --color-line: var(--line);
   --color-brand: var(--brand);
+  --color-brand-ink: var(--brand-ink);
   --color-patch: var(--patch);
   --color-patch-ink: var(--patch-ink);
   --color-danger: var(--danger);
@@ -52,58 +53,54 @@
 
 :root {
   color-scheme: dark;
-  --shell: #141414;
-  --canvas: #0a0a0a;
-  --stage: #000;
-  --field: #1f1f1f;
-  --hover: #232323;
-  --active: #2c2c2c;
-  --raised: #242424;
-  --ink: #ededed;
-  --soft: #c2c2c2;
-  --dim: #a1a1a1;
-  --faint: #8a8a8a;
-  --line: rgb(255 255 255 / 0.08);
-  --brand: #10b981;
-  --patch: #ff9f2e;
-  --patch-ink: #ffb258;
+  --shell: #11151c;
+  --canvas: #181d26;
+  --stage: #0a0d12;
+  --field: #232a36;
+  --hover: #1f2631;
+  --active: #2d3645;
+  --raised: #222936;
+  --ink: #edf1f7;
+  --soft: #c3cbd8;
+  --dim: #98a4b6;
+  --faint: #8793a6;
+  --line: #2a323f;
+  --brand: #2bc48a;
+  --brand-ink: #06130d;
+  --patch: #ff8f2b;
+  --patch-ink: #ffa552;
   --danger: #ff7b72;
-  --key-top: #fff;
-  --key-bottom: #f4f4f4;
-  --key-rim: #fff;
-  --key-edge: #c9c9c9;
-  --key-shine: #fff;
-  --key-shadow: rgb(0 0 0 / 0.4);
-  --key-ink: #1c1c1c;
-  --panel-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.14), 0 8px 20px rgb(0 0 0 / 0.36);
+  --mark-good: #1fa877;
+  --mark-patch: #e67a18;
+  --mark-person: #4a96ec;
+  --mark-object: #cf4bb0;
+  --panel-shadow: 0 0 0 1px var(--active), 0 12px 32px rgb(0 0 0 / 0.45);
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --shell: #f4f4f4;
+  --shell: #e8edf3;
   --canvas: #fff;
-  --stage: #ececec;
-  --field: #f0f0f0;
-  --hover: #e9e9e9;
-  --active: #dedede;
+  --stage: #d9e0e8;
+  --field: #edf1f6;
+  --hover: #f3f6fa;
+  --active: #d8e0ea;
   --raised: #fff;
-  --ink: #171717;
-  --soft: #3d3d3d;
-  --dim: #5c5c5c;
-  --faint: #6b6b6b;
-  --line: rgb(0 0 0 / 0.09);
-  --brand: #047857;
-  --patch: #ff9f2e;
-  --patch-ink: #b04a00;
+  --ink: #131a24;
+  --soft: #36414f;
+  --dim: #566273;
+  --faint: #5f6b7c;
+  --line: #d5dde7;
+  --brand: #067a52;
+  --brand-ink: #fff;
+  --patch: #f47a12;
+  --patch-ink: #ab4700;
   --danger: #c0271c;
-  --key-top: #333;
-  --key-bottom: #262626;
-  --key-rim: #444;
-  --key-edge: #111;
-  --key-shine: rgb(255 255 255 / 0.14);
-  --key-shadow: rgb(0 0 0 / 0.2);
-  --key-ink: #fff;
-  --panel-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 8px 20px rgb(0 0 0 / 0.1);
+  --mark-good: #067a52;
+  --mark-patch: #dd6a08;
+  --mark-person: #3d8be3;
+  --mark-object: #c2409f;
+  --panel-shadow: 0 0 0 1px var(--line), 0 12px 32px rgb(20 30 45 / 0.16);
 }
 
 @layer base {
@@ -158,44 +155,8 @@
   }
 }
 
-/* The one keycap in each view. */
-@utility key-button {
-  border: 1px solid transparent;
-  background:
-    linear-gradient(to bottom, var(--key-top), var(--key-bottom)) padding-box,
-    linear-gradient(to bottom, var(--key-rim) 40%, var(--key-edge)) border-box;
-  box-shadow:
-    inset 0 1px 0 var(--key-shine),
-    0 1px 2px var(--key-shadow);
-  color: var(--key-ink);
-  transition:
-    filter var(--quick),
-    transform var(--quick);
-
-  @media (hover: hover) {
-    &:hover {
-      filter: brightness(0.94);
-    }
-  }
-
-  &:active {
-    transform: translateY(0.5px) scale(0.985);
-  }
-
-  &:disabled,
-  &[aria-disabled="true"] {
-    opacity: 0.45;
-    filter: none;
-    transform: none;
-  }
-}
-
 @utility no-scrollbar {
   scrollbar-width: none;
-}
-
-@utility hairline {
-  box-shadow: inset 0 0 0 0.5px var(--line);
 }
 
 @utility pt-safe {

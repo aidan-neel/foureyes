@@ -98,7 +98,7 @@
 
 [data-slot="toast-region"] {
   position: fixed;
-  inset: auto 16px 16px auto;
+  inset: auto auto 72px 16px;
   width: 340px;
   max-width: calc(100vw - 32px);
   height: var(--toast-front-height);
@@ -120,7 +120,7 @@
 }
 
 [data-slot="toast"] {
-  /* Toasts rise from the bottom corner, or drop from the top of a phone, clear of its controls. */
+  /* Toasts rise from the bottom left, clear of Render and Path trace, or drop from the top of a phone, clear of its controls. */
   --away: -1;
   --y: calc(var(--toast-index) * var(--away) * 8px);
   position: absolute;

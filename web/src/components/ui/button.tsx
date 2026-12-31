@@ -4,10 +4,10 @@ import type { ComponentProps } from "react";
 import { cx } from "../../lib/cx";
 
 const shape =
-  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 text-body font-medium whitespace-nowrap touch:h-11 touch:rounded-xl touch:px-4 touch:text-[15px]";
+  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-3 text-body font-semibold whitespace-nowrap touch:h-11 touch:rounded-lg touch:px-4 touch:text-[15px]";
 
 const variants = {
-  key: "key-button",
+  key: "bg-brand text-brand-ink transition-[filter,transform] duration-100 hover:brightness-110 active:scale-[0.985] disabled:bg-active disabled:text-dim disabled:filter-none",
   quiet:
     "bg-field text-ink transition-[background-color,transform] duration-100 hover:bg-active active:scale-[0.985] disabled:opacity-45",
   plain:
@@ -57,7 +57,7 @@ export function IconButton({
         aria-disabled={disabled}
         onClick={disabled ? undefined : onClick}
         className={cx(
-          "grid size-8 shrink-0 place-items-center rounded-lg text-dim transition-[background-color,color,transform] duration-100 hover:bg-field hover:text-ink active:scale-95 aria-pressed:bg-active aria-pressed:text-ink aria-disabled:opacity-40 touch:size-11 touch:rounded-xl",
+          "grid size-8 shrink-0 place-items-center rounded-md text-dim transition-[background-color,color,transform] duration-100 hover:bg-field hover:text-ink active:scale-95 aria-pressed:bg-active aria-pressed:text-ink aria-disabled:opacity-40 touch:size-11 touch:rounded-lg",
           className,
         )}
         {...props}

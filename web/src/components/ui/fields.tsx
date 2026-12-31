@@ -24,7 +24,7 @@ import type { Option } from "./segmented";
 const rowClass =
   "flex min-h-8 items-center justify-between gap-3 text-body text-dim touch:min-h-12 touch:text-[15px]";
 
-export const panelClass = "rounded-xl bg-raised text-ink shadow-(--panel-shadow) outline-none";
+export const panelClass = "rounded-lg bg-raised text-ink shadow-(--panel-shadow) outline-none";
 
 interface SelectFieldProps<Value extends string> {
   readonly label: string;
@@ -99,9 +99,9 @@ export function SwitchField({ label, checked, onChange }: SwitchFieldProps) {
         id={id}
         checked={checked}
         onCheckedChange={onChange}
-        className="flex h-[18px] w-[30px] shrink-0 items-center rounded-full bg-active p-0.5 transition-colors duration-150 data-checked:bg-ink touch:h-7 touch:w-12"
+        className="flex h-[18px] w-[30px] shrink-0 items-center rounded-full bg-active p-0.5 transition-colors duration-150 data-checked:bg-brand touch:h-7 touch:w-12"
       >
-        <SwitchThumb className="size-3.5 rounded-full bg-white transition-[translate,background-color] duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)] data-checked:translate-x-3 data-checked:bg-shell motion-reduce:transition-none touch:size-6 touch:data-checked:translate-x-5" />
+        <SwitchThumb className="size-3.5 rounded-full bg-white transition-[translate,background-color] duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)] data-checked:translate-x-3 motion-reduce:transition-none touch:size-6 touch:data-checked:translate-x-5" />
       </Switch>
     </label>
   );
@@ -143,7 +143,7 @@ export function SliderField({
       </span>
       <SliderControl className="group flex h-7 items-center touch:h-11">
         <SliderTrack className="relative h-1 w-full rounded-full bg-active touch:h-1.5">
-          <SliderIndicator className="h-full rounded-full bg-ink" />
+          <SliderIndicator className="h-full rounded-full bg-brand" />
           <SliderThumb
             aria-label={label}
             className="size-3.5 rounded-full bg-white shadow-[0_0_0_0.5px_rgb(0_0_0/0.3),0_1px_3px_rgb(0_0_0/0.35)] transition-[scale] duration-150 group-hover:scale-110 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ink data-dragging:scale-120 touch:size-6"
@@ -173,12 +173,12 @@ export function Section({
   readonly children: ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-1">
-      <div className="flex min-h-7 items-center justify-between gap-2">
+    <section className="flex flex-col border-b border-line last:border-b-0">
+      <div className="flex min-h-10 items-center justify-between gap-2 px-4 max-md:px-0 touch:min-h-12">
         <h2 className="text-body font-semibold text-ink max-md:text-[17px]">{title}</h2>
         {action}
       </div>
-      {children}
+      <div className="flex flex-col gap-1 px-4 pb-4 max-md:px-0">{children}</div>
     </section>
   );
 }

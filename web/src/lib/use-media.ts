@@ -13,3 +13,5 @@ export function useMedia(query: string) {
 }
 
 export const useIsPhone = () => useMedia("(width < 768px)");
+
+export const useIsWide = () => useMedia("(width >= 1280px)");

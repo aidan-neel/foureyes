@@ -7,6 +7,7 @@ import {
   Sun,
   VideoCamera,
 } from "@phosphor-icons/react";
+import { Meter, MeterIndicator } from "@ui-sdk/react/meter";
 import type { ReactNode } from "react";
 import type { HealthState } from "../hooks/use-health";
 import { cx } from "../lib/cx";
@@ -40,36 +41,41 @@ export function ThemeButton({ className }: { readonly className?: string }) {
     <IconButton
       icon={theme === "dark" ? Sun : Moon}
       label={theme === "dark" ? "Light mode" : "Dark mode"}
-      side="top"
       onClick={() => setTheme(next)}
       {...(className ? { className } : {})}
     />
   );
 }
 
-function gpuText({ health, offline }: HealthState) {
-  if (offline) return "Offline";
-  if (!health) return "";
-  if (health.vram_used_mb == null || health.vram_total_mb == null) return "CPU";
-  return `GPU ${formatGb(health.vram_used_mb)} of ${Math.round(health.vram_total_mb / 1024)} GB`;
+function GpuMeter({ health, offline }: HealthState) {
+  if (offline) return <span className="font-medium text-danger">Offline</span>;
+  if (!health) return null;
+  const { vram_used_mb: used, vram_total_mb: total } = health;
+  if (!total) return <span className="text-dim">CPU</span>;
+  return (
+    <span className="flex items-center gap-2.5 text-dim tabular-nums max-lg:hidden">
+      GPU
+      <Meter
+        aria-label="GPU memory"
+        value={used}
+        max={total}
+        className="h-1.5 w-24 overflow-hidden rounded-[2px] bg-active"
+      >
+        <MeterIndicator className="block h-full bg-brand transition-[width] duration-300" />
+      </Meter>
+      {formatGb(used)} / {Math.round(total / 1024)} GB
+    </span>
+  );
 }
 
-function Sidebar({ view, health }: { readonly view: View; readonly health: HealthState }) {
+function TopBar({ view, health }: { readonly view: View; readonly health: HealthState }) {
   return (
-    <aside className="flex w-14 shrink-0 flex-col p-2 max-md:hidden lg:w-[200px] short:py-1">
-      <div className="mb-3 flex h-10 short:mb-0 items-center gap-2.5 px-2.5 text-title font-semibold">
+    <header className="flex h-12 shrink-0 items-stretch gap-6 border-b border-line px-4 max-md:hidden short:h-11">
+      <span className="flex items-center gap-2.5 text-title font-semibold">
         <Mark />
-        <span className="max-lg:hidden">Foureyes</span>
-      </div>
-      <nav
-        aria-label="Main"
-        className="relative isolate flex flex-col gap-0.5 [--row:32px] touch:[--row:44px]"
-      >
-        <span
-          aria-hidden
-          style={{ translate: `0 calc(${VIEWS.indexOf(view)} * (var(--row) + 2px))` }}
-          className="absolute inset-x-0 top-0 -z-1 h-(--row) rounded-lg bg-active transition-[translate] duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none"
-        />
+        Foureyes
+      </span>
+      <nav aria-label="Main" className="flex">
         {VIEWS.map((id) => {
           const { label, icon: Glyph } = NAV[id];
           const current = id === view;
@@ -78,31 +84,33 @@ function Sidebar({ view, health }: { readonly view: View; readonly health: Healt
               key={id}
               href={`#${id}`}
               aria-current={current ? "page" : undefined}
-              aria-label={label}
               className={cx(
-                "flex h-(--row) items-center gap-2.5 rounded-lg px-3 font-medium transition-colors duration-100",
-                current ? "text-ink" : "text-dim hover:bg-hover hover:text-ink",
+                "relative flex items-center gap-2 px-3.5 font-medium transition-colors duration-100 -outline-offset-2",
+                current
+                  ? "text-ink after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:bg-brand"
+                  : "text-dim hover:text-ink",
               )}
             >
               <Glyph size={16} weight={current ? "fill" : "regular"} aria-hidden />
-              <span className="max-lg:hidden">{label}</span>
+              {label}
             </a>
           );
         })}
       </nav>
-      <div className="mt-auto flex items-center justify-between">
-        <span className="truncate pl-3 text-small text-dim tabular-nums max-lg:hidden">
-          {gpuText(health)}
-        </span>
-        <ThemeButton className="max-lg:mx-auto" />
+      <div className="ml-auto flex items-center gap-3">
+        <GpuMeter {...health} />
+        <ThemeButton />
       </div>
-    </aside>
+    </header>
   );
 }
 
 function TabBar({ view }: { readonly view: View }) {
   return (
-    <nav aria-label="Main" className="flex shrink-0 bg-shell pb-safe md:hidden">
+    <nav
+      aria-label="Main"
+      className="flex shrink-0 border-t border-line bg-shell pb-safe md:hidden"
+    >
       {VIEWS.map((id) => {
         const { label, icon: Glyph } = NAV[id];
         const current = id === view;
@@ -113,7 +121,7 @@ function TabBar({ view }: { readonly view: View }) {
             aria-current={current ? "page" : undefined}
             className={cx(
               "flex h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] leading-[14px] font-medium transition-colors duration-100",
-              current ? "text-ink" : "text-faint",
+              current ? "text-brand" : "text-faint",
             )}
           >
             <Glyph size={24} weight={current ? "fill" : "regular"} aria-hidden />
@@ -133,11 +141,9 @@ interface ShellProps {
 
 export function Shell({ view, health, children }: ShellProps) {
   return (
-    <div className="flex h-dvh flex-col bg-shell md:flex-row md:pr-[env(safe-area-inset-right)] md:pl-[env(safe-area-inset-left)]">
-      <Sidebar view={view} health={health} />
-      <main className="min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas pt-safe md:my-2 md:mr-2 md:rounded-xl short:my-1 md:shadow-[0_0_0_0.5px_var(--line)]">
-        {children}
-      </main>
+    <div className="flex h-dvh flex-col bg-shell md:pr-[env(safe-area-inset-right)] md:pl-[env(safe-area-inset-left)]">
+      <TopBar view={view} health={health} />
+      <main className="min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas pt-safe">{children}</main>
       <TabBar view={view} />
     </div>
   );
