@@ -1,1 +1,264 @@
-@import "@neel-ui/react/tailwind.css";
+@import "@ui-sdk/core/layer.css";
+@import "tailwindcss";
+@import "@fontsource-variable/inter/wght.css";
+@import "./styles/motion.css";
+@import "./styles/popups.css";
+
+/* Finger-sized controls: phones, and any screen where a finger does the pointing. */
+@custom-variant touch {
+  @media (width < 48rem), (pointer: coarse) {
+    @slot;
+  }
+}
+
+@custom-variant short {
+  @media (width >= 48rem) and (height < 500px) {
+    @slot;
+  }
+}
+
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --text-*: initial;
+  --text-small: 12px;
+  --text-small--line-height: 16px;
+  --text-body: 13px;
+  --text-body--line-height: 20px;
+  --text-title: 14px;
+  --text-title--line-height: 20px;
+  --text-headline: 20px;
+  --text-headline--line-height: 26px;
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-white: #fff;
+  --color-black: #000;
+  --color-shell: var(--shell);
+  --color-canvas: var(--canvas);
+  --color-stage: var(--stage);
+  --color-field: var(--field);
+  --color-hover: var(--hover);
+  --color-active: var(--active);
+  --color-raised: var(--raised);
+  --color-card: var(--card);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-dim: var(--dim);
+  --color-faint: var(--faint);
+  --color-line: var(--line);
+  --color-edge: var(--edge);
+  --color-brand: var(--brand);
+  --color-patch: var(--patch);
+  --color-patch-ink: var(--patch-ink);
+  --color-danger: var(--danger);
+}
+
+/* Neutral grays in small steps: page, card, control, selection. */
+:root {
+  color-scheme: dark;
+  --shell: #101010;
+  --canvas: #141414;
+  --stage: #0c0c0c;
+  --field: #111;
+  --hover: #1e1e1e;
+  --active: #2a2a2a;
+  --raised: #1f1f1f;
+  --card: #191919;
+  --control: #262626;
+  --control-over: #2f2f2f;
+  --ink: #ededed;
+  --soft: #c4c4c4;
+  --dim: #9d9d9d;
+  --faint: #868686;
+  --line: #262626;
+  --edge: #363636;
+  --brand: #22a06f;
+  --patch: #ff9433;
+  --patch-ink: #ffab5c;
+  --danger: #ff7b72;
+  --mark-good: #1fa877;
+  --mark-patch: #e67a18;
+  --mark-person: #4a96ec;
+  --mark-object: #cf4bb0;
+  --key: #f0f0f0;
+  --key-over: #fff;
+  --key-ink: #141414;
+  --control-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 1px 2px rgb(0 0 0 / 0.4);
+  --key-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+  --card-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+  --panel-shadow: 0 0 0 1px var(--edge), 0 8px 24px -4px rgb(0 0 0 / 0.5);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --shell: #f3f3f3;
+  --canvas: #f8f8f8;
+  --stage: #ebebeb;
+  --field: #fff;
+  --hover: #efefef;
+  --active: #e6e6e6;
+  --raised: #fdfdfd;
+  --card: #fdfdfd;
+  --control: #fff;
+  --control-over: #f5f5f5;
+  --ink: #141414;
+  --soft: #3d3d3d;
+  --dim: #5f5f5f;
+  --faint: #6e6e6e;
+  --line: #e8e8e8;
+  --edge: #d9d9d9;
+  --brand: #1f8a65;
+  --patch: #f58220;
+  --patch-ink: #ab4700;
+  --danger: #c0271c;
+  --mark-good: #067a52;
+  --mark-patch: #dd6a08;
+  --mark-person: #3d8be3;
+  --mark-object: #c2409f;
+  --key: #141414;
+  --key-over: #2e2e2e;
+  --key-ink: #fff;
+  --control-shadow: 0 1px 2px rgb(0 0 0 / 0.07);
+  --key-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+  --card-shadow: 0 1px 2px rgb(0 0 0 / 0.03);
+  --panel-shadow: 0 0 0 1px var(--edge), 0 8px 24px -4px rgb(0 0 0 / 0.14);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  html,
+  body {
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: var(--shell);
+    color: var(--ink);
+  }
+
+  body {
+    font-size: 13px;
+    line-height: 20px;
+    -webkit-text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  a,
+  label {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button {
+    touch-action: manipulation;
+  }
+
+  [hidden] {
+    /* biome-ignore lint/complexity/noImportantStyles: a hidden view must beat its own flex class. */
+    display: none !important;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--ink) 24%, transparent);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--active) transparent;
+  }
+}
+
+/* The one main action of a view. */
+@utility key {
+  border: 1px solid transparent;
+  background: var(--key-fill, var(--key));
+  box-shadow: var(--key-shadow);
+  color: var(--key-ink);
+  transition: background-color 100ms ease-out;
+
+  &:disabled {
+    opacity: 0.4;
+  }
+
+  @media (hover: hover) {
+    &:hover {
+      --key-fill: var(--key-over);
+    }
+  }
+}
+
+/* A bordered control with a small shadow. Held or switched on, it turns into a gray fill. */
+@utility cap {
+  border: 1px solid var(--edge);
+  background: var(--cap-fill, var(--control));
+  box-shadow: var(--cap-shadow, var(--control-shadow));
+  color: var(--ink);
+  transition: background-color 100ms ease-out;
+
+  &:disabled,
+  &[aria-disabled="true"] {
+    opacity: 0.45;
+  }
+
+  @media (hover: hover) {
+    &:hover {
+      --cap-fill: var(--control-over);
+    }
+  }
+
+  &:is(button, a):active,
+  &[aria-pressed="true"],
+  &[data-open] {
+    --cap-fill: var(--active);
+    --cap-shadow: none;
+  }
+}
+
+/* A control that is only text until the pointer reaches it. */
+@utility ghost {
+  background: var(--ghost-fill, transparent);
+  color: var(--ghost-ink, var(--dim));
+  transition:
+    background-color 100ms ease-out,
+    color 100ms ease-out;
+
+  @media (hover: hover) {
+    &:hover {
+      --ghost-fill: var(--hover);
+      --ghost-ink: var(--ink);
+    }
+  }
+
+  &[data-open],
+  &[aria-pressed="true"],
+  &[aria-current="page"] {
+    --ghost-fill: var(--active);
+    --ghost-ink: var(--ink);
+  }
+}
+
+@utility card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+
+@utility no-scrollbar {
+  scrollbar-width: none;
+}
+
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}

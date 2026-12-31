@@ -180,6 +180,12 @@ class PhotorealBackend:
 
         return "cuda"
 
+    def release_budget(self) -> None:
+        """Lifts the memory cap, which torch applies to the live detector in this process too."""
+        if self._budget_set:
+            torch.cuda.set_per_process_memory_fraction(1.0)
+            self._budget_set = False
+
     def _use_device(self, device: str) -> None:
         if self._device is not None and self._device != device:
             self.unload()

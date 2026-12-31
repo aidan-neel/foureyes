@@ -27,6 +27,7 @@ class FakeBackend:
         self.oom_on: set[str] = set()
         self.composed: list[tuple[object, object, str]] = []
         self.unloads = 0
+        self.capped = False
         self.detections = {
             "yolo11n.pt": [[det(TARGET, 0.9), det(BANNER, 0.3, cls=2)], []],
             "yolov8n.pt": [[det(TARGET, 0.9)], [det(TARGET, 0.5)]],
@@ -39,7 +40,11 @@ class FakeBackend:
         return was_loaded
 
     def pick_device(self):
+        self.capped = True
         return self.device
+
+    def release_budget(self):
+        self.capped = False
 
     def compose(self, patch, photo, device, deadline):
         if device in self.oom_on:

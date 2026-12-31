@@ -127,13 +127,17 @@ def test_live_frame_recall_flags_and_applies_gray_and_svd80(setup):
     client, loads = setup
     gray = _frame(client, "?fill=gray").json()
     svd = _frame(client, "?fill=svd80").json()
+    plain = _frame(client, "?fill=gray&draw_boxes=false").json()
 
     assert len(loads) == 1
+    assert plain["before_detections"] == gray["before_detections"]
+    images = ("before_jpeg_b64", "heatmap_jpeg_b64", "after_jpeg_b64")
+    assert all(plain[key] != gray[key] for key in images)
     assert gray["flagged"] is True and gray["mode"] == "cascade"
     assert gray["threshold"] == pytest.approx(-2.0) and gray["gate"] == "recall"
     assert gray["fill"] == "gray" and gray["mask_pixels"] > 0 and 0 < gray["mask_frac"] < 1
     assert gray["latency_ms"] >= 0
-    for key in ("before_jpeg_b64", "heatmap_jpeg_b64", "after_jpeg_b64"):
+    for key in images:
         assert gray[key].startswith("data:image/jpeg;base64,") and len(gray[key]) > 100
     assert len(gray["before_detections"]) == 1
     assert gray["before_detections"][0]["class_name"] == "cat"

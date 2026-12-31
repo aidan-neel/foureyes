@@ -28,9 +28,13 @@ import {
   studioPathTraceRequestSchema,
   studioPathTraceResponseSchema,
 } from "./studio3d-schema";
+import { operatingPointsSchema } from "./version-schema";
 
 async function errorDetail(response: Response): Promise<string> {
-  const fallback = `${response.status} ${response.statusText}`.trim();
+  const fallback =
+    response.status >= 500
+      ? "Server error. Try again."
+      : `${response.status} ${response.statusText}`.trim();
 
   try {
     const body: unknown = await response.json();
@@ -44,7 +48,9 @@ async function errorDetail(response: Response): Promise<string> {
 }
 
 async function request<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init);
+  const response = await fetch(path, init).catch((cause: unknown) => {
+    throw cause instanceof TypeError ? new Error("Can’t reach the server.") : cause;
+  });
   if (!response.ok) throw new Error(await errorDetail(response));
 
   return schema.parse(await response.json());
@@ -52,7 +58,11 @@ async function request<T>(path: string, schema: z.ZodType<T>, init?: RequestInit
 
 export const getHealth = () => request("/healthz", healthSchema);
 
+export const getOperatingPoints = (url: string) => request(url, operatingPointsSchema);
+
 export const getDefense = () => request("/api/defense", defenseSchema);
+
+export const photoUrl = (id: string) => `/api/photoreal/photos/${encodeURIComponent(id)}/image`;
 
 export const getPhotorealCatalog = () => request("/api/photoreal/catalog", catalogSchema);
 
@@ -99,6 +109,7 @@ function liveFrameQuery(params: LiveFrameParams): string {
     dilation_px: String(params.dilationPx),
     pixel_threshold: String(params.pixelThreshold),
     run_yolo: String(params.runYolo),
+    draw_boxes: "false",
     temporal: String(params.temporal),
     session_id: params.sessionId,
   });

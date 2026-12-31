@@ -1,511 +1,263 @@
 import {
-  Cloud,
-  EyeOff,
-  Lamp,
-  Moon,
-  MoonStar,
-  Search,
-  Sun,
-  Sunset,
-  X,
-  Zap,
-} from "@mynaui/icons-react";
-import { Button, cn, Input, Pill, SegmentedControl, StatusNotice } from "@neel-ui/react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Catalog, GalleryPatch } from "../../api/photoreal-schema";
-import type {
-  StudioCatalog,
-  StudioDetectFrameResponse,
-  StudioLightingPreset,
-  StudioMountPreset,
-  StudioPathTraceRequest,
-  StudioPathTraceResponse,
-  StudioWorldPreset,
-} from "../../api/studio3d-schema";
-import { errorMessage } from "../../hooks/use-resource";
-import { renderControls, usePathTrace } from "./pathtrace-modal";
-import type {
-  StudioEngineHandle,
-  StudioLoadState,
-  StudioSceneState,
-  StudioTelemetry,
-} from "./studio-types";
-import { rangeClass, useVision, ViewportDock, ViewportStatus } from "./vision-overlay";
+  ArrowCounterClockwise,
+  ArrowsClockwise,
+  Scan,
+  SlidersHorizontal,
+} from "@phosphor-icons/react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { getPhotorealCatalog, getStudio3DCatalog } from "../../api/client";
+import type { Catalog } from "../../api/photoreal-schema";
+import type { StudioCatalog } from "../../api/studio3d-schema";
+import { useResource } from "../../hooks/use-resource";
+import { cx } from "../../lib/cx";
+import { useIsPhone } from "../../lib/use-media";
+import { Button, IconButton } from "../ui/button";
+import { Segmented } from "../ui/segmented";
+import { Sheet } from "../ui/sheet";
+import { SidePanel } from "../ui/side-panel";
+import { Loaded, Notice, Spinner } from "../ui/status";
+import { TopBar, titleClass } from "../ui/top-bar";
+import { PathTraceDialog } from "./path-trace-dialog";
+import { firstScene, type SceneSettings, wallFirst } from "./presets";
+import { ScenePanel } from "./scene-panel";
+import type { StudioTelemetry } from "./studio-types";
+import { useEngine } from "./use-engine";
+import { usePathTrace } from "./use-path-trace";
+import { useShortcuts } from "./use-shortcuts";
+import { useVision } from "./use-vision";
+import { VisionOverlay, visionText } from "./vision-overlay";
 
-export interface StudioViewProps {
-  readonly catalog: Catalog;
-  readonly studioCatalog: StudioCatalog;
-  readonly initialPatchId?: string | null;
-  readonly onDetectFrame: (
-    blob: Blob,
-    models: readonly string[],
-    runFoureyes: boolean,
-  ) => Promise<StudioDetectFrameResponse>;
-  readonly onPathTrace: (req: StudioPathTraceRequest) => Promise<StudioPathTraceResponse>;
-  readonly createEngine: (
-    container: HTMLElement,
-    catalog: StudioCatalog,
-    callbacks: {
-      onTelemetry: (t: StudioTelemetry) => void;
-      onLoadState: (s: StudioLoadState) => void;
-    },
-  ) => StudioEngineHandle;
+const CAMERAS = [
+  { value: "orbit", label: "Orbit" },
+  { value: "freeroam", label: "Walk" },
+] as const;
+
+const telemetryText = ({ distanceM, vfovDeg, fps }: StudioTelemetry) =>
+  `${distanceM.toFixed(1)} m   ${Math.round(vfovDeg)}° lens   ${Math.round(fps)} FPS`;
+
+interface StudioProps {
+  readonly catalog: StudioCatalog;
+  readonly gallery: Catalog;
 }
 
-function lighting(p: StudioLightingPreset) {
-  return {
-    lightingId: p.id,
-    sunElevationDeg: p.sun_elevation_deg,
-    sunAzimuthDeg: p.sun_azimuth_deg,
-    sunIntensity: p.sun_intensity,
-    kelvin: p.kelvin,
-    exposure: p.exposure,
-  };
-}
-function mount(p: StudioMountPreset) {
-  return { mountId: p.id, bowCm: p.default_bow_cm, tiltDeg: p.default_tilt_deg };
-}
-function world(p: StudioWorldPreset, catalog: StudioCatalog) {
-  const m = catalog.mounts.find((x) => x.id === p.default_mount) ?? catalog.mounts[0];
-  const l = catalog.lighting.find((x) => x.id === p.default_lighting) ?? catalog.lighting[0];
-  if (!m || !l) throw new Error("Scene presets unavailable");
-  return { worldId: p.id, ...mount(m), ...lighting(l) };
-}
-function rank(p: GalleryPatch) {
-  if (p.id.includes("fpi_v6_")) return 0;
-  if (p.id.includes("fpi_apex_v5_master")) return 1;
-  return p.objective === "fpi" ? 2 : 3;
-}
-
-const section = "grid gap-2 border-line/60 border-b px-4 py-3";
-const heading = "font-medium text-label text-fg";
-const selected = "text-fg-secondary hover:text-fg aria-pressed:bg-selected aria-pressed:text-fg";
-const hiddenClose = "absolute right-3 top-3 lg:hidden";
-type Change = (delta: Partial<StudioSceneState>) => void;
-
-function Library({
-  patches,
-  patch,
-  choose,
-  catalog,
-  scene,
-  change,
-  close,
-}: {
-  patches: GalleryPatch[];
-  patch: GalleryPatch | null;
-  choose: (patch: GalleryPatch) => void;
-  catalog: StudioCatalog;
-  scene: StudioSceneState;
-  change: Change;
-  close: () => void;
-}) {
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState(
-    patch?.objective === "misclassify" ? "all" : (patch?.objective ?? "fpi"),
+function Studio({ catalog, gallery }: StudioProps) {
+  const isPhone = useIsPhone();
+  const patches = useMemo(() => wallFirst(gallery.patches), [gallery]);
+  const [patch, setPatch] = useState(patches[0] ?? null);
+  const [settings, setSettings] = useState<SceneSettings>(() =>
+    firstScene(catalog, patches.length > 0),
   );
-  const query = search.trim().toLowerCase();
-  const results = patches.filter(
-    (p) =>
-      (filter === "all" || filter === p.objective) &&
-      `${p.name} ${p.id}`.toLowerCase().includes(query),
-  );
-  return (
-    <aside className="relative flex h-full w-[264px] max-w-[100vw] shrink-0 flex-col overflow-y-auto border-line/60 border-r bg-sidebar max-lg:absolute max-lg:left-0 max-lg:z-10">
-      <Button
-        size="icon"
-        variant="quiet"
-        className={hiddenClose}
-        aria-label="Close library"
-        onClick={close}
-      >
-        <X />
-      </Button>
-      <section className={section}>
-        <h2 className={heading}>Scene</h2>
-        <select
-          aria-label="Scene"
-          className="h-8 min-w-0 rounded-control bg-panel px-2"
-          value={scene.worldId}
-          onChange={(e) => {
-            const next = catalog.worlds.find((w) => w.id === e.target.value);
-            if (next) change(world(next, catalog));
-          }}
-        >
-          {(["dust2", "architectural"] as const).map((group) => (
-            <optgroup key={group} label={group === "dust2" ? "Dust II" : "Architectural"}>
-              {catalog.worlds
-                .filter((w) => w.group === group)
-                .map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.id === "gallery_hallway"
-                      ? "Concrete Gallery"
-                      : w.id === "tactical_warehouse"
-                        ? "Warehouse Bay"
-                        : w.label}
-                  </option>
-                ))}
-            </optgroup>
-          ))}
-        </select>
-        <h2 className={heading}>Mount</h2>
-        <div className="grid grid-cols-2 gap-1">
-          {catalog.mounts.map((m) => (
-            <Button
-              key={m.id}
-              variant="ghost"
-              className={cn(selected, "text-meta")}
-              aria-pressed={scene.mountId === m.id}
-              onClick={() => change(mount(m))}
-            >
-              {m.id === "easel_board" ? "Easel" : m.label}
-            </Button>
-          ))}
-        </div>
-      </section>
-      <div className="grid gap-2 px-4 pt-4 pb-2">
-        <h2 className={cn(heading, "flex justify-between")}>
-          Patches <span className="text-fg-muted tabular-nums">{results.length}</span>
-        </h2>
-        <Input
-          leading={<Search />}
-          aria-label="Search patches"
-          placeholder="Search patches"
-          clearable
-          value={search}
-          onChange={(e) => setSearch(e.currentTarget.value)}
-        />
-        <SegmentedControl
-          size="sm"
-          fullWidth
-          aria-label="Objective"
-          value={filter}
-          onValueChange={setFilter}
-          options={[
-            { value: "fpi", label: "FPI" },
-            { value: "all", label: "All" },
-            { value: "fni", label: "FNI" },
-          ]}
-        />
-      </div>
-      <div className="min-h-28 flex-1 overflow-y-auto px-2 pb-2">
-        {results.map((p) => (
-          <Button
-            key={p.id}
-            variant="ghost"
-            className={cn(selected, "h-12 w-full justify-start gap-2 px-2")}
-            title={p.name}
-            aria-pressed={patch?.id === p.id}
-            onClick={() => choose(p)}
-          >
-            <img
-              src={p.thumb_url}
-              loading="lazy"
-              alt=""
-              className="size-9 rounded-chip object-cover"
-            />
-            <span className="flex-1 truncate text-left">{p.name}</span>
-            {filter === "all" && (
-              <Pill>
-                {p.objective === "misclassify" ? "Misclassify" : p.objective.toUpperCase()}
-              </Pill>
-            )}
-          </Button>
-        ))}
-        {!results.length && <p className="p-4 text-center text-fg-muted">No matching patches</p>}
-      </div>
-    </aside>
-  );
-}
-
-const lights = {
-  golden_hour: Sunset,
-  high_noon: Sun,
-  overcast: Cloud,
-  dusk_streetlamp: Moon,
-  gallery_spot: Lamp,
-  night_alley: MoonStar,
-  dark_room: EyeOff,
-  flashlight_dark: Zap,
-};
-function Properties({
-  scene,
-  catalog,
-  change,
-}: {
-  scene: StudioSceneState;
-  catalog: StudioCatalog;
-  change: Change;
-}) {
-  function slider(
-    key:
-      | "sunElevationDeg"
-      | "sunAzimuthDeg"
-      | "kelvin"
-      | "exposure"
-      | "physicalSideCm"
-      | "bowCm"
-      | "tiltDeg",
-    label: string,
-    min: number,
-    max: number,
-    step: number,
-    unit: string,
-  ) {
-    const value = scene[key];
-    return (
-      <label className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-0.5 text-fg-secondary text-meta">
-        {label}
-        <span className="text-right text-fg tabular-nums">
-          {value}
-          {unit}
-        </span>
-        <input
-          aria-label={label}
-          type="range"
-          min={min}
-          max={max}
-          step={step}
-          value={value}
-          className={cn(rangeClass, "col-span-2 h-3 w-full")}
-          onChange={(e) => change({ [key]: e.currentTarget.valueAsNumber })}
-        />
-      </label>
-    );
-  }
-  return (
-    <>
-      <section className={section}>
-        <h2 className={heading}>Lighting</h2>
-        <div className="flex flex-wrap gap-1">
-          {catalog.lighting.map((p) => {
-            const Icon = lights[p.id];
-            return (
-              <Button
-                key={p.id}
-                size="sm"
-                variant="ghost"
-                className={cn(selected, "text-meta")}
-                aria-pressed={scene.lightingId === p.id}
-                onClick={() => change(lighting(p))}
-              >
-                <Icon />
-                {p.id === "dusk_streetlamp" ? "Dusk" : p.label}
-              </Button>
-            );
-          })}
-        </div>
-        {slider("sunElevationDeg", "Sun elevation", 2, 88, 1, "°")}
-        {slider("sunAzimuthDeg", "Sun azimuth", -180, 180, 1, "°")}
-        {slider("kelvin", "Color temperature", 2200, 10000, 100, " K")}
-        {slider("exposure", "Exposure", 0.15, 2.4, 0.05, "×")}
-      </section>
-      <section className={section}>
-        <h2 className={heading}>Poster surface</h2>
-        <SegmentedControl
-          aria-label="Surface mode"
-          size="sm"
-          fullWidth
-          value={scene.surfaceMode}
-          onValueChange={(surfaceMode) => change({ surfaceMode })}
-          options={[
-            { value: "printed", label: "Printed" },
-            { value: "raw", label: "Raw" },
-            { value: "gray_control", label: "Gray control" },
-          ]}
-          className="**:data-[slot=item]:px-1"
-        />
-        {slider("physicalSideCm", "Physical size", 20, 102, 1, " cm")}
-        <div className="flex gap-1">
-          {[20, 30, 61].map((n) => (
-            <Button
-              key={n}
-              variant="ghost"
-              size="sm"
-              className={cn(selected, "flex-1 text-meta")}
-              aria-pressed={scene.physicalSideCm === n}
-              onClick={() => change({ physicalSideCm: n })}
-            >
-              {n} cm
-            </Button>
-          ))}
-        </div>
-        {slider("bowCm", "Paper bow", 0, 5, 0.1, " cm")}
-        {slider("tiltDeg", "Tilt", -10, 20, 1, "°")}
-      </section>
-    </>
-  );
-}
-
-export function StudioView(props: StudioViewProps) {
-  const { worlds, mounts, lighting } = props.studioCatalog;
-  const first =
-    worlds.find(
-      (w) => w.group === "architectural" && !props.studioCatalog.assets.dust2_available,
-    ) ?? worlds[0];
-  if (!first || !mounts.length || !lighting.length)
-    return <StatusNotice tone="danger" title="Scene presets unavailable" />;
-  return <Studio {...props} first={first} />;
-}
-
-function Studio({
-  studioCatalog: catalog,
-  catalog: { patches },
-  initialPatchId,
-  createEngine,
-  onDetectFrame,
-  onPathTrace,
-  first,
-}: StudioViewProps & { first: StudioWorldPreset }) {
-  const ordered = useMemo(() => [...patches].sort((a, b) => rank(a) - rank(b)), [patches]);
-  const [patch, choose] = useState(
-    () => ordered.find((p) => p.id === initialPatchId) ?? ordered[0] ?? null,
-  );
-  const [settings, setSettings] = useState<Omit<StudioSceneState, "patchImageUrl">>(() => ({
-    ...world(first, catalog),
-    surfaceMode: patch ? "printed" : "gray_control",
-    quality: "balanced",
-    cameraMode: "orbit",
-    turntable: false,
-    physicalSideCm: 61,
-  }));
-  const scene = useMemo(
-    () => ({ ...settings, patchImageUrl: patch?.image_url ?? null }),
-    [settings, patch],
-  );
-  const change: Change = (delta) => setSettings((old) => ({ ...old, ...delta }));
-  const [left, setLeft] = useState(() => window.innerWidth >= 1024);
-  const [right, setRight] = useState(() => window.innerWidth >= 1024);
-  const [load, setLoad] = useState<StudioLoadState | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
-  const [engine, setEngine] = useState<StudioEngineHandle | null>(null);
+  const [shown, setShown] = useState(catalog.eval_models[0] ?? "");
+  const [heatmap, setHeatmap] = useState(0.65);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const container = useRef<HTMLDivElement>(null);
-  const stats = useRef<HTMLSpanElement>(null);
-  const trace = usePathTrace(onPathTrace);
-  const blocked = !engine || !!failure || !!load?.loading || trace.busy || trace.open;
-  const vision = useVision(engine, container, catalog.eval_models, onDetectFrame, blocked);
-  const { invalidate, checkPose } = vision;
+  const telemetry = useRef<HTMLSpanElement>(null);
+  const checkPose = useRef<(pose: StudioTelemetry["cameraPose"]) => void>(() => {});
+  const forget = useRef(() => {});
 
-  useLayoutEffect(() => {
-    const el = container.current;
-    if (!el) return;
-    let handle: StudioEngineHandle;
-    try {
-      handle = createEngine(el, catalog, {
-        onLoadState: setLoad,
-        onTelemetry: (t) => {
-          checkPose(t.cameraPose);
-          if (stats.current)
-            stats.current.textContent = `${t.distanceM.toFixed(1)} m · ${Math.round(t.azimuthDeg)}° · ${Math.round(t.vfovDeg)}° FOV · ${Math.round(t.fps)} FPS`;
-        },
-      });
-      setFailure(null);
-    } catch (cause) {
-      setFailure(errorMessage(cause));
-      return;
-    }
-    setEngine(handle);
-    const observer = new ResizeObserver(() => {
-      invalidate();
-      if (el.clientWidth && el.clientHeight) handle.resize(el.clientWidth, el.clientHeight);
-    });
-    observer.observe(el);
-    return () => {
-      observer.disconnect();
-      setEngine(null);
-      handle.dispose();
-    };
-  }, [catalog, createEngine, invalidate, checkPose]);
+  const onTelemetry = useCallback((next: StudioTelemetry) => {
+    checkPose.current(next.cameraPose);
+    if (telemetry.current) telemetry.current.textContent = telemetryText(next);
+  }, []);
+  const onResize = useCallback(() => forget.current(), []);
+  const { engine, load, failure } = useEngine(container, catalog, { onTelemetry, onResize });
+
+  const trace = usePathTrace();
+  const blocked = !engine || !!failure || !!load?.loading || trace.busy || trace.capture !== null;
+  const vision = useVision({ engine, container, models: catalog.eval_models, paused: blocked });
+  const { invalidate } = vision;
+  checkPose.current = vision.checkPose;
+  forget.current = invalidate;
+
+  const change = (next: Partial<SceneSettings>) =>
+    setSettings((current) => ({ ...current, ...next }));
+
   useLayoutEffect(() => {
     invalidate();
-    engine?.applyState(scene);
-  }, [scene, engine, invalidate]);
+    engine?.applyState({ ...settings, patchImageUrl: patch?.image_url ?? null });
+  }, [settings, patch, engine, invalidate]);
 
-  const { action, renderer } = renderControls(
-    trace,
-    engine,
-    container,
-    scene,
-    patch?.id ?? null,
-    vision,
-    blocked,
-    change,
+  const reset = () => {
+    invalidate();
+    engine?.resetCamera();
+  };
+  const turn = () => change({ cameraMode: "orbit", turntable: !settings.turntable });
+  const render = () => {
+    if (!engine || !container.current || blocked) return;
+    trace.render({
+      engine,
+      container: container.current,
+      scene: settings,
+      patchId: patch?.id ?? null,
+      models: catalog.eval_models,
+      defense: vision.defense,
+    });
+  };
+  useShortcuts(container, { KeyR: reset, KeyT: turn, Space: vision.detect });
+
+  const text = visionText(vision);
+  const cameras = (
+    <Segmented
+      label="Camera"
+      options={CAMERAS}
+      value={settings.cameraMode}
+      onChange={(cameraMode) => change({ cameraMode, turntable: false })}
+    />
   );
-  const toggleLeft = () => {
-    if (window.innerWidth < 1024) setRight(false);
-    setLeft(!left);
-  };
-  const toggleRight = () => {
-    if (window.innerWidth < 1024) setLeft(false);
-    setRight(!right);
-  };
-  const issue = failure || load?.error || vision.error;
+  const cameraButtons = (
+    <>
+      <IconButton
+        icon={ArrowsClockwise}
+        label="Turntable"
+        keys="T"
+        side="top"
+        aria-pressed={settings.turntable}
+        onClick={turn}
+      />
+      <IconButton
+        icon={ArrowCounterClockwise}
+        label="Reset view"
+        keys="R"
+        side="top"
+        onClick={reset}
+      />
+    </>
+  );
+  const renderButton = (
+    <Button variant="key" disabled={blocked} onClick={render}>
+      {trace.busy ? `Rendering ${trace.seconds} s` : "Path trace"}
+    </Button>
+  );
+  const panel = (
+    <ScenePanel
+      catalog={catalog}
+      patches={patches}
+      patch={patch}
+      onPatch={setPatch}
+      scene={settings}
+      onChange={change}
+      vision={vision}
+      shown={shown}
+      onShow={setShown}
+      heatmap={heatmap}
+      onHeatmap={setHeatmap}
+      trace={trace}
+    />
+  );
+
   return (
-    <div className="relative flex h-full min-h-0 w-full overflow-hidden bg-neutral-950 text-label">
-      <div hidden={!left} className="h-full min-h-0 shrink-0">
-        <Library
-          patches={ordered}
-          patch={patch}
-          choose={choose}
-          catalog={catalog}
-          scene={scene}
-          change={change}
-          close={toggleLeft}
-        />
-      </div>
-      <div className="@container relative isolate h-full min-h-0 min-w-0 flex-1">
-        <div ref={container} className="absolute inset-0" />
-        {vision.overlay}
-        <ViewportStatus stats={stats} load={load} />
-        {(issue || trace.notice) && (
-          <div className="absolute top-1/2 left-1/2 w-[min(90%,24rem)] -translate-1/2 rounded-card bg-panel">
-            {issue && (
-              <StatusNotice
-                tone="danger"
-                title={issue}
-                onDismiss={vision.error ? () => vision.setError(null) : undefined}
-              />
-            )}
-            {trace.notice}
-          </div>
-        )}
-        <ViewportDock
-          scene={scene}
-          change={change}
-          reset={() => {
-            invalidate();
-            engine?.resetCamera();
-          }}
-          vision={vision}
-          blocked={blocked}
-          left={left}
-          right={right}
-          toggleLeft={toggleLeft}
-          toggleRight={toggleRight}
+    <div className="flex h-full">
+      <section aria-label="Scene" className="flex min-w-0 flex-1 flex-col">
+        <TopBar
+          title={
+            <h1 role="status" className="flex shrink-0 items-center gap-2">
+              {vision.frame?.foureyes ? (
+                <span
+                  aria-hidden="true"
+                  className={cx(
+                    "size-2 rounded-full transition-colors duration-200",
+                    vision.frame.foureyes.flagged ? "bg-patch" : "bg-brand",
+                  )}
+                />
+              ) : null}
+              <span
+                key={text}
+                className={cx(
+                  "fade-in",
+                  titleClass,
+                  vision.frame?.foureyes?.flagged && "text-patch-ink",
+                )}
+              >
+                {text}
+              </span>
+            </h1>
+          }
+          detail={<span ref={telemetry} className="whitespace-pre max-lg:invisible" />}
         >
-          {action(true)}
-        </ViewportDock>
-      </div>
-      {right && (
-        <aside className="relative h-full w-[288px] max-w-full shrink-0 overflow-y-auto border-line/60 border-l bg-sidebar max-lg:absolute max-lg:right-0 max-lg:z-10">
-          <Button
-            size="icon"
-            variant="quiet"
-            className={hiddenClose}
-            aria-label="Close inspector"
-            onClick={toggleRight}
-          >
-            <X />
-          </Button>
-          <Properties scene={scene} catalog={catalog} change={change} />
-          <section className={section}>
-            <h2 className={heading}>Live vision &amp; defense</h2>
-            {vision.controls}
-          </section>
-          {renderer}
-        </aside>
+          {isPhone ? (
+            <IconButton
+              icon={SlidersHorizontal}
+              look="cap"
+              label="Options"
+              className="rounded-full!"
+              onClick={() => setOptionsOpen(true)}
+            />
+          ) : (
+            <>
+              {cameras}
+              <span className="mx-1 h-4 w-px bg-line" />
+              {renderButton}
+            </>
+          )}
+        </TopBar>
+        <div className="relative isolate min-h-0 flex-1 overflow-hidden rounded-[10px] bg-stage max-md:rounded-none md:mx-4 md:mb-4 short:mx-2 short:mb-2">
+          <div ref={container} className="absolute inset-0 touch-none" />
+          <VisionOverlay vision={vision} shown={shown} heatmap={heatmap} />
+          {load?.loading ? (
+            <div className="fade-in absolute inset-0 grid place-items-center bg-stage/60">
+              <span className="flex items-center gap-2 text-soft tabular-nums">
+                <Spinner label={load.label} />
+                {load.progress === null ? null : `${Math.round(load.progress * 100)}%`}
+              </span>
+            </div>
+          ) : null}
+          {failure ? (
+            <div className="absolute inset-0 bg-stage">
+              <Notice title="The scene didn’t load" detail={failure} />
+            </div>
+          ) : null}
+          {isPhone ? null : (
+            <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-[10px] bg-raised p-1 shadow-(--panel-shadow)">
+              <Button disabled={blocked || vision.live || vision.busy} onClick={vision.detect}>
+                <Scan aria-hidden className="size-4" />
+                Detect
+              </Button>
+              <Button aria-pressed={vision.live} onClick={() => vision.setLive(!vision.live)}>
+                Live
+              </Button>
+              <span className="mx-1 h-4 w-px bg-edge" />
+              {cameraButtons}
+            </div>
+          )}
+        </div>
+        {isPhone ? (
+          <footer className="flex shrink-0 flex-col gap-2 px-4 pt-3 pb-3">
+            <div className="flex items-center justify-between">
+              {cameras}
+              <span className="flex gap-1">{cameraButtons}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <Button aria-pressed={vision.live} onClick={() => vision.setLive(!vision.live)}>
+                <Scan aria-hidden className="size-[18px]" />
+                {vision.live ? "Stop" : "Detect"}
+              </Button>
+              {renderButton}
+            </div>
+          </footer>
+        ) : null}
+      </section>
+      {isPhone ? (
+        <Sheet low title="Options" open={optionsOpen} onOpenChange={setOptionsOpen}>
+          <div className="flex flex-col gap-4">{panel}</div>
+        </Sheet>
+      ) : (
+        <SidePanel label="Options">{panel}</SidePanel>
       )}
-      {trace.dialog}
+      <PathTraceDialog trace={trace} />
     </div>
+  );
+}
+
+const loadStudio = async () => {
+  const [gallery, catalog] = await Promise.all([getPhotorealCatalog(), getStudio3DCatalog()]);
+  return { gallery, catalog };
+};
+
+export function StudioView() {
+  const { state, reload } = useResource(loadStudio);
+  return (
+    <Loaded state={state} label="Studio" onRetry={() => void reload()}>
+      {({ gallery, catalog }) => <Studio catalog={catalog} gallery={gallery} />}
+    </Loaded>
   );
 }

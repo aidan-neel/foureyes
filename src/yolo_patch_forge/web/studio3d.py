@@ -145,6 +145,7 @@ class StudioFoureyesResult(BaseModel):
     heatmap_data_url: str | None
     mitigated_data_url: str | None
     mitigation: StudioMitigationSummary | None
+    after_detections: list[LiveDetection]
     latency_ms: float
 
 
@@ -356,7 +357,9 @@ def build_studio3d_router(
         return FileResponse(hdri, media_type="image/x-exr")
 
     async def analyze(rgb: np.ndarray) -> StudioFoureyesResult:
-        options = LiveFrameOptions(version="v13", run_yolo=True, session_id="studio3d")
+        options = LiveFrameOptions(
+            version="v13", run_yolo=True, session_id="studio3d", draw_boxes=False
+        )
         result = await live_queue.submit(lambda: live_engine.analyze_rgb(rgb, options))
         return StudioFoureyesResult(
             version=result.version,
@@ -365,6 +368,7 @@ def build_studio3d_router(
             threshold=result.threshold,
             heatmap_data_url=result.heatmap_jpeg_b64,
             mitigated_data_url=result.after_jpeg_b64,
+            after_detections=result.after_detections,
             latency_ms=result.latency_ms,
             mitigation=StudioMitigationSummary(
                 before_count=len(result.before_detections),

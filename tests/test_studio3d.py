@@ -28,6 +28,7 @@ from yolo_patch_forge.sim3d.studio_worlds import (
     threejs_camera_to_mitsuba,
 )
 from yolo_patch_forge.web import catalog, studio3d
+from yolo_patch_forge.web.defense_live_render import LiveDetection
 from yolo_patch_forge.web.gpu import GpuQueue
 from yolo_patch_forge.web.patch_gallery import PatchGallery
 
@@ -42,6 +43,7 @@ REQUEST = {
     "sun_elevation_deg": 18,
     "camera": WORLDS["urban_plaza"].camera(),
 }
+AFTER = LiveDetection(x1=1, y1=2, x2=30, y2=40, confidence=0.5, class_id=0, class_name="person")
 
 
 @pytest.mark.parametrize(("width", "height"), [(1280, 720), (512, 1024), (640, 640)])
@@ -222,7 +224,7 @@ def api(tmp_path: Path):
         heatmap_jpeg_b64="data:image/jpeg;base64,heat",
         after_jpeg_b64="data:image/jpeg;base64,after",
         before_detections=[1, 2],
-        after_detections=[1],
+        after_detections=[AFTER],
         suppressed_detections=[2],
         rescued_detections=[],
         mask_frac=0.2,
@@ -293,6 +295,8 @@ def test_pathtrace_gallery_and_foureyes(api):
     }
     assert live.analyze_rgb.call_args.args[0] is frame
     assert live.analyze_rgb.call_args.args[1].version == "v13"
+    assert live.analyze_rgb.call_args.args[1].draw_boxes is False
+    assert result["foureyes"]["after_detections"] == [AFTER.model_dump()]
     gallery.patch.assert_called_once_with("test-patch")
     req, path = studio.pathtrace.call_args.args
     assert path == gallery.patch.return_value.path
