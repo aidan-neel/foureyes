@@ -63,6 +63,9 @@ export function SelectField<Value extends string>({
           "max-h-(--available-height) min-w-(--anchor-width) overflow-y-auto p-1",
         )}
       >
+        <p aria-hidden data-sheet-title className="hidden text-[17px] font-semibold">
+          {label}
+        </p>
         {options.map((option) => (
           <SelectItem
             key={option.value}

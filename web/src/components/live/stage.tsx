@@ -16,7 +16,7 @@ interface StageProps {
   readonly patchScale: number;
   readonly showBoxes: boolean;
   readonly onPlace: (target: Target) => void;
-  /** Controls that lie on the picture. */
+  /** Controls under the picture, or over its lower edge when the screen is short. */
   readonly tools?: ReactNode;
   readonly children?: ReactNode;
 }
@@ -124,8 +124,8 @@ export function Stage({
         ) : (
           picked
         )}
-        {tools}
       </div>
+      {tools}
       {session.flipping ? <Spinner label="Switching camera" className="absolute" /> : null}
       {children}
     </div>

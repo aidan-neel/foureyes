@@ -155,7 +155,7 @@ export function LiveView({ active }: { readonly active: boolean }) {
             !isPhone ? null : placement ? (
               <PatchSizeBar scale={patchScale} onScale={setPatchScale} />
             ) : session.frame && layer === "camera" && source !== "stream" ? (
-              <p className="fade-in pointer-events-none absolute inset-x-0 bottom-4 mx-auto w-fit rounded-full bg-black/60 px-4 py-2.5 text-[15px] font-medium text-white">
+              <p className="fade-in pointer-events-none absolute inset-x-0 bottom-4 mx-auto w-fit rounded-full bg-shell px-4 py-2.5 text-[15px] font-medium text-ink">
                 Tap a person
               </p>
             ) : null

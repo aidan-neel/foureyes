@@ -30,7 +30,10 @@ import {
 } from "./studio3d-schema";
 
 async function errorDetail(response: Response): Promise<string> {
-  const fallback = `${response.status} ${response.statusText}`.trim();
+  const fallback =
+    response.status >= 500
+      ? "Server error. Try again."
+      : `${response.status} ${response.statusText}`.trim();
 
   try {
     const body: unknown = await response.json();
@@ -44,7 +47,9 @@ async function errorDetail(response: Response): Promise<string> {
 }
 
 async function request<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init);
+  const response = await fetch(path, init).catch((cause: unknown) => {
+    throw cause instanceof TypeError ? new Error("Can’t reach the server.") : cause;
+  });
   if (!response.ok) throw new Error(await errorDetail(response));
 
   return schema.parse(await response.json());

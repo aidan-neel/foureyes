@@ -51,14 +51,14 @@ export function PatchSizeBar({ scale, onScale }: Pick<PatchPanelProps, "scale" |
       format={asPercent}
       thumbAlignment="edge"
       onValueChange={(next: number) => onScale(next)}
-      className="fade-in absolute inset-x-4 bottom-4 flex h-11 items-center gap-3 rounded-full bg-black/60 px-4 text-white"
+      className="fade-in absolute inset-x-4 bottom-4 flex h-11 items-center gap-3 rounded-full bg-shell px-4 text-ink"
     >
       <SliderControl className="flex h-11 min-w-0 flex-1 items-center">
-        <SliderTrack className="relative h-1.5 w-full rounded-full bg-white/25">
-          <SliderIndicator className="h-full rounded-full bg-white" />
+        <SliderTrack className="relative h-1.5 w-full rounded-full bg-active">
+          <SliderIndicator className="h-full rounded-full bg-ink" />
           <SliderThumb
             aria-label="Patch size"
-            className="size-6 rounded-full bg-white has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-white"
+            className="size-6 rounded-full bg-ink has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ink"
           />
         </SliderTrack>
       </SliderControl>

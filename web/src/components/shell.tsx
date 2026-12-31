@@ -61,7 +61,15 @@ function Sidebar({ view, health }: { readonly view: View; readonly health: Healt
         <Mark />
         <span className="max-lg:hidden">Foureyes</span>
       </div>
-      <nav aria-label="Main" className="flex flex-col gap-0.5">
+      <nav
+        aria-label="Main"
+        className="relative isolate flex flex-col gap-0.5 [--row:32px] touch:[--row:44px]"
+      >
+        <span
+          aria-hidden
+          style={{ translate: `0 calc(${VIEWS.indexOf(view)} * (var(--row) + 2px))` }}
+          className="absolute inset-x-0 top-0 -z-1 h-(--row) rounded-lg bg-active transition-[translate] duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none"
+        />
         {VIEWS.map((id) => {
           const { label, icon: Glyph } = NAV[id];
           const current = id === view;
@@ -72,8 +80,8 @@ function Sidebar({ view, health }: { readonly view: View; readonly health: Healt
               aria-current={current ? "page" : undefined}
               aria-label={label}
               className={cx(
-                "flex h-8 items-center gap-2.5 rounded-lg px-3 touch:h-11 font-medium transition-colors duration-100",
-                current ? "bg-active text-ink" : "text-dim hover:bg-hover hover:text-ink",
+                "flex h-(--row) items-center gap-2.5 rounded-lg px-3 font-medium transition-colors duration-100",
+                current ? "text-ink" : "text-dim hover:bg-hover hover:text-ink",
               )}
             >
               <Glyph size={16} weight={current ? "fill" : "regular"} aria-hidden />
