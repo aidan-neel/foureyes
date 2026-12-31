@@ -32,14 +32,14 @@ export const boxStyle = (box: Rect, size: FrameSize): CSSProperties => ({
 const boxClass = {
   seen: "shadow-[inset_0_0_0_2px_var(--class),0_0_0_1px_rgb(0_0_0/0.35)]",
   patch: "shadow-[inset_0_0_0_2px_var(--patch),0_0_0_1px_rgb(0_0_0/0.35)]",
-  back: "shadow-[inset_0_0_0_2px_#2bc48a,0_0_0_1px_rgb(0_0_0/0.35)]",
+  back: "shadow-[inset_0_0_0_2px_#22b07d,0_0_0_1px_rgb(0_0_0/0.35)]",
   hidden: "border-[1.5px] border-dashed border-white/80",
 } as const;
 
 const tagClass = {
   seen: "bg-(--class) text-black",
   patch: "bg-patch text-black",
-  back: "bg-[#2bc48a] text-black",
+  back: "bg-[#22b07d] text-black",
   hidden: "bg-black/70 text-white",
 } as const;
 

@@ -28,7 +28,7 @@
   max-height: 80dvh;
   border-radius: 20px 20px 0 0;
   padding: 12px 8px calc(12px + env(safe-area-inset-bottom));
-  background: var(--canvas);
+  background: var(--shell);
 
   & [data-sheet-title] {
     display: block;

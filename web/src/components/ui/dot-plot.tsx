@@ -57,7 +57,7 @@ export function DotPlot({ rows, from, to, step, chosen, onChoose }: DotPlotProps
                 >
                   <span
                     className={cx(
-                      "rounded-full ring-2 ring-canvas transition-[width,height,background-color] duration-200",
+                      "rounded-full ring-2 ring-card transition-[width,height,background-color] duration-200",
                       key === chosen ? "size-3.5 bg-brand" : "size-2.5 bg-faint",
                     )}
                   />
@@ -67,7 +67,7 @@ export function DotPlot({ rows, from, to, step, chosen, onChoose }: DotPlotProps
                 </button>
               ))}
             </span>
-            <span className="text-right font-medium text-ink">{formatRate(own?.value)}</span>
+            <span className="text-right text-ink">{formatRate(own?.value)}</span>
           </div>
         );
       })}

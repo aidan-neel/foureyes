@@ -26,7 +26,7 @@ export function Toaster() {
           </span>
           <ToastClose
             aria-label="Dismiss"
-            className="grid size-8 shrink-0 place-items-center rounded-lg text-dim transition-colors duration-100 hover:bg-active hover:text-ink touch:size-11"
+            className="ghost grid size-7 shrink-0 place-items-center rounded-md touch:size-11"
           >
             <X size={12} weight="bold" aria-hidden />
           </ToastClose>

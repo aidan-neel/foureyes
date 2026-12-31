@@ -25,7 +25,7 @@ export function Sheet({ title, low = false, open, onOpenChange, children }: Shee
       <DrawerContent
         initialFocus="content"
         className={cx(
-          "flex w-full flex-col rounded-t-[20px] bg-canvas text-ink outline-none",
+          "flex w-full flex-col rounded-t-[20px] border-t border-edge bg-shell text-ink outline-none",
           low ? "max-h-[52dvh] shadow-(--panel-shadow)" : "max-h-[86dvh]",
         )}
       >
@@ -34,12 +34,12 @@ export function Sheet({ title, low = false, open, onOpenChange, children }: Shee
           <DrawerTitle className="text-[17px] font-semibold">{title}</DrawerTitle>
           <DrawerClose
             aria-label="Close"
-            className="grid size-11 place-items-center rounded-full text-dim active:text-ink"
+            className="cap mt-1 mr-1 grid size-11 place-items-center rounded-full"
           >
             <X size={18} weight="bold" aria-hidden />
           </DrawerClose>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-[calc(20px+env(safe-area-inset-bottom))]">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-[calc(20px+env(safe-area-inset-bottom))]">
           {children}
         </div>
       </DrawerContent>

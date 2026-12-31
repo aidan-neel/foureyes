@@ -99,7 +99,7 @@ export function TimeChart({
             {(limit === undefined ? (["over"] as const) : (["over", "under"] as const)).map(
               (part) => (
                 <g key={part} clipPath={`url(#${id}-${part})`}>
-                  <path d={area} fill={shade(part)} opacity="0.2" />
+                  <path d={area} fill={shade(part)} opacity="0.24" />
                   <path
                     d={line}
                     fill="none"
@@ -118,14 +118,22 @@ export function TimeChart({
               x2={right}
               y1={y(limit)}
               y2={y(limit)}
-              className="stroke-ink"
-              strokeDasharray="4 3"
+              className="stroke-faint"
+              strokeDasharray="3 3"
+            />
+            <rect
+              x={width - 40}
+              y={y(limit) - 9}
+              width="38"
+              height="18"
+              rx="5"
+              className="fill-active"
             />
             <text
-              x={width - 4}
+              x={width - 21}
               y={y(limit) + 4}
-              textAnchor="end"
-              className="fill-ink text-small font-medium"
+              textAnchor="middle"
+              className="fill-ink text-small"
             >
               Limit
             </text>
@@ -137,7 +145,7 @@ export function TimeChart({
             cy={y(last)}
             r="4"
             fill={colorOf(last)}
-            className="stroke-canvas"
+            className="stroke-card"
             strokeWidth="2"
           />
         )}
@@ -149,7 +157,7 @@ export function TimeChart({
               cy={y(picked)}
               r="4"
               fill={colorOf(picked)}
-              className="stroke-canvas"
+              className="stroke-card"
               strokeWidth="2"
             />
           </>
