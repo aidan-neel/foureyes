@@ -65,7 +65,7 @@ export function StartPanel({ session, onUpload }: StartPanelProps) {
           )}
           {starting ? "Starting" : problem ? "Try again" : "Start camera"}
         </Button>
-        <Button onClick={onUpload}>
+        <Button className="md:bg-raised" onClick={onUpload}>
           <ImageIcon aria-hidden className="size-4" />
           Upload photo
         </Button>

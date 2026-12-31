@@ -156,6 +156,7 @@ export const studioFoureyesResultSchema = z.object({
   threshold: z.number(),
   heatmap_data_url: z.string().nullable(),
   mitigated_data_url: z.string().nullable(),
+  after_detections: z.array(studioDetectionSchema),
   mitigation: studioMitigationSummarySchema.nullable(),
   latency_ms: z.number(),
 });

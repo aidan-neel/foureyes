@@ -6,6 +6,7 @@ import {
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getLiveDefenseStatus, getPhotorealCatalog } from "../../api/client";
+import { useAwake } from "../../hooks/use-awake";
 import { useResource } from "../../hooks/use-resource";
 import { useIsPhone } from "../../lib/use-media";
 import { PatchPicker } from "../patches/patch-picker";
@@ -66,6 +67,8 @@ export function LiveView({ active }: { readonly active: boolean }) {
   const running = source !== "none" || session.flipping;
   const firstPatch = patches[0];
   const patch = picked ?? (firstPatch ? fromGallery(firstPatch) : null);
+
+  useAwake(source === "camera" || source === "stream");
 
   useEffect(() => {
     if (!active) stop();
@@ -149,8 +152,12 @@ export function LiveView({ active }: { readonly active: boolean }) {
           showBoxes={options.runYolo}
           onPlace={place}
           tools={
-            placement && isPhone ? (
+            !isPhone ? null : placement ? (
               <PatchSizeBar scale={patchScale} onScale={setPatchScale} />
+            ) : session.frame && layer === "camera" && source !== "stream" ? (
+              <p className="fade-in pointer-events-none absolute inset-x-0 bottom-4 mx-auto w-fit rounded-full bg-black/60 px-4 py-2.5 text-[15px] font-medium text-white">
+                Tap a person
+              </p>
             ) : null
           }
         >

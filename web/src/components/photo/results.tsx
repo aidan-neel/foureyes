@@ -76,12 +76,12 @@ export function Benchmark({ patch, heldOut }: BenchmarkProps) {
             href={metrics.json_url}
             target="_blank"
             rel="noreferrer"
-            className="rounded-lg px-2 text-dim transition-colors duration-100 hover:text-ink"
+            className="text-dim transition-colors duration-100 hover:text-ink"
           >
             {metrics.image_count} photos
           </a>
         ) : (
-          <span className="px-2 text-dim tabular-nums">{metrics.image_count} photos</span>
+          <span className="text-dim tabular-nums">{metrics.image_count} photos</span>
         )
       }
     >

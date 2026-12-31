@@ -81,8 +81,8 @@ function Contents({ capture, trace }: { readonly capture: Capture; readonly trac
   const showGray = against === "gray" && gray;
   const defended = layer === "defended" ? foureyes?.mitigated_data_url : null;
   const heatmap = layer === "heatmap" ? foureyes?.heatmap_data_url : null;
-  const model = (list: StudioPathTraceResponse["models"]) =>
-    boxes ? list.find((item) => item.model === shown) : undefined;
+  const seenBy = (list: StudioPathTraceResponse["models"]) =>
+    boxes ? list.find((item) => item.model === shown)?.detections : undefined;
   const layers = LAYERS.filter(
     ({ value }) =>
       value === "original" ||
@@ -105,7 +105,12 @@ function Contents({ capture, trace }: { readonly capture: Capture; readonly trac
                 {heatmap ? (
                   <img src={heatmap} alt="" className={`${fill} opacity-70 mix-blend-screen`} />
                 ) : null}
-                <ModelBoxes size={result} model={defended ? undefined : model(result.models)} />
+                <ModelBoxes
+                  size={result}
+                  detections={
+                    defended && boxes ? foureyes?.after_detections : seenBy(result.models)
+                  }
+                />
               </>
             }
             right={
@@ -116,7 +121,9 @@ function Contents({ capture, trace }: { readonly capture: Capture; readonly trac
                     alt={showGray ? "Gray poster" : "Preview"}
                     className={fill}
                   />
-                  {showGray ? <ModelBoxes size={result} model={model(result.gray_models)} /> : null}
+                  {showGray ? (
+                    <ModelBoxes size={result} detections={seenBy(result.gray_models)} />
+                  ) : null}
                 </>
               ) : null
             }

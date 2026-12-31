@@ -1,3 +1,4 @@
+import type { LiveDetection } from "../../api/schema";
 import type { StudioModelResult } from "../../api/studio3d-schema";
 import { formatSigned, modelLabel } from "../../lib/format";
 import { type Boxed, Boxes, type FrameSize } from "../ui/boxes";
@@ -7,13 +8,13 @@ import type { Vision } from "./use-vision";
 
 interface ModelBoxesProps {
   readonly size: FrameSize;
-  readonly model: StudioModelResult | undefined;
+  readonly detections: readonly LiveDetection[] | undefined;
 }
 
-export function ModelBoxes({ size, model }: ModelBoxesProps) {
-  const items = (model?.detections ?? []).map(
+export function ModelBoxes({ size, detections = [] }: ModelBoxesProps) {
+  const items = detections.map(
     (box): Boxed => ({
-      key: `${model?.model} ${box.class_name} ${box.x1} ${box.y1} ${box.x2} ${box.y2}`,
+      key: `${box.class_name} ${box.x1} ${box.y1} ${box.x2} ${box.y2}`,
       box,
       tone: "seen",
       label: box.class_name,
@@ -43,7 +44,10 @@ export function VisionOverlay({ vision, shown, heatmap }: VisionOverlayProps) {
           style={{ opacity: heatmap }}
         />
       ) : null}
-      <ModelBoxes size={frame} model={frame.models.find(({ model }) => model === shown)} />
+      <ModelBoxes
+        size={frame}
+        detections={frame.models.find(({ model }) => model === shown)?.detections}
+      />
     </div>
   );
 }
