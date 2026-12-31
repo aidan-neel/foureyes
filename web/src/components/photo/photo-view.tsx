@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { getPhotorealCatalog } from "../../api/client";
+import { getPhotorealCatalog, photoUrl } from "../../api/client";
 import type { Catalog } from "../../api/photoreal-schema";
 import { useResource } from "../../hooks/use-resource";
 import { cx } from "../../lib/cx";
@@ -8,9 +8,9 @@ import { Button } from "../ui/button";
 import { Segmented } from "../ui/segmented";
 import { Loaded } from "../ui/status";
 import { Fit, Pair } from "./pictures";
-import { Benchmark, VerdictTable } from "./results";
+import { Benchmark, VerdictBars } from "./results";
 import { Scene, type Side } from "./scene";
-import type { Selection } from "./selection";
+import { type Selection, selectedPatch } from "./selection";
 import { PatchSetup, PhotoSetup } from "./setup";
 import { useTester } from "./use-tester";
 import { headline } from "./verdict";
@@ -22,6 +22,7 @@ const SIDES = [
 
 const pictureClass = "transition-opacity duration-200 aria-busy:opacity-60";
 const PHONE_HEIGHT = "46dvh";
+const DESK_HEIGHT = "max(240px, 100dvh - 356px)";
 
 function chosenPicture(catalog: Catalog, { photo, uploadedPhoto }: Selection) {
   if (photo?.source === "upload" && uploadedPhoto) {
@@ -32,7 +33,7 @@ function chosenPicture(catalog: Catalog, { photo, uploadedPhoto }: Selection) {
   const found = catalog.photos.find((item) => item.id === photo.id);
   if (!found) return null;
   const { width, height, thumb_url: thumb } = found;
-  const src = `/api/photoreal/photos/${encodeURIComponent(found.id)}/image`;
+  const src = photoUrl(found.id);
   return { src, thumb, width, height };
 }
 
@@ -43,14 +44,15 @@ function Tester({ catalog }: { readonly catalog: Catalog }) {
   const [shown, setShown] = useState(catalog.eval_models[0] ?? "");
   const [side, setSide] = useState<Side>("patched");
   const model = result?.models.find((item) => item.model === shown) ?? result?.models[0] ?? null;
+  const patch = selectedPatch(catalog, tester.selection);
   const picture = chosenPicture(catalog, tester.selection);
 
   const plain = picture ? (
     <Fit
       width={picture.width}
       height={picture.height}
-      maxHeight={isPhone ? PHONE_HEIGHT : "calc(100dvh - 88px)"}
-      className="photo-morph rounded-[10px] max-md:rounded-none"
+      maxHeight={isPhone ? PHONE_HEIGHT : DESK_HEIGHT}
+      className="photo-morph"
     >
       <img src={picture.thumb} alt="" className="absolute inset-0 size-full object-cover" />
       <img
@@ -66,12 +68,12 @@ function Tester({ catalog }: { readonly catalog: Catalog }) {
       {pending ? "Rendering" : "Render"}
     </Button>
   );
-  const tables = result ? (
-    <div className="view-in mt-6 grid shrink-0 gap-x-10 gap-y-6 max-md:mt-0 xl:grid-cols-2">
-      <VerdictTable result={result} shown={model?.model ?? ""} onShow={setShown} />
-      {result.patch ? <Benchmark patch={result.patch} heldOut={catalog.held_out_model} /> : null}
+  const charts = (
+    <div className="grid shrink-0 border-line max-md:border-b md:border-t xl:auto-cols-fr xl:grid-flow-col xl:divide-x xl:divide-line">
+      {result ? <VerdictBars result={result} shown={model?.model ?? ""} onShow={setShown} /> : null}
+      {patch ? <Benchmark patch={patch} heldOut={catalog.held_out_model} /> : null}
     </div>
-  ) : null;
+  );
   const title = (
     <h1
       key={result ? headline(result) : "photo"}
@@ -85,9 +87,11 @@ function Tester({ catalog }: { readonly catalog: Catalog }) {
   if (isPhone) {
     return (
       <div className="flex h-full flex-col">
-        <header className="flex h-13 shrink-0 items-center px-5">{title}</header>
-        <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain pb-6">
-          <div aria-busy={pending} className={cx("flex shrink-0", pictureClass)}>
+        <header className="flex h-13 shrink-0 items-center border-b border-line px-5">
+          {title}
+        </header>
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pb-6">
+          <div aria-busy={pending} className={cx("flex shrink-0 bg-stage", pictureClass)}>
             {result ? (
               <Fit
                 key={result.patched_image}
@@ -101,43 +105,58 @@ function Tester({ catalog }: { readonly catalog: Catalog }) {
               plain
             )}
           </div>
-          <div className="flex flex-col gap-6 px-5">
+          <div className="flex flex-col px-5">
             {result ? (
               <Segmented
                 label="Picture"
                 options={SIDES}
                 value={side}
                 onChange={setSide}
-                className="-mt-2 justify-center"
+                fill
+                className="mt-3"
               />
             ) : null}
-            {tables}
+            {charts}
             <PhotoSetup catalog={catalog} tester={tester} />
             <PatchSetup catalog={catalog} tester={tester} />
           </div>
         </div>
-        <div className="shrink-0 px-5 py-3 shadow-[0_-0.5px_0_var(--line)]">{renderButton}</div>
+        <div className="shrink-0 border-t border-line px-5 py-3">{renderButton}</div>
       </div>
     );
   }
   return (
     <div className="flex h-full">
-      <section aria-label="Result" className="flex min-w-0 flex-1 flex-col overflow-y-auto p-4">
-        <header className="mb-3 flex h-8 shrink-0 items-center">{title}</header>
-        <div aria-busy={pending} className={cx("shrink-0", pictureClass)}>
-          {result ? <Pair key={result.patched_image} result={result} model={model} /> : plain}
+      <section aria-label="Result" className="flex min-w-0 flex-1 flex-col overflow-y-auto">
+        <header className="flex h-11 shrink-0 items-center border-b border-line px-4">
+          {title}
+        </header>
+        <div
+          aria-busy={pending}
+          className={cx("flex flex-1 shrink-0 items-center bg-stage p-3", pictureClass)}
+        >
+          {result ? (
+            <Pair
+              key={result.patched_image}
+              result={result}
+              model={model}
+              maxHeight={DESK_HEIGHT}
+            />
+          ) : (
+            plain
+          )}
         </div>
-        {tables}
+        {charts}
       </section>
       <aside
         aria-label="Setup"
-        className="flex w-[304px] shrink-0 flex-col shadow-[-0.5px_0_0_var(--line)] max-lg:w-[272px]"
+        className="flex w-[328px] shrink-0 flex-col border-l border-line max-lg:w-[272px]"
       >
-        <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           <PatchSetup catalog={catalog} tester={tester} />
           <PhotoSetup catalog={catalog} tester={tester} />
         </div>
-        <div className="shrink-0 p-4 shadow-[0_-0.5px_0_var(--line)]">{renderButton}</div>
+        <div className="shrink-0 border-t border-line p-4">{renderButton}</div>
       </aside>
     </div>
   );

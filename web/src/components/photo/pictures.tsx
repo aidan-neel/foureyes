@@ -31,7 +31,7 @@ export function Fit({ width, height, maxHeight, className, caption, children }: 
         <div className={cx("relative aspect-(--ratio) overflow-hidden bg-stage", className)}>
           {children}
         </div>
-        {caption ? <p className="mt-2 text-center text-dim">{caption}</p> : null}
+        {caption ? <p className="mt-1.5 text-center font-medium text-soft">{caption}</p> : null}
       </div>
     </div>
   );
@@ -40,20 +40,21 @@ export function Fit({ width, height, maxHeight, className, caption, children }: 
 interface PairProps {
   readonly result: RenderResponse;
   readonly model: ModelResult | null;
+  readonly maxHeight: string;
 }
 
-export function Pair({ result, model }: PairProps) {
+export function Pair({ result, model, maxHeight }: PairProps) {
   const [zoomed, setZoomed] = useState<Side | null>(null);
   return (
-    <div className="flex shrink-0 gap-4">
+    <div className="flex min-w-0 flex-1 gap-3">
       {(["clean", "patched"] as const).map((side) => (
         <Fit
           key={side}
           width={result.width}
           height={result.height}
-          maxHeight="max(280px, 100dvh - 320px)"
+          maxHeight={maxHeight}
           caption={SIDE_NAMES[side]}
-          className={cx("rounded-[10px]", side === "clean" && "photo-morph")}
+          {...(side === "clean" ? { className: "photo-morph" } : {})}
         >
           <button
             type="button"

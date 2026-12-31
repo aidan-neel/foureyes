@@ -33,7 +33,7 @@ export function PhotoTiles({ catalog, selection, onPick }: PhotoTilesProps) {
   ];
 
   return (
-    <div className="no-scrollbar grid grid-cols-4 gap-2 max-md:-mx-5 max-md:flex max-md:overflow-x-auto max-md:px-5 max-md:py-1">
+    <div className="no-scrollbar grid grid-cols-4 gap-1.5 max-md:-mx-5 max-md:flex max-md:overflow-x-auto max-md:px-5 max-md:py-1">
       {tiles.map(({ key, label, src, choice, chosen }) => (
         <button
           key={key}
@@ -42,8 +42,8 @@ export function PhotoTiles({ catalog, selection, onPick }: PhotoTilesProps) {
           aria-pressed={chosen}
           onClick={() => onPick(choice)}
           className={cx(
-            "aspect-[3/4] overflow-hidden rounded-lg bg-field transition-[scale] duration-150 active:scale-95 max-md:w-18 max-md:shrink-0",
-            chosen && "outline-2 outline-offset-2 outline-ink focus-visible:outline-4",
+            "aspect-[3/4] overflow-hidden rounded-md bg-field transition-[scale] duration-150 active:scale-95 max-md:w-18 max-md:shrink-0",
+            chosen && "outline-2 outline-offset-1 outline-brand focus-visible:outline-4",
           )}
         >
           <img
