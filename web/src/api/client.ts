@@ -99,6 +99,7 @@ function liveFrameQuery(params: LiveFrameParams): string {
     dilation_px: String(params.dilationPx),
     pixel_threshold: String(params.pixelThreshold),
     run_yolo: String(params.runYolo),
+    draw_boxes: "false",
     temporal: String(params.temporal),
     session_id: params.sessionId,
   });

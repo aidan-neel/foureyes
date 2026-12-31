@@ -66,6 +66,7 @@ class LiveFrameOptions(BaseModel):
     dilation_px: int = Field(default=12, ge=0, le=64)
     pixel_threshold: float | None = Field(default=None, gt=0, lt=1)
     run_yolo: bool = True
+    draw_boxes: bool = True
     temporal: bool = False
     session_id: str = Field(default="default", min_length=1, max_length=64)
     source_seq: int | None = Field(default=None, ge=0)
@@ -419,13 +420,17 @@ class LiveDefenseEngine:
             suppressed = render.diff_detections(draw_before, [*after_dets, *draw_after])[1]
         mask_pixels = int(mask.sum())
         before_b64 = render.jpeg_data_url(
-            render.draw_boxes(display, draw_before, render.BEFORE_BOX) if draw_before else display
+            render.draw_boxes(display, draw_before, render.BEFORE_BOX)
+            if opts.draw_boxes and draw_before
+            else display
         )
         after_b64 = (
             before_b64
             if not flagged and not draw_before and not draw_after
             else render.jpeg_data_url(
                 render.draw_after_boxes(filled, draw_after, rescued, suppressed)
+                if opts.draw_boxes
+                else filled
             )
         )
         return LiveFrameResponse(
