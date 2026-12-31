@@ -1,0 +1,10 @@
+[Unit]
+Description=Deploy YOLO Patch Forge when main moves
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=GIT_TERMINAL_PROMPT=0
+ExecStart=%h/yolo-patch-forge-live/scripts/autodeploy.sh
+TimeoutStartSec=15min
+Nice=10
