@@ -19,7 +19,7 @@ interface PatchFieldProps {
 }
 
 const rowClass =
-  "-mx-2 flex items-center gap-3 rounded-xl p-2 text-left transition-colors duration-100 hover:bg-field data-open:bg-field touch:text-[15px] touch:leading-[22px]";
+  "group flex w-full items-center gap-3 py-2.5 text-left touch:text-[15px] touch:leading-[22px]";
 
 /** The chosen patch, which opens the full gallery: a popover, or a sheet on phones. */
 export function PatchField({ name, detail, thumb, onPick, onUpload, ...picker }: PatchFieldProps) {
@@ -29,15 +29,22 @@ export function PatchField({ name, detail, thumb, onPick, onUpload, ...picker }:
   const row = (
     <>
       {thumb ? (
-        <img src={thumb} alt="" className="size-11 shrink-0 rounded-lg object-cover" />
+        <img
+          src={thumb}
+          alt=""
+          className="size-10 shrink-0 rounded-md border border-line object-cover touch:size-12"
+        />
       ) : (
-        <span className="size-11 shrink-0 rounded-lg bg-field" />
+        <span className="size-10 shrink-0 rounded-md bg-field" />
       )}
       <span className="min-w-0 flex-1">
-        <span className="block truncate font-medium text-ink">{name}</span>
+        <span className="block truncate text-ink">{name}</span>
         <span className="block truncate text-dim">{detail}</span>
       </span>
-      <CaretDown size={12} aria-hidden className="shrink-0 text-dim" />
+      <span className="cap flex h-7 shrink-0 items-center rounded-md px-2.5 touch:h-11 touch:rounded-[10px] touch:px-4">
+        <span className="md:touch:hidden">Change</span>
+        <CaretDown aria-hidden className="hidden size-3.5 md:touch:block" />
+      </span>
     </>
   );
   const gallery = (
@@ -75,7 +82,7 @@ export function PatchField({ name, detail, thumb, onPick, onUpload, ...picker }:
       <PopoverContent
         side="left"
         align="start"
-        sideOffset={20}
+        sideOffset={24}
         collisionPadding={16}
         aria-label="Patches"
         className={cx(panelClass, "max-h-[min(560px,80dvh)] w-[332px] overflow-y-auto p-4")}

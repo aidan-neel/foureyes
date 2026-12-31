@@ -4,6 +4,7 @@ import type { GalleryPatch } from "../../api/photoreal-schema";
 import { cx } from "../../lib/cx";
 import { humanize } from "../../lib/format";
 import { patchName } from "../../lib/patch-name";
+import { buttonClass } from "../ui/button";
 
 interface PatchPickerProps {
   readonly patches: readonly GalleryPatch[];
@@ -42,7 +43,7 @@ export function PatchPicker({ patches, selected, onPick, onUpload }: PatchPicker
   return (
     <div className="flex flex-col gap-4">
       <div className="flex gap-2">
-        <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-field px-2.5 text-dim focus-within:outline focus-within:outline-dim touch:h-11 touch:rounded-xl touch:px-3.5">
+        <label className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-md border border-edge bg-field px-2 text-dim focus-within:outline-2 focus-within:outline-ink touch:h-11 touch:rounded-[10px] touch:px-3.5">
           <MagnifyingGlass size={14} aria-hidden className="shrink-0" />
           <input
             type="search"
@@ -57,7 +58,7 @@ export function PatchPicker({ patches, selected, onPick, onUpload }: PatchPicker
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            className="flex h-8 items-center gap-1.5 rounded-lg bg-field px-3 font-medium text-ink transition-colors duration-100 hover:bg-active touch:h-11 touch:rounded-xl touch:px-4 touch:text-[15px]"
+            className={buttonClass("quiet")}
           >
             <UploadSimple size={14} aria-hidden />
             Upload
@@ -81,7 +82,7 @@ export function PatchPicker({ patches, selected, onPick, onUpload }: PatchPicker
         if (members.length === 0) return null;
         return (
           <section key={title} className="flex flex-col gap-2">
-            <h3 className="font-medium text-dim touch:text-[15px]">{title}</h3>
+            <h3 className="text-small text-dim max-md:text-body">{title}</h3>
             <div className="grid grid-cols-5 gap-2 max-md:grid-cols-4">
               {members.map((patch) => (
                 <button

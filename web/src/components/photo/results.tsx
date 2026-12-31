@@ -1,47 +1,48 @@
 import type { GalleryPatch, Objective, RenderResponse } from "../../api/photoreal-schema";
-import { modelLabel } from "../../lib/format";
-import { Key, PairedBars } from "../ui/bars";
-import { Section } from "../ui/fields";
+import { formatPercent, modelLabel } from "../../lib/format";
+import { Bar, Key, PairedBars } from "../ui/bars";
+import { ChoiceCard } from "../ui/choice-card";
+import { Card } from "../ui/fields";
 import { VERDICT_LABELS } from "./verdict";
 
 const CLEAN = "var(--mark-person)";
 const PATCH = "var(--mark-patch)";
 const CLOTH = "var(--faint)";
 
-interface VerdictBarsProps {
+interface VerdictCardsProps {
   readonly result: RenderResponse;
   readonly shown: string;
   readonly onShow: (model: string) => void;
 }
 
-export function VerdictBars({ result, shown, onShow }: VerdictBarsProps) {
+/** What each model made of the picture. The chosen one draws the boxes. */
+export function VerdictCards({ result, shown, onShow }: VerdictCardsProps) {
   return (
-    <Section
-      title="Confidence"
-      action={
-        <span className="flex gap-3">
-          <Key color={CLEAN}>Clean</Key>
-          <Key color={PATCH}>Patched</Key>
-        </span>
-      }
-    >
-      <PairedBars
-        colors={[CLEAN, PATCH]}
-        rows={result.models.map(({ model, held_out, clean_conf, patched_conf, verdict }) => ({
-          key: model,
-          name: modelLabel(model),
-          note: held_out ? "Held out" : undefined,
-          values: [clean_conf, patched_conf],
-          result: (
-            <span className={verdict.success ? "font-medium text-patch-ink" : "text-dim"}>
+    <fieldset aria-label="Model" className="fade-in grid shrink-0 grid-cols-3 gap-2">
+      {result.models.map(({ model, held_out, clean_conf, patched_conf, verdict }) => (
+        <ChoiceCard
+          key={model}
+          title={modelLabel(model)}
+          mark={
+            held_out ? <span className="text-small text-dim max-md:hidden">Held out</span> : null
+          }
+          detail={
+            <span className={verdict.success ? "text-patch-ink" : undefined}>
               {VERDICT_LABELS[verdict.kind]}
             </span>
-          ),
-          selected: model === shown,
-          onSelect: () => onShow(model),
-        }))}
-      />
-    </Section>
+          }
+          selected={model === shown}
+          onSelect={() => onShow(model)}
+        >
+          <span className="mt-2 grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-0.5 text-small tabular-nums max-md:gap-x-2">
+            <Bar value={clean_conf} color={CLEAN} />
+            <span className="text-right text-dim">{formatPercent(clean_conf)}</span>
+            <Bar value={patched_conf} color={PATCH} />
+            <span className="text-right text-ink">{formatPercent(patched_conf)}</span>
+          </span>
+        </ChoiceCard>
+      ))}
+    </fieldset>
   );
 }
 
@@ -80,7 +81,7 @@ export function Benchmark({ patch, heldOut }: BenchmarkProps) {
   const count = `${metrics.image_count} photos`;
 
   return (
-    <Section
+    <Card
       title={title}
       action={
         <span className="flex items-center gap-3">
@@ -110,6 +111,6 @@ export function Benchmark({ patch, heldOut }: BenchmarkProps) {
           values: [values[keys[0]], values[keys[1]]],
         }))}
       />
-    </Section>
+    </Card>
   );
 }

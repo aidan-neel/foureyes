@@ -6,9 +6,11 @@ import { cx } from "../../lib/cx";
 import { useIsPhone } from "../../lib/use-media";
 import { Button } from "../ui/button";
 import { Segmented } from "../ui/segmented";
+import { SidePanel } from "../ui/side-panel";
 import { Loaded } from "../ui/status";
+import { TopBar, titleClass } from "../ui/top-bar";
 import { Fit, Pair } from "./pictures";
-import { Benchmark, VerdictBars } from "./results";
+import { Benchmark, VerdictCards } from "./results";
 import { Scene, type Side } from "./scene";
 import { type Selection, selectedPatch } from "./selection";
 import { PatchSetup, PhotoSetup } from "./setup";
@@ -22,7 +24,8 @@ const SIDES = [
 
 const pictureClass = "transition-opacity duration-200 aria-busy:opacity-60";
 const PHONE_HEIGHT = "46dvh";
-const DESK_HEIGHT = "max(240px, 100dvh - 356px)";
+const DESK_HEIGHT = "max(240px, 100dvh - 274px)";
+const PAIR_HEIGHT = "max(240px, 100dvh - 384px)";
 
 function chosenPicture(catalog: Catalog, { photo, uploadedPhoto }: Selection) {
   if (photo?.source === "upload" && uploadedPhoto) {
@@ -36,6 +39,11 @@ function chosenPicture(catalog: Catalog, { photo, uploadedPhoto }: Selection) {
   const src = photoUrl(found.id);
   return { src, thumb, width, height };
 }
+
+const photoLabel = (catalog: Catalog, { photo, uploadedPhoto }: Selection) =>
+  photo?.source === "gallery"
+    ? catalog.photos.find(({ id }) => id === photo.id)?.label
+    : uploadedPhoto?.name;
 
 function Tester({ catalog }: { readonly catalog: Catalog }) {
   const tester = useTester(catalog);
@@ -68,28 +76,29 @@ function Tester({ catalog }: { readonly catalog: Catalog }) {
       {pending ? "Rendering" : "Render"}
     </Button>
   );
-  const charts = (
-    <div className="grid shrink-0 border-line max-md:border-b md:border-t xl:auto-cols-fr xl:grid-flow-col xl:divide-x xl:divide-line">
-      {result ? <VerdictBars result={result} shown={model?.model ?? ""} onShow={setShown} /> : null}
-      {patch ? <Benchmark patch={patch} heldOut={catalog.held_out_model} /> : null}
-    </div>
-  );
-  const title = (
-    <h1
-      key={result ? headline(result) : "photo"}
-      role="status"
-      className="fade-in truncate text-title font-semibold max-md:text-[17px]"
-    >
-      {result ? headline(result) : "Photo"}
-    </h1>
+  const cards = result ? (
+    <VerdictCards result={result} shown={model?.model ?? ""} onShow={setShown} />
+  ) : null;
+  const benchmark = patch ? <Benchmark patch={patch} heldOut={catalog.held_out_model} /> : null;
+  const bar = (
+    <TopBar
+      title={
+        <h1
+          key={result ? headline(result) : "photo"}
+          role="status"
+          className={cx("fade-in", titleClass)}
+        >
+          {result ? headline(result) : "Photo"}
+        </h1>
+      }
+      detail={photoLabel(catalog, tester.selection)}
+    />
   );
 
   if (isPhone) {
     return (
       <div className="flex h-full flex-col">
-        <header className="flex h-13 shrink-0 items-center border-b border-line px-5">
-          {title}
-        </header>
+        {bar}
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pb-6">
           <div aria-busy={pending} className={cx("flex shrink-0 bg-stage", pictureClass)}>
             {result ? (
@@ -105,59 +114,45 @@ function Tester({ catalog }: { readonly catalog: Catalog }) {
               plain
             )}
           </div>
-          <div className="flex flex-col px-5">
+          <div className="flex flex-col gap-4 px-4 pt-3">
             {result ? (
-              <Segmented
-                label="Picture"
-                options={SIDES}
-                value={side}
-                onChange={setSide}
-                fill
-                className="mt-3"
-              />
+              <Segmented label="Picture" options={SIDES} value={side} onChange={setSide} fill />
             ) : null}
-            {charts}
+            {cards}
             <PhotoSetup catalog={catalog} tester={tester} />
             <PatchSetup catalog={catalog} tester={tester} />
+            {benchmark}
           </div>
         </div>
-        <div className="shrink-0 border-t border-line px-5 py-3">{renderButton}</div>
+        <div className="shrink-0 border-t border-line px-4 py-3">{renderButton}</div>
       </div>
     );
   }
   return (
     <div className="flex h-full">
-      <section aria-label="Result" className="flex min-w-0 flex-1 flex-col overflow-y-auto">
-        <header className="flex h-11 shrink-0 items-center border-b border-line px-4">
-          {title}
-        </header>
-        <div
-          aria-busy={pending}
-          className={cx("flex flex-1 shrink-0 items-center bg-stage p-3", pictureClass)}
-        >
-          {result ? (
-            <Pair
-              key={result.patched_image}
-              result={result}
-              model={model}
-              maxHeight={DESK_HEIGHT}
-            />
-          ) : (
-            plain
-          )}
+      <section aria-label="Result" className="flex min-w-0 flex-1 flex-col">
+        {bar}
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 pb-4">
+          {cards}
+          <div aria-busy={pending} className={cx("flex shrink-0", pictureClass)}>
+            {result ? (
+              <Pair
+                key={result.patched_image}
+                result={result}
+                model={model}
+                maxHeight={PAIR_HEIGHT}
+              />
+            ) : (
+              plain
+            )}
+          </div>
+          {benchmark}
         </div>
-        {charts}
       </section>
-      <aside
-        aria-label="Setup"
-        className="flex w-[328px] shrink-0 flex-col border-l border-line max-lg:w-[272px]"
-      >
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          <PatchSetup catalog={catalog} tester={tester} />
-          <PhotoSetup catalog={catalog} tester={tester} />
-        </div>
-        <div className="shrink-0 border-t border-line p-4">{renderButton}</div>
-      </aside>
+      <SidePanel label="Setup" footer={renderButton}>
+        <PatchSetup catalog={catalog} tester={tester} />
+        <PhotoSetup catalog={catalog} tester={tester} />
+      </SidePanel>
     </div>
   );
 }

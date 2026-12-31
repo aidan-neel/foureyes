@@ -46,13 +46,14 @@ function PatchSetup({ catalog, tester }: SetupProps) {
         <Segmented
           label="Goal"
           fill
+          className="py-1.5"
           options={GOALS}
           value={own.objective}
           onChange={tester.setObjective}
         />
       ) : null}
       {patch?.caveats.map((caveat) => (
-        <p key={caveat} className="text-pretty text-dim">
+        <p key={caveat} className="py-2.5 text-pretty text-dim">
           {caveat.replace(" — ", ": ")}
         </p>
       ))}
@@ -67,7 +68,7 @@ function PatchSetup({ catalog, tester }: SetupProps) {
         />
       ) : null}
       {outside ? (
-        <p className="fade-in text-dim">
+        <p className="fade-in py-2.5 text-dim">
           Made for {range.map((value) => formatMeasure(Math.round(value))).join(" to ")} in
         </p>
       ) : null}
@@ -85,7 +86,7 @@ function PhotoSetup({ catalog, tester }: SetupProps) {
           type="button"
           disabled={tester.uploading === "photo"}
           onClick={() => fileRef.current?.click()}
-          className="-mr-2 flex h-7 items-center gap-1.5 rounded-lg px-2 font-medium text-dim transition-colors duration-100 hover:bg-field hover:text-ink disabled:opacity-45 touch:h-11 touch:text-[15px]"
+          className="ghost flex h-6 items-center gap-1.5 rounded-md px-1.5 text-small touch:h-11 touch:px-3 touch:text-[15px]"
         >
           <UploadSimple aria-hidden className="size-3.5 touch:size-4" />
           {tester.uploading === "photo" ? "Uploading" : "Upload"}
